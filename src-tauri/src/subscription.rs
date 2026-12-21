@@ -148,16 +148,42 @@ pub async fn fetch_subscription_with_options(
     } else {
         opts.user_agent.trim()
     };
+    let primary = fetch_once(&parsed, subscription_id, ua, opts.allow_insecure).await;
+    // Some providers (e.g. WPN) only serve the Xray-JSON variant — which carries the
+    // "✨ Умный выбор" balancer entries — to Happ-like clients, and a plain URI list otherwise.
+    // With the stock Prism UA, probe once with the Happ UA and keep it when it yields more nodes.
+    if ua == DEFAULT_USER_AGENT {
+        if let Ok(alt) = fetch_once(&parsed, subscription_id, HAPP_USER_AGENT, opts.allow_insecure).await {
+            let better = match &primary {
+                Ok(p) => alt.payload.servers.len() > p.payload.servers.len(),
+                Err(_) => true,
+            };
+            if better {
+                return Ok(alt);
+            }
+        }
+    }
+    primary
+}
+
+pub const HAPP_USER_AGENT: &str = "Happ/1.0";
+
+async fn fetch_once(
+    parsed: &url::Url,
+    subscription_id: &str,
+    ua: &str,
+    allow_insecure: bool,
+) -> Result<FetchedSubscription, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(ua)
-        .danger_accept_invalid_certs(opts.allow_insecure)
+        .danger_accept_invalid_certs(allow_insecure)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::limited(8));
     if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]")) {
         builder = builder.no_proxy();
     }
     let client = builder.build().map_err(|e| e.to_string())?;
-    let resp = client.get(parsed).send().await.map_err(|e| format!("Request failed: {}", e))?;
+    let resp = client.get(parsed.clone()).send().await.map_err(|e| format!("Request failed: {}", e))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("HTTP {}", status));

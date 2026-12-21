@@ -647,7 +647,23 @@ fn generate_from_raw_json(
         None
     };
 
-    bootstrap_server_resolution(&mut root, &mut outbounds[idx], settings, server.port);
+    for ob in outbounds.iter_mut() {
+        let is_proxy = ob
+            .get("protocol")
+            .and_then(|p| p.as_str())
+            .map(|p| !UTILITY_OUTBOUNDS.contains(&p.trim().to_lowercase().as_str()))
+            .unwrap_or(false);
+        if is_proxy {
+            let port = ob
+                .pointer("/settings/vnext/0/port")
+                .or_else(|| ob.pointer("/settings/servers/0/port"))
+                .or_else(|| ob.pointer("/settings/port"))
+                .and_then(|p| p.as_u64())
+                .map(|p| p as u16)
+                .unwrap_or(server.port);
+            bootstrap_server_resolution(&mut root, ob, settings, port);
+        }
+    }
 
     let orig_routing = root.remove("routing");
     let balancers: Option<Vec<Value>> = orig_routing

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "ensure-cores": "node scripts/ensure-cores.mjs",
+    "fetch-cores": "node scripts/ensure-cores.mjs --force",
     "verify:shapes": "node scripts/verify-shapes.mjs",
     "preview": "vite preview",
     "tauri": "tauri"

@@ -70,7 +70,8 @@ Prism ships **ready to run out of the box** with real core binaries pre-bundled 
 * `wintun.dll` (Windows x64)
 * `geoip.dat` and `geosite.dat` (Xray geo-assets, extracted from `Xray-*.zip` and listed in `bundle.resources`)
 
-Binaries and `.dat` assets are excluded from Git (`.gitignore`: `src-tauri/binaries/*`); fetch or refresh them reproducibly with:
+Binaries and `.dat` assets are excluded from Git (`.gitignore`: `src-tauri/binaries/*`). `scripts/ensure-cores.mjs` runs automatically via Tauri `beforeDevCommand` / `beforeBuildCommand` (`npm run ensure-cores`) and downloads missing assets for the host OS (`linux/x64`, `win32/x64`). You can also fetch or refresh them manually:
+* Automatic check / forced refresh: `npm run ensure-cores` / `npm run fetch-cores` (skip with `PRISM_SKIP_CORE_FETCH=1`)
 * Linux / macOS: `./scripts/fetch-cores.sh --target linux|windows|all`
 * Windows PowerShell: `./scripts/fetch-cores.ps1`
 
