@@ -6,3 +6,4 @@ src-tauri/binaries/*
 !src-tauri/binaries/.gitkeep
 *.log
 .DS_Store
+docs/ROADMAP.md

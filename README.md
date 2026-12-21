@@ -147,4 +147,3 @@ Architecture, design tokens, protocol schemas, and routing rules live in [`/docs
 - [docs/DESIGN.md](docs/DESIGN.md) — Material 3 Expressive & Liquid Fluid design system
 - [docs/PROTOCOLS_AND_CORES.md](docs/PROTOCOLS_AND_CORES.md) — URI parsers, subscription formats, core schemas
 - [docs/ROUTING.md](docs/ROUTING.md) — JSON routing rules and per-app split tunneling
-- [docs/ROADMAP.md](docs/ROADMAP.md) — Development milestones and upcoming work
