@@ -23,6 +23,9 @@ try {
     )
     Write-Host "==> Fetching $Label from $Repo ..."
     $Headers = @{ "User-Agent" = "Prism-Fetch-Cores/0.1"; "Accept" = "application/vnd.github+json" }
+    if ($env:GITHUB_TOKEN) {
+      $Headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)"
+    }
     $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $Headers
     $Asset = $Release.assets | Where-Object { $_.name -match $Pattern } | Select-Object -First 1
     if (-not $Asset) {

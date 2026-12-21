@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "binaries/geoip.dat": "binaries/geoip.dat",
+      "binaries/geosite.dat": "binaries/geosite.dat",
+      "binaries/wintun.dll": "wintun.dll"
+    }
+  }
+}
