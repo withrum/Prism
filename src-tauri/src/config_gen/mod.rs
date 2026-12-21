@@ -70,6 +70,13 @@ pub fn find_xray_asset_dir(data_dir: &Path, xray_bin: Option<&Path>) -> Option<P
             candidates.push(dir.to_path_buf());
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        candidates.push(PathBuf::from("/opt/prism/binaries"));
+        candidates.push(PathBuf::from("/usr/lib/Prism/binaries"));
+        candidates.push(PathBuf::from("/usr/lib64/Prism/binaries"));
+        candidates.push(PathBuf::from("/usr/share/prism/binaries"));
+    }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries"));
 
     candidates

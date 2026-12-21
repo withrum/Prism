@@ -31,6 +31,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Cross-platform desktop VPN client",
+    "longDescription": "Cross-platform desktop VPN client built with Tauri 2, Rust, and React supporting sing-box, Xray-core, and tun2proxy.",
     "externalBin": [
       "binaries/sing-box",
       "binaries/xray",
