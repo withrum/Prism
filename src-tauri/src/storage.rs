@@ -71,6 +71,9 @@ fn ensure_defaults(state: &mut PersistedState) {
     if state.settings.interface.accent_color.trim().is_empty() {
         state.settings.interface.accent_color = "#7c6cf7".into();
     }
+    if state.settings.interface.fluid_accent_color.trim().is_empty() {
+        state.settings.interface.fluid_accent_color = "#0ea5e9".into();
+    }
     state.settings.interface.ui_scale = state.settings.interface.ui_scale.clamp(85, 150);
     if !matches!(state.settings.interface.language.as_str(), "en" | "ru") {
         state.settings.interface.language = "en".into();

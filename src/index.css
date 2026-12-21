@@ -76,6 +76,8 @@
   --floating-bg: var(--surface-container-high);
   --floating-rim: transparent;
   --floating-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.45);
+  --card-shadow: none;
+  --row-shadow: none;
   --scrim-bg: rgba(0, 0, 0, 0.56);
   --scroll-thumb: rgba(255, 255, 255, 0.22);
   --scroll-thumb-hover: rgba(255, 255, 255, 0.34);
@@ -103,6 +105,7 @@
 }
 
 /* ── 1. Material 3 Expressive — Dark & Light (DEFAULT) ── */
+/* Strictly bound to --m3-* tokens so Liquid Fluid can never affect Material 3. */
 html[data-theme="material3"] {
   --radius-sheet: 1.75rem;
   --radius-panel: 1.75rem;
@@ -111,52 +114,90 @@ html[data-theme="material3"] {
   --radius-field: 0.875rem;
   --curve-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
-  --text-primary: var(--on-surface);
-  --text-secondary: var(--on-surface-variant);
-  --text-tertiary: var(--on-surface-variant);
-  --canvas-bg: var(--surface);
-  --canvas-solid: var(--surface);
-  --surface-card: var(--surface-container);
-  --surface-row: var(--surface-container-low);
-  --surface-row-hover: var(--surface-container-high);
-  --surface-pane: var(--surface-container-lowest);
-  --surface-subtle: var(--surface-container-high);
-  --surface-hover: var(--surface-container-highest);
-  --surface-active: var(--secondary-container);
-  --switch-track-off: var(--surface-container-highest);
-  --switch-thumb-off: var(--outline);
-  --border-card: var(--outline-variant);
-  --border-subtle: var(--outline-variant);
-  --border-strong: var(--outline);
-  --sidebar-bg: var(--surface-container-low);
-  --floating-bg: var(--surface-container-high);
+  --primary: var(--m3-primary);
+  --on-primary: var(--m3-on-primary);
+  --primary-container: var(--m3-primary-container);
+  --on-primary-container: var(--m3-on-primary-container);
+  --primary-alpha: var(--m3-primary-alpha);
+  --secondary: var(--m3-secondary);
+  --on-secondary: var(--m3-on-secondary);
+  --secondary-container: var(--m3-secondary-container);
+  --on-secondary-container: var(--m3-on-secondary-container);
+  --tertiary: var(--m3-tertiary);
+  --on-tertiary: var(--m3-on-tertiary);
+  --tertiary-container: var(--m3-tertiary-container);
+  --on-tertiary-container: var(--m3-on-tertiary-container);
+  --surface: var(--m3-surface);
+  --surface-container-lowest: var(--m3-surface-container-lowest);
+  --surface-container-low: var(--m3-surface-container-low);
+  --surface-container: var(--m3-surface-container);
+  --surface-container-high: var(--m3-surface-container-high);
+  --surface-container-highest: var(--m3-surface-container-highest);
+  --on-surface: var(--m3-on-surface);
+  --on-surface-variant: var(--m3-on-surface-variant);
+  --outline: var(--m3-outline);
+  --outline-variant: var(--m3-outline-variant);
+  --success: var(--m3-success);
+  --on-success: var(--m3-on-success);
+  --success-container: var(--m3-success-container);
+  --on-success-container: var(--m3-on-success-container);
+  --warning: var(--m3-warning);
+  --on-warning: var(--m3-on-warning);
+  --warning-container: var(--m3-warning-container);
+  --on-warning-container: var(--m3-on-warning-container);
+  --error: var(--m3-error);
+  --on-error: var(--m3-on-error);
+  --error-container: var(--m3-error-container);
+  --on-error-container: var(--m3-on-error-container);
+
+  --text-primary: var(--m3-on-surface);
+  --text-secondary: var(--m3-on-surface-variant);
+  --text-tertiary: var(--m3-text-tertiary);
+  --canvas-bg: var(--m3-surface);
+  --canvas-solid: var(--m3-surface);
+  --surface-card: var(--m3-surface-container);
+  --surface-row: var(--m3-surface-container-low);
+  --surface-row-hover: var(--m3-surface-container-high);
+  --surface-pane: var(--m3-surface-container-lowest);
+  --surface-subtle: var(--m3-surface-container-high);
+  --surface-hover: var(--m3-surface-container-highest);
+  --surface-active: var(--m3-secondary-container);
+  --switch-track-off: var(--m3-surface-container-highest);
+  --switch-thumb-off: var(--m3-outline);
+  --border-card: var(--m3-outline-variant);
+  --border-subtle: var(--m3-border-subtle);
+  --border-strong: var(--m3-outline);
+  --sidebar-bg: var(--m3-surface-container-low);
+  --floating-bg: var(--m3-surface-container-high);
   --floating-rim: transparent;
 
-  --accent: var(--primary);
-  --accent-soft: var(--primary-container);
-  --accent-border: var(--primary);
-  --on-accent: var(--on-primary);
-  --accent-on-soft: var(--on-primary-container);
-  --accent-2: var(--tertiary);
-  --accent-2-soft: var(--secondary-container);
+  --accent: var(--m3-primary);
+  --accent-soft: var(--m3-primary-container);
+  --accent-border: var(--m3-primary);
+  --on-accent: var(--m3-on-primary);
+  --accent-on-soft: var(--m3-on-primary-container);
+  --accent-2: var(--m3-tertiary);
+  --accent-2-soft: var(--m3-secondary-container);
 
-  --sem-green: var(--success);
-  --sem-green-fg: var(--on-success-container);
-  --sem-green-soft: var(--success-container);
-  --sem-green-border: var(--success);
-  --sem-orange: var(--warning);
-  --sem-orange-fg: var(--on-warning-container);
-  --sem-orange-soft: var(--warning-container);
-  --sem-orange-border: var(--warning);
-  --sem-red: var(--error);
-  --sem-red-fg: var(--on-error-container);
-  --sem-red-soft: var(--error-container);
-  --sem-red-border: var(--error);
+  --sem-green: var(--m3-success);
+  --sem-green-fg: var(--m3-on-success-container);
+  --sem-green-soft: var(--m3-success-container);
+  --sem-green-border: var(--m3-success);
+  --sem-orange: var(--m3-warning);
+  --sem-orange-fg: var(--m3-on-warning-container);
+  --sem-orange-soft: var(--m3-warning-container);
+  --sem-orange-border: var(--m3-warning);
+  --sem-red: var(--m3-error);
+  --sem-red-fg: var(--m3-on-error-container);
+  --sem-red-soft: var(--m3-error-container);
+  --sem-red-border: var(--m3-error);
 }
 
 html[data-theme="material3"][data-mode="dark"] {
   color-scheme: dark;
   --floating-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.45);
+  --card-shadow: none;
+  --row-shadow: none;
   --scrim-bg: rgba(0, 0, 0, 0.56);
   --scroll-thumb: rgba(255, 255, 255, 0.22);
   --scroll-thumb-hover: rgba(255, 255, 255, 0.34);
@@ -164,13 +205,20 @@ html[data-theme="material3"][data-mode="dark"] {
 
 html[data-theme="material3"][data-mode="light"] {
   color-scheme: light;
-  --floating-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.16);
-  --scrim-bg: rgba(15, 23, 42, 0.28);
-  --scroll-thumb: rgba(15, 23, 42, 0.22);
-  --scroll-thumb-hover: rgba(15, 23, 42, 0.36);
+  /* Lifted white rows & inputs over a denser tinted canvas for clear visual hierarchy. */
+  --surface-row: var(--m3-surface-container-lowest);
+  --surface-pane: var(--m3-surface-container-lowest);
+  --floating-bg: var(--m3-surface-container-lowest);
+  --floating-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.2);
+  --card-shadow: 0 1px 3px rgba(15, 23, 42, 0.07), 0 1px 2px -1px rgba(15, 23, 42, 0.05);
+  --row-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --scrim-bg: rgba(15, 23, 42, 0.32);
+  --scroll-thumb: rgba(15, 23, 42, 0.28);
+  --scroll-thumb-hover: rgba(15, 23, 42, 0.44);
 }
 
 /* ── 2. Liquid Fluid — Dark & Light ── */
+/* Strictly bound to --fluid-* tokens so Material 3 can never leak into Liquid Fluid. */
 html[data-theme="liquid-fluid"] {
   --radius-sheet: 1.5rem;
   --radius-panel: 1.5rem;
@@ -178,6 +226,31 @@ html[data-theme="liquid-fluid"] {
   --radius-row: 1rem;
   --radius-field: 0.75rem;
   --curve-spring: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --canvas-bg: var(--fluid-canvas-bg);
+  --canvas-solid: var(--fluid-canvas-solid);
+  --surface-subtle: var(--fluid-surface-subtle);
+  --surface-hover: var(--fluid-surface-hover);
+  --surface-active: var(--fluid-surface-active);
+  --border-card: var(--fluid-border-card);
+  --border-strong: var(--fluid-border-strong);
+  --floating-shadow: var(--fluid-floating-shadow);
+
+  --accent: var(--fluid-accent);
+  --accent-soft: var(--fluid-accent-soft);
+  --accent-border: var(--fluid-accent-border);
+  --on-accent: var(--fluid-on-accent);
+  --accent-on-soft: var(--fluid-accent-on-soft);
+  --accent-2: var(--fluid-accent-2);
+  --accent-2-soft: var(--fluid-accent-2-soft);
+
+  /* Safety isolation aliases so no shared control can accidentally read --m3-* under Liquid Fluid. */
+  --primary: var(--fluid-accent);
+  --on-primary: var(--fluid-on-accent);
+  --primary-container: var(--fluid-accent-soft);
+  --on-primary-container: var(--fluid-accent-on-soft);
+  --secondary-container: var(--fluid-accent-soft);
+  --on-secondary-container: var(--fluid-accent-on-soft);
 }
 
 html[data-theme="liquid-fluid"][data-mode="dark"] {
@@ -185,35 +258,21 @@ html[data-theme="liquid-fluid"][data-mode="dark"] {
   --text-primary: #f4f7ff;
   --text-secondary: rgba(226, 234, 255, 0.72);
   --text-tertiary: rgba(208, 220, 250, 0.5);
-  --canvas-bg: #090b14;
-  --canvas-solid: #0b0e18;
   --surface-card: rgba(15, 19, 34, 0.88);
   --surface-row: rgba(21, 27, 46, 0.86);
   --surface-row-hover: rgba(31, 40, 68, 0.92);
   --surface-pane: rgba(11, 14, 24, 0.94);
-  --surface-subtle: rgba(125, 211, 252, 0.08);
-  --surface-hover: rgba(125, 211, 252, 0.13);
-  --surface-active: rgba(129, 140, 248, 0.22);
   --switch-track-off: rgba(148, 163, 255, 0.16);
   --switch-thumb-off: rgba(226, 234, 255, 0.72);
-  --border-card: rgba(148, 163, 255, 0.16);
   --border-subtle: rgba(148, 163, 255, 0.1);
-  --border-strong: rgba(125, 211, 252, 0.3);
   --sidebar-bg: rgba(13, 17, 30, 0.72);
   --floating-bg: rgba(17, 23, 42, 0.86);
   --floating-rim: rgba(165, 243, 252, 0.32);
-  --floating-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.58);
+  --card-shadow: none;
+  --row-shadow: none;
   --scrim-bg: rgba(3, 6, 15, 0.6);
   --scroll-thumb: rgba(165, 243, 252, 0.2);
   --scroll-thumb-hover: rgba(165, 243, 252, 0.34);
-
-  --accent: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.2);
-  --accent-border: rgba(56, 189, 248, 0.5);
-  --on-accent: #082f49;
-  --accent-on-soft: #e0f2fe;
-  --accent-2: #a78bfa;
-  --accent-2-soft: rgba(167, 139, 250, 0.18);
 
   --sem-green: #34d399;
   --sem-green-fg: #6ee7b7;
@@ -227,63 +286,46 @@ html[data-theme="liquid-fluid"][data-mode="dark"] {
   --sem-red-fg: #fca5a5;
   --sem-red-soft: rgba(248, 113, 113, 0.15);
   --sem-red-border: rgba(248, 113, 113, 0.38);
-
-  --fluid-blob-1: radial-gradient(circle, rgba(56, 189, 248, 0.34), transparent 68%);
-  --fluid-blob-2: radial-gradient(circle, rgba(99, 102, 241, 0.34), transparent 68%);
-  --fluid-blob-3: radial-gradient(circle, rgba(167, 139, 250, 0.26), transparent 68%);
 }
 
 html[data-theme="liquid-fluid"][data-mode="light"] {
   color-scheme: light;
-  --text-primary: #0f172a;
-  --text-secondary: rgba(15, 23, 42, 0.72);
-  --text-tertiary: rgba(15, 23, 42, 0.5);
-  --canvas-bg: #eef4ff;
-  --canvas-solid: #f4f7fc;
-  --surface-card: rgba(255, 255, 255, 0.88);
-  --surface-row: rgba(255, 255, 255, 0.9);
-  --surface-row-hover: rgba(240, 246, 255, 0.96);
-  --surface-pane: rgba(248, 251, 255, 0.94);
-  --surface-subtle: rgba(37, 99, 235, 0.06);
-  --surface-hover: rgba(37, 99, 235, 0.1);
-  --surface-active: rgba(99, 102, 241, 0.14);
-  --switch-track-off: rgba(15, 23, 42, 0.12);
-  --switch-thumb-off: rgba(15, 23, 42, 0.56);
-  --border-card: rgba(37, 99, 235, 0.14);
-  --border-subtle: rgba(15, 23, 42, 0.07);
-  --border-strong: rgba(37, 99, 235, 0.28);
-  --sidebar-bg: rgba(255, 255, 255, 0.72);
-  --floating-bg: rgba(255, 255, 255, 0.88);
-  --floating-rim: rgba(255, 255, 255, 0.95);
-  --floating-shadow: 0 14px 34px -10px rgba(37, 99, 235, 0.18);
-  --scrim-bg: rgba(15, 23, 42, 0.24);
-  --scroll-thumb: rgba(15, 23, 42, 0.22);
-  --scroll-thumb-hover: rgba(15, 23, 42, 0.36);
+  --text-primary: #0b1324;
+  --text-secondary: #2b3952;
+  --text-tertiary: #475569;
+  --surface-card: rgba(255, 255, 255, 0.8);
+  --surface-row: rgba(255, 255, 255, 0.88);
+  --surface-row-hover: rgba(255, 255, 255, 0.96);
+  --surface-pane: rgba(255, 255, 255, 0.9);
+  --switch-track-off: rgba(15, 23, 42, 0.2);
+  --switch-thumb-off: #475569;
+  --border-subtle: rgba(15, 23, 42, 0.14);
+  --sidebar-bg: rgba(248, 251, 255, 0.74);
+  --floating-bg: rgba(255, 255, 255, 0.9);
+  --floating-rim: rgba(255, 255, 255, 0.96);
+  --card-shadow:
+    0 4px 18px -4px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.9);
+  --row-shadow:
+    0 1px 3px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.8);
+  --scrim-bg: rgba(15, 23, 42, 0.28);
+  --scroll-thumb: rgba(15, 23, 42, 0.28);
+  --scroll-thumb-hover: rgba(15, 23, 42, 0.44);
 
-  --accent: #0284c7;
-  --accent-soft: rgba(2, 132, 199, 0.12);
-  --accent-border: rgba(2, 132, 199, 0.38);
-  --on-accent: #ffffff;
-  --accent-on-soft: #0c4a6e;
-  --accent-2: #7c3aed;
-  --accent-2-soft: rgba(124, 58, 237, 0.12);
-
-  --sem-green: #16a34a;
-  --sem-green-fg: #15803d;
-  --sem-green-soft: rgba(22, 163, 74, 0.12);
-  --sem-green-border: rgba(22, 163, 74, 0.32);
-  --sem-orange: #d97706;
-  --sem-orange-fg: #b45309;
-  --sem-orange-soft: rgba(217, 119, 6, 0.12);
-  --sem-orange-border: rgba(217, 119, 6, 0.32);
-  --sem-red: #dc2626;
-  --sem-red-fg: #b91c1c;
-  --sem-red-soft: rgba(220, 38, 38, 0.1);
-  --sem-red-border: rgba(220, 38, 38, 0.3);
-
-  --fluid-blob-1: radial-gradient(circle, rgba(56, 189, 248, 0.38), transparent 68%);
-  --fluid-blob-2: radial-gradient(circle, rgba(167, 139, 250, 0.32), transparent 68%);
-  --fluid-blob-3: radial-gradient(circle, rgba(52, 211, 153, 0.28), transparent 68%);
+  --sem-green: #15803d;
+  --sem-green-fg: #14532d;
+  --sem-green-soft: rgba(22, 163, 74, 0.14);
+  --sem-green-border: rgba(21, 128, 61, 0.4);
+  --sem-orange: #b45309;
+  --sem-orange-fg: #78350f;
+  --sem-orange-soft: rgba(217, 119, 6, 0.14);
+  --sem-orange-border: rgba(180, 83, 9, 0.4);
+  --sem-red: #b91c1c;
+  --sem-red-fg: #7f1d1d;
+  --sem-red-soft: rgba(220, 38, 38, 0.12);
+  --sem-red-border: rgba(185, 28, 28, 0.38);
 }
 
 /* ── Base ── */
@@ -432,17 +474,29 @@ html[data-theme="liquid-fluid"] .prism-surface-floating {
   -webkit-backdrop-filter: none !important;
 }
 
-/* ── Content Layer (Opaque / High-Contrast, NO blur) ── */
+/* ── Content Layer (Opaque / High-Contrast, NO blur in M3) ── */
 .content-card {
   background: var(--surface-card);
   border: 1px solid var(--border-card);
   border-radius: var(--radius-card);
+  box-shadow: var(--card-shadow, none);
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"] .content-card {
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+}
+
+.solid-fallback .content-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .content-row {
   background: var(--surface-row);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-row);
+  box-shadow: var(--row-shadow, none);
   transition: background-color 150ms ease, border-color 150ms ease, border-radius 180ms var(--curve-spring);
 }
 
@@ -464,6 +518,11 @@ html[data-theme="liquid-fluid"] .prism-surface-floating {
   color: var(--text-primary);
   outline: none;
   transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.content-input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
 }
 
 .content-input:focus {
@@ -492,6 +551,7 @@ html[data-theme="material3"] .m3-group-list {
   background: var(--surface-row);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-row);
+  box-shadow: var(--row-shadow, none);
   transition:
     background-color 160ms cubic-bezier(0.2, 0, 0, 1),
     border-color 160ms cubic-bezier(0.2, 0, 0, 1),
@@ -506,6 +566,11 @@ html[data-theme="material3"] .m3-group-list {
 html[data-theme="material3"] .m3-group-item {
   border-color: transparent;
   border-radius: 0.375rem;
+}
+
+html[data-theme="material3"][data-mode="light"] .m3-group-item {
+  border-color: var(--border-subtle);
+  box-shadow: var(--row-shadow);
 }
 
 html[data-theme="material3"] .m3-group-item:first-child {

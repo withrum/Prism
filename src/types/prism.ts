@@ -148,6 +148,7 @@ export interface InterfaceSettings {
   theme: "material3" | "liquid-fluid" | string;
   theme_mode: "dark" | "light" | string;
   accent_color: string;
+  fluid_accent_color: string;
   ui_scale: number;
   graphics_backend: string;
 }

@@ -431,6 +431,11 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
                 } else {
                     iface.accent_color
                 },
+                fluid_accent_color: if iface.fluid_accent_color.trim().is_empty() {
+                    "#0ea5e9".into()
+                } else {
+                    iface.fluid_accent_color
+                },
                 ui_scale: iface.ui_scale.clamp(85, 150),
                 graphics_backend: iface.graphics_backend,
             };

@@ -132,6 +132,8 @@ export const en = {
       light: "Light",
       accentTitle: "Material 3 Dynamic Color",
       accentHint: "Seed color generates a WCAG-balanced tonal palette.",
+      fluidAccentTitle: "Liquid Fluid Accent",
+      fluidAccentHint: "Shapes the frosted glass tint, ambient aurora currents, and active highlights.",
       customColor: "Custom",
       language: "Language",
       uiScale: "UI Scale",

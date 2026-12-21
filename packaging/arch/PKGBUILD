@@ -1,6 +1,6 @@
 # Maintainer: withrum <domaska3443@gmail.com>
 pkgname=prism
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Cross-platform desktop VPN client built with Tauri 2, Rust, and React (sing-box, Xray-core, tun2proxy)"
 arch=('x86_64')

@@ -7,13 +7,16 @@ Prism ships **exactly 2 cohesive theme families**, each in **Dark** and **Light*
 
 1. **`material3` — Material 3 Expressive (`Dark` & `Light`, DEFAULT)**
    - Playful, tactile, expressive geometry built on **tonal surface layering** (no frosted window blur needed), bold display typography, grouped containers, **parametric morphable shapes**, and **spring physics**.
-   - Driven by a dynamic **Color Seed Picker** (`src/theme/material3.ts`: preset swatches + custom `<input type="color">` + hex input) generating accessible tonal roles: `--primary`, `--on-primary`, `--primary-container`, `--on-primary-container`, `--secondary`, `--on-secondary`, `--secondary-container`, `--on-secondary-container`, `--tertiary`, `--on-tertiary`, `--tertiary-container`, `--on-tertiary-container`, `--surface`, `--surface-container-lowest/low/default/high/highest`, `--outline`, `--outline-variant`, plus semantic `--success` / `--warning` / `--error` tokens harmonized for WCAG contrast in both Dark and Light modes.
+   - Driven by an independent **Color Seed Picker** (`src/theme/material3.ts`: `accent_color` persisted in `state.json` + `localStorage["prism.theme.m3Accent"]`) writing strictly to **`--m3-*`** CSS variables mapped only under `html[data-theme="material3"]`.
+   - Light mode uses a denser tinted canvas (`90%` lightness) so elevated cards (`96.5%`) and crisp white rows/inputs (`#ffffff`) clearly stand out with stronger borders and high-contrast secondary/tertiary text.
    - Expressive default window base: clean solid/near-solid `--surface` (`1.0` opacity so it feels crisp and intentional like a native M3 Expressive desktop app).
 
 2. **`liquid-fluid` — Liquid Fluid (`Dark` & `Light`)**
    - Organic, silky ambient aesthetic powered by GPU-only drifting mesh/aurora gradient blobs (`transform` / `opacity` keyframes only, paused under `prefers-reduced-motion`, disabled when `Solid Fallback` is on) behind smooth translucent dark/light frosted surfaces.
-   - **Dark:** Deep obsidian/midnight base with softly drifting electric cyan, indigo, and soft violet currents.
-   - **Light:** Clean porcelain/ice base with gently drifting pastel sky, lavender, and mint currents and sharp dark slate text.
+   - Driven by its own independent **Liquid Fluid Accent Picker** (`src/theme/liquidFluid.ts`: `fluid_accent_color` persisted in `state.json` + `localStorage["prism.theme.fluidAccent"]`) writing strictly to **`--fluid-*`** CSS variables mapped only under `html[data-theme="liquid-fluid"]` (with safety aliases so no shared control can ever read `--m3-*`).
+   - **Dark:** Deep obsidian/midnight base with softly drifting aurora currents tinted by `fluid_accent_color`.
+   - **Light:** Denser pastel gradient mesh backdrop (`84%`–`86%` lightness) with higher-opacity aurora blobs, subtle frosted card blur (`14px`), crisp cool borders, soft elevation shadows, and sharp dark slate text (`#0b1324` / `#2b3952` / `#475569`).
+   - *Settings → Interface* smoothly slides between the Material 3 Expressive and Liquid Fluid accent palettes (with independent custom HEX inputs).
    - Smooth capsule geometry, subtle luminous border sheen, and a soft morphing aura around the active Connect button.
    - Content cards (logs, JSON editors, server rows, settings rows) stay high-contrast (`0.84`–`0.94` opacity) so background currents never hurt legibility.
 

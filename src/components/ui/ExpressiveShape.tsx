@@ -195,8 +195,8 @@ export function ExpressiveShape({
 export function ExpressiveShapeBadge({
   shape = "cookie9",
   size = 44,
-  fill = "var(--primary-container)",
-  color = "var(--on-primary-container)",
+  fill = "var(--accent-soft)",
+  color = "var(--accent-on-soft)",
   stroke,
   strokeWidth = 0,
   className = "",
@@ -214,6 +214,8 @@ export function ExpressiveShapeBadge({
   const theme = useAppTheme();
   const effectiveShape: ShapeName =
     theme === "liquid-fluid" ? (shape === "cookie9" || shape === "clover4" ? "squircle" : "circle") : shape;
+  const effectiveStroke = stroke ?? (theme === "liquid-fluid" ? "var(--accent-border)" : undefined);
+  const effectiveStrokeWidth = strokeWidth > 0 ? strokeWidth : theme === "liquid-fluid" ? 1.6 : 0;
 
   return (
     <span
@@ -223,8 +225,8 @@ export function ExpressiveShapeBadge({
       <ExpressiveShape
         shape={effectiveShape}
         fill={fill}
-        stroke={stroke}
-        strokeWidth={strokeWidth}
+        stroke={effectiveStroke}
+        strokeWidth={effectiveStrokeWidth}
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
       <span className="pointer-events-none relative z-10 flex items-center justify-center">

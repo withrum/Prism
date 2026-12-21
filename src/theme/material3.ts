@@ -1,6 +1,7 @@
 //! Perceptual HSL tonal palette generator for Material 3 Expressive dynamic theming.
-//! Generates complete primary, secondary, tertiary, surface-container, outline, and
-//! harmonized semantic (success/warning/error) roles with WCAG-balanced contrast.
+//! Writes strictly to `--m3-*` custom properties so tokens can never leak into Liquid Fluid.
+
+export const DEFAULT_M3_ACCENT = "#7c6cf7";
 
 export const M3_PRESETS = [
   { name: "Violet", hex: "#7c6cf7" },
@@ -12,24 +13,24 @@ export const M3_PRESETS = [
   { name: "Graphite", hex: "#64748b" },
 ] as const;
 
-interface Hsl {
+export interface Hsl {
   h: number;
   s: number;
   l: number;
 }
 
-function normalizeHex(hex: string): string {
+export function normalizeHex(hex: string, fallback = DEFAULT_M3_ACCENT): string {
   const clean = hex.trim().replace(/^#/, "");
   if (/^[0-9a-fA-F]{6}$/.test(clean)) return `#${clean.toLowerCase()}`;
   if (/^[0-9a-fA-F]{3}$/.test(clean)) {
     const [r, g, b] = clean.split("");
     return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
   }
-  return "#7c6cf7";
+  return fallback;
 }
 
-function hexToHsl(hex: string): Hsl {
-  const h = normalizeHex(hex).slice(1);
+export function hexToHsl(hex: string, fallback = DEFAULT_M3_ACCENT): Hsl {
+  const h = normalizeHex(hex, fallback).slice(1);
   const r = parseInt(h.slice(0, 2), 16) / 255;
   const g = parseInt(h.slice(2, 4), 16) / 255;
   const b = parseInt(h.slice(4, 6), 16) / 255;
@@ -55,7 +56,7 @@ function hexToHsl(hex: string): Hsl {
   return { h: Math.round(hue * 360), s: Math.round(s * 100), l: Math.round(l * 100) };
 }
 
-function wrapHue(h: number): number {
+export function wrapHue(h: number): number {
   return ((h % 360) + 360) % 360;
 }
 
@@ -66,23 +67,23 @@ function harmonizeHue(baseHue: number, seedHue: number): number {
   return wrapHue(baseHue + diff);
 }
 
-function hsl(h: number, s: number, l: number): string {
+export function hsl(h: number, s: number, l: number): string {
   const hh = wrapHue(h);
   const ss = Math.max(0, Math.min(100, s));
   const ll = Math.max(0, Math.min(100, l));
   return `hsl(${hh} ${ss}% ${ll}%)`;
 }
 
-function hsla(h: number, s: number, l: number, a: number): string {
+export function hsla(h: number, s: number, l: number, a: number): string {
   const hh = wrapHue(h);
   const ss = Math.max(0, Math.min(100, s));
   const ll = Math.max(0, Math.min(100, l));
   return `hsla(${hh} ${ss}% ${ll}% / ${a})`;
 }
 
-/** Generate WCAG-balanced Material 3 Expressive tonal tokens and apply them to `<html>`. */
+/** Generate WCAG-balanced Material 3 Expressive tonal tokens under `--m3-*` on `<html>`. */
 export function applyMaterial3Palette(seedHex: string, mode: "dark" | "light") {
-  const { h, s } = hexToHsl(seedHex);
+  const { h, s } = hexToHsl(seedHex, DEFAULT_M3_ACCENT);
   const root = document.documentElement.style;
   const isNeutral = s < 14;
   const ps = isNeutral ? Math.min(s + 4, 18) : Math.max(54, Math.min(s, 86));
@@ -97,89 +98,98 @@ export function applyMaterial3Palette(seedHex: string, mode: "dark" | "light") {
   const errH = harmonizeHue(6, h);
 
   if (mode === "dark") {
-    root.setProperty("--primary", hsl(h, ps, 79));
-    root.setProperty("--on-primary", hsl(h, Math.min(ps, 68), 14));
-    root.setProperty("--primary-container", hsl(h, Math.min(ps, 60), 27));
-    root.setProperty("--on-primary-container", hsl(h, ps, 92));
-    root.setProperty("--primary-alpha", hsla(h, ps, 72, 0.2));
+    root.setProperty("--m3-primary", hsl(h, ps, 79));
+    root.setProperty("--m3-on-primary", hsl(h, Math.min(ps, 68), 14));
+    root.setProperty("--m3-primary-container", hsl(h, Math.min(ps, 60), 27));
+    root.setProperty("--m3-on-primary-container", hsl(h, ps, 92));
+    root.setProperty("--m3-primary-alpha", hsla(h, ps, 72, 0.2));
 
-    root.setProperty("--secondary", hsl(secHue, secSat, 78));
-    root.setProperty("--on-secondary", hsl(secHue, secSat, 15));
-    root.setProperty("--secondary-container", hsl(secHue, secSat, 25));
-    root.setProperty("--on-secondary-container", hsl(secHue, Math.max(20, secSat), 91));
+    root.setProperty("--m3-secondary", hsl(secHue, secSat, 78));
+    root.setProperty("--m3-on-secondary", hsl(secHue, secSat, 15));
+    root.setProperty("--m3-secondary-container", hsl(secHue, secSat, 25));
+    root.setProperty("--m3-on-secondary-container", hsl(secHue, Math.max(20, secSat), 91));
 
-    root.setProperty("--tertiary", hsl(terHue, terSat, 78));
-    root.setProperty("--on-tertiary", hsl(terHue, terSat, 15));
-    root.setProperty("--tertiary-container", hsl(terHue, Math.min(terSat, 54), 27));
-    root.setProperty("--on-tertiary-container", hsl(terHue, terSat, 92));
+    root.setProperty("--m3-tertiary", hsl(terHue, terSat, 78));
+    root.setProperty("--m3-on-tertiary", hsl(terHue, terSat, 15));
+    root.setProperty("--m3-tertiary-container", hsl(terHue, Math.min(terSat, 54), 27));
+    root.setProperty("--m3-on-tertiary-container", hsl(terHue, terSat, 92));
 
-    root.setProperty("--surface", hsl(h, ns, 8));
-    root.setProperty("--surface-container-lowest", hsl(h, ns, 6));
-    root.setProperty("--surface-container-low", hsl(h, ns, 11));
-    root.setProperty("--surface-container", hsl(h, ns, 14));
-    root.setProperty("--surface-container-high", hsl(h, ns, 18));
-    root.setProperty("--surface-container-highest", hsl(h, ns, 22));
-    root.setProperty("--on-surface", hsl(h, 12, 93));
-    root.setProperty("--on-surface-variant", hsl(h, 10, 74));
-    root.setProperty("--outline", hsl(h, 10, 48));
-    root.setProperty("--outline-variant", hsla(h, 14, 68, 0.18));
+    root.setProperty("--m3-surface", hsl(h, ns, 8));
+    root.setProperty("--m3-surface-container-lowest", hsl(h, ns, 6));
+    root.setProperty("--m3-surface-container-low", hsl(h, ns, 11));
+    root.setProperty("--m3-surface-container", hsl(h, ns, 14));
+    root.setProperty("--m3-surface-container-high", hsl(h, ns, 18));
+    root.setProperty("--m3-surface-container-highest", hsl(h, ns, 22));
+    root.setProperty("--m3-on-surface", hsl(h, 12, 93));
+    root.setProperty("--m3-on-surface-variant", hsl(h, 10, 74));
+    root.setProperty("--m3-text-tertiary", hsl(h, 10, 68));
+    root.setProperty("--m3-outline", hsl(h, 10, 48));
+    root.setProperty("--m3-outline-variant", hsla(h, 14, 68, 0.18));
+    root.setProperty("--m3-border-subtle", hsla(h, 14, 68, 0.14));
 
-    root.setProperty("--success", hsl(okH, 68, 66));
-    root.setProperty("--on-success", hsl(okH, 70, 12));
-    root.setProperty("--success-container", hsl(okH, 42, 20));
-    root.setProperty("--on-success-container", hsl(okH, 72, 86));
+    root.setProperty("--m3-success", hsl(okH, 68, 66));
+    root.setProperty("--m3-on-success", hsl(okH, 70, 12));
+    root.setProperty("--m3-success-container", hsl(okH, 42, 20));
+    root.setProperty("--m3-on-success-container", hsl(okH, 72, 86));
 
-    root.setProperty("--warning", hsl(warnH, 92, 68));
-    root.setProperty("--on-warning", hsl(warnH, 90, 12));
-    root.setProperty("--warning-container", hsl(warnH, 52, 21));
-    root.setProperty("--on-warning-container", hsl(warnH, 90, 88));
+    root.setProperty("--m3-warning", hsl(warnH, 92, 68));
+    root.setProperty("--m3-on-warning", hsl(warnH, 90, 12));
+    root.setProperty("--m3-warning-container", hsl(warnH, 52, 21));
+    root.setProperty("--m3-on-warning-container", hsl(warnH, 90, 88));
 
-    root.setProperty("--error", hsl(errH, 86, 70));
-    root.setProperty("--on-error", hsl(errH, 85, 13));
-    root.setProperty("--error-container", hsl(errH, 50, 22));
-    root.setProperty("--on-error-container", hsl(errH, 90, 89));
+    root.setProperty("--m3-error", hsl(errH, 86, 70));
+    root.setProperty("--m3-on-error", hsl(errH, 85, 13));
+    root.setProperty("--m3-error-container", hsl(errH, 50, 22));
+    root.setProperty("--m3-on-error-container", hsl(errH, 90, 89));
   } else {
-    root.setProperty("--primary", hsl(h, Math.min(ps, 82), 40));
-    root.setProperty("--on-primary", "#ffffff");
-    root.setProperty("--primary-container", hsl(h, Math.min(ps, 82), 90));
-    root.setProperty("--on-primary-container", hsl(h, Math.min(ps, 82), 18));
-    root.setProperty("--primary-alpha", hsla(h, Math.min(ps, 82), 42, 0.14));
+    root.setProperty("--m3-primary", hsl(h, Math.min(ps, 82), 38));
+    root.setProperty("--m3-on-primary", "#ffffff");
+    root.setProperty("--m3-primary-container", hsl(h, Math.min(ps, 78), 86));
+    root.setProperty("--m3-on-primary-container", hsl(h, Math.min(ps, 84), 16));
+    root.setProperty("--m3-primary-alpha", hsla(h, Math.min(ps, 82), 40, 0.16));
 
-    root.setProperty("--secondary", hsl(secHue, secSat, 36));
-    root.setProperty("--on-secondary", "#ffffff");
-    root.setProperty("--secondary-container", hsl(secHue, Math.max(24, secSat), 89));
-    root.setProperty("--on-secondary-container", hsl(secHue, Math.max(28, secSat), 18));
+    root.setProperty("--m3-secondary", hsl(secHue, secSat, 34));
+    root.setProperty("--m3-on-secondary", "#ffffff");
+    root.setProperty("--m3-secondary-container", hsl(secHue, Math.max(28, secSat), 85));
+    root.setProperty("--m3-on-secondary-container", hsl(secHue, Math.max(30, secSat), 16));
 
-    root.setProperty("--tertiary", hsl(terHue, Math.min(terSat, 72), 38));
-    root.setProperty("--on-tertiary", "#ffffff");
-    root.setProperty("--tertiary-container", hsl(terHue, Math.min(terSat, 74), 90));
-    root.setProperty("--on-tertiary-container", hsl(terHue, Math.min(terSat, 74), 18));
+    root.setProperty("--m3-tertiary", hsl(terHue, Math.min(terSat, 72), 36));
+    root.setProperty("--m3-on-tertiary", "#ffffff");
+    root.setProperty("--m3-tertiary-container", hsl(terHue, Math.min(terSat, 74), 87));
+    root.setProperty("--m3-on-tertiary-container", hsl(terHue, Math.min(terSat, 76), 16));
 
-    root.setProperty("--surface", hsl(h, Math.min(ns, 24), 97));
-    root.setProperty("--surface-container-lowest", "#ffffff");
-    root.setProperty("--surface-container-low", hsl(h, Math.min(ns, 22), 95));
-    root.setProperty("--surface-container", hsl(h, Math.min(ns, 24), 93));
-    root.setProperty("--surface-container-high", hsl(h, Math.min(ns, 26), 90));
-    root.setProperty("--surface-container-highest", hsl(h, Math.min(ns, 28), 87));
-    root.setProperty("--on-surface", hsl(h, 16, 11));
-    root.setProperty("--on-surface-variant", hsl(h, 12, 33));
-    root.setProperty("--outline", hsl(h, 10, 48));
-    root.setProperty("--outline-variant", hsla(h, 16, 20, 0.14));
+    // Denser tinted canvas so elevated cards (96.5%) and crisp white rows (#fff) stand out clearly.
+    root.setProperty("--m3-surface", hsl(h, Math.min(ns + 4, 24), 90));
+    root.setProperty("--m3-surface-container-lowest", "#ffffff");
+    root.setProperty("--m3-surface-container-low", hsl(h, Math.min(ns + 2, 20), 94));
+    root.setProperty("--m3-surface-container", hsl(h, Math.min(ns, 18), 96.5));
+    root.setProperty("--m3-surface-container-high", hsl(h, Math.min(ns + 4, 24), 91));
+    root.setProperty("--m3-surface-container-highest", hsl(h, Math.min(ns + 6, 26), 85));
 
-    root.setProperty("--success", hsl(okH, 72, 33));
-    root.setProperty("--on-success", "#ffffff");
-    root.setProperty("--success-container", hsl(okH, 55, 89));
-    root.setProperty("--on-success-container", hsl(okH, 72, 16));
+    // High-contrast ink & clearly legible secondary/tertiary labels.
+    root.setProperty("--m3-on-surface", hsl(h, 20, 10));
+    root.setProperty("--m3-on-surface-variant", hsl(h, 16, 25));
+    root.setProperty("--m3-text-tertiary", hsl(h, 14, 35));
 
-    root.setProperty("--warning", hsl(warnH, 92, 36));
-    root.setProperty("--on-warning", "#ffffff");
-    root.setProperty("--warning-container", hsl(warnH, 86, 89));
-    root.setProperty("--on-warning-container", hsl(warnH, 86, 18));
+    // Stronger borders for cards, inputs, buttons, and grouped items.
+    root.setProperty("--m3-outline", hsla(h, 18, 24, 0.44));
+    root.setProperty("--m3-outline-variant", hsla(h, 20, 22, 0.22));
+    root.setProperty("--m3-border-subtle", hsla(h, 20, 22, 0.15));
 
-    root.setProperty("--error", hsl(errH, 76, 42));
-    root.setProperty("--on-error", "#ffffff");
-    root.setProperty("--error-container", hsl(errH, 80, 91));
-    root.setProperty("--on-error-container", hsl(errH, 78, 19));
+    root.setProperty("--m3-success", hsl(okH, 74, 30));
+    root.setProperty("--m3-on-success", "#ffffff");
+    root.setProperty("--m3-success-container", hsl(okH, 58, 87));
+    root.setProperty("--m3-on-success-container", hsl(okH, 76, 15));
+
+    root.setProperty("--m3-warning", hsl(warnH, 92, 34));
+    root.setProperty("--m3-on-warning", "#ffffff");
+    root.setProperty("--m3-warning-container", hsl(warnH, 86, 87));
+    root.setProperty("--m3-on-warning-container", hsl(warnH, 86, 16));
+
+    root.setProperty("--m3-error", hsl(errH, 78, 40));
+    root.setProperty("--m3-on-error", "#ffffff");
+    root.setProperty("--m3-error-container", hsl(errH, 80, 89));
+    root.setProperty("--m3-on-error-container", hsl(errH, 80, 17));
   }
 }
 

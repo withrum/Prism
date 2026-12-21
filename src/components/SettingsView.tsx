@@ -28,7 +28,12 @@ import { useI18n } from "../i18n";
 import { formatBytes, formatInterval } from "../lib/format";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
-import { isValidHex, M3_PRESETS } from "../theme/material3";
+import {
+  DEFAULT_FLUID_ACCENT,
+  FLUID_PRESETS,
+  getFluidPreviewGradient,
+} from "../theme/liquidFluid";
+import { DEFAULT_M3_ACCENT, isValidHex, M3_PRESETS } from "../theme/material3";
 import { useAppTheme, useMotionTokens } from "../lib/motion";
 import type {
   CoreBackend,
@@ -257,9 +262,14 @@ function InterfaceSection() {
   const [hexDraft, setHexDraft] = useState("");
 
   const iface = snapshot?.settings.interface;
+  const isFluid = iface?.theme === "liquid-fluid";
+  const m3Accent = iface?.accent_color || DEFAULT_M3_ACCENT;
+  const fluidAccent = iface?.fluid_accent_color || DEFAULT_FLUID_ACCENT;
+  const activeAccent = isFluid ? fluidAccent : m3Accent;
+
   useEffect(() => {
-    if (iface?.accent_color) setHexDraft(iface.accent_color);
-  }, [iface?.accent_color]);
+    setHexDraft(activeAccent);
+  }, [activeAccent, isFluid]);
 
   if (!snapshot || !iface) return null;
   const { settings } = snapshot;
@@ -271,26 +281,40 @@ function InterfaceSection() {
       title: t.settings.iface.themeMaterial3,
       desc: t.settings.iface.themeMaterial3Desc,
       bg: isDark
-        ? `linear-gradient(135deg, #121218, ${iface.accent_color}55)`
-        : `linear-gradient(135deg, #f7f6fc, ${iface.accent_color}33)`,
-      pill: iface.accent_color,
+        ? `linear-gradient(135deg, #121218, ${m3Accent}55)`
+        : `linear-gradient(135deg, #e5e4ee, ${m3Accent}38)`,
+      pill: m3Accent,
       shape: "cookie9" as const,
     },
     {
       id: "liquid-fluid" as const,
       title: t.settings.iface.themeLiquidFluid,
       desc: t.settings.iface.themeLiquidFluidDesc,
-      bg: isDark
-        ? "linear-gradient(135deg, #090b14, #0ea5e955 50%, #8b5cf655)"
-        : "linear-gradient(135deg, #eef4ff, #bae6fd 50%, #ddd6fe)",
-      pill: isDark ? "#38bdf8" : "#0284c7",
+      bg: getFluidPreviewGradient(fluidAccent, isDark),
+      pill: fluidAccent,
       shape: "circle" as const,
     },
   ];
 
+  const activePresets = isFluid ? FLUID_PRESETS : M3_PRESETS;
+  const slideDir = isFluid ? 1 : -1;
+
   const setAccent = (hex: string, immediate = false) => {
     setHexDraft(hex);
-    if (isValidHex(hex)) {
+    if (!isValidHex(hex)) return;
+    if (isFluid) {
+      try {
+        localStorage.setItem("prism.theme.fluidAccent", hex);
+      } catch {
+        // ignore storage errors
+      }
+      void updateSettings({ interface: { ...iface, fluid_accent_color: hex } }, immediate);
+    } else {
+      try {
+        localStorage.setItem("prism.theme.m3Accent", hex);
+      } catch {
+        // ignore storage errors
+      }
       void updateSettings({ interface: { ...iface, accent_color: hex } }, immediate);
     }
   };
@@ -383,45 +407,61 @@ function InterfaceSection() {
           })}
         </div>
 
-        {/* Material 3 Color Picker */}
-        <div className="flex flex-col gap-2.5 border-t border-line-subtle pt-3">
-          <div>
-            <p className="text-[0.8125rem] font-semibold text-ink">{t.settings.iface.accentTitle}</p>
-            <p className="text-[0.6875rem] text-ink-3">{t.settings.iface.accentHint}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {M3_PRESETS.map((p) => {
-              const active = iface.accent_color.toLowerCase() === p.hex.toLowerCase();
-              return (
-                <button
-                  key={p.hex}
-                  title={p.name}
-                  onClick={() => setAccent(p.hex, true)}
-                  className={`flex h-9 w-9 items-center justify-center rounded-full border-2 transition-transform hover:scale-105 ${
-                    active ? "border-ink scale-105" : "border-transparent"
-                  }`}
-                  style={{ backgroundColor: p.hex }}
-                >
-                  {active && <Check className="h-4 w-4 text-white drop-shadow" strokeWidth={2.5} />}
-                </button>
-              );
-            })}
-            <label className="ml-auto flex items-center gap-2 rounded-full border border-line bg-surface-pane px-2.5 py-1">
-              <span className="text-[0.6875rem] text-ink-2">{t.settings.iface.customColor}</span>
-              <input
-                type="color"
-                value={isValidHex(hexDraft) ? hexDraft : "#7c6cf7"}
-                onChange={(e) => setAccent(e.target.value, false)}
-                className="h-6 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
-              />
-              <input
-                value={hexDraft}
-                onChange={(e) => setAccent(e.target.value, false)}
-                className="w-[4.5rem] bg-transparent font-mono text-[0.75rem] text-ink outline-none"
-                placeholder="#7c6cf7"
-              />
-            </label>
-          </div>
+        {/* Sliding Per-Theme Accent Picker (Material 3 vs Liquid Fluid) */}
+        <div className="overflow-hidden border-t border-line-subtle pt-3">
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={isFluid ? "liquid-fluid" : "material3"}
+              initial={{ opacity: 0, x: 28 * slideDir }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -28 * slideDir }}
+              transition={tokens.spatialDefault}
+              className="flex flex-col gap-2.5"
+            >
+              <div>
+                <p className="text-[0.8125rem] font-semibold text-ink">
+                  {isFluid ? t.settings.iface.fluidAccentTitle : t.settings.iface.accentTitle}
+                </p>
+                <p className="text-[0.6875rem] text-ink-3">
+                  {isFluid ? t.settings.iface.fluidAccentHint : t.settings.iface.accentHint}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {activePresets.map((p) => {
+                  const active = activeAccent.toLowerCase() === p.hex.toLowerCase();
+                  return (
+                    <button
+                      key={p.hex}
+                      type="button"
+                      title={p.name}
+                      onClick={() => setAccent(p.hex, true)}
+                      className={`flex h-9 w-9 items-center justify-center rounded-full border-2 transition-transform hover:scale-105 ${
+                        active ? "border-ink scale-105" : "border-transparent"
+                      }`}
+                      style={{ backgroundColor: p.hex }}
+                    >
+                      {active && <Check className="h-4 w-4 text-white drop-shadow" strokeWidth={2.5} />}
+                    </button>
+                  );
+                })}
+                <label className="ml-auto flex items-center gap-2 rounded-full border border-line bg-surface-pane px-2.5 py-1">
+                  <span className="text-[0.6875rem] text-ink-2">{t.settings.iface.customColor}</span>
+                  <input
+                    type="color"
+                    value={isValidHex(hexDraft) ? hexDraft : activeAccent}
+                    onChange={(e) => setAccent(e.target.value, false)}
+                    className="h-6 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+                  />
+                  <input
+                    value={hexDraft}
+                    onChange={(e) => setAccent(e.target.value, false)}
+                    className="w-[4.5rem] bg-transparent font-mono text-[0.75rem] text-ink outline-none"
+                    placeholder={isFluid ? DEFAULT_FLUID_ACCENT : DEFAULT_M3_ACCENT}
+                  />
+                </label>
+              </div>
+            </motion.div>
+          </AnimatePresence>
         </div>
       </section>
 

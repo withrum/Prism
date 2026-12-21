@@ -14,12 +14,22 @@ import { ToastOverlay } from "./components/ToastOverlay";
 import { ExpressiveLoader } from "./components/ui/ExpressiveShape";
 import { useI18n } from "./i18n";
 import { usePrismStore } from "./store/usePrismStore";
-import { applyMaterial3Palette } from "./theme/material3";
+import { applyLiquidFluidPalette, DEFAULT_FLUID_ACCENT } from "./theme/liquidFluid";
+import { applyMaterial3Palette, DEFAULT_M3_ACCENT } from "./theme/material3";
 import { MOTION_TOKENS, resolveAppTheme } from "./lib/motion";
 
 const MIN_SCALE = 85;
 const MAX_SCALE = 150;
 const STEP_SCALE = 5;
+
+function readStoredAccent(key: string, fallback: string): string {
+  try {
+    const val = localStorage.getItem(key);
+    return val && val.trim() ? val.trim() : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 export default function App() {
   const init = usePrismStore((s) => s.init);
@@ -35,7 +45,9 @@ export default function App() {
   const theme = resolveAppTheme(iface?.theme);
   const tokens = MOTION_TOKENS[theme];
   const themeMode = iface?.theme_mode === "light" ? "light" : "dark";
-  const accentColor = iface?.accent_color || "#7c6cf7";
+  const m3Accent = iface?.accent_color || readStoredAccent("prism.theme.m3Accent", DEFAULT_M3_ACCENT);
+  const fluidAccent =
+    iface?.fluid_accent_color || readStoredAccent("prism.theme.fluidAccent", DEFAULT_FLUID_ACCENT);
 
   // Strictly guarded mount for React StrictMode so Tauri event listeners never duplicate.
   useEffect(() => {
@@ -51,14 +63,21 @@ export default function App() {
     };
   }, [init]);
 
-  // Apply root theme, mode, Material 3 dynamic palette, language & real rem UI scale.
+  // Apply root theme, mode, isolated M3 & Liquid Fluid palettes, language & real rem UI scale.
   useEffect(() => {
     const html = document.documentElement;
     html.dataset.theme = theme;
     html.dataset.mode = themeMode;
     html.lang = lang;
-    applyMaterial3Palette(accentColor, themeMode);
-  }, [theme, themeMode, accentColor, lang]);
+    applyMaterial3Palette(m3Accent, themeMode);
+    applyLiquidFluidPalette(fluidAccent, themeMode);
+    try {
+      localStorage.setItem("prism.theme.m3Accent", m3Accent);
+      localStorage.setItem("prism.theme.fluidAccent", fluidAccent);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme, themeMode, m3Accent, fluidAccent, lang]);
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${(16 * uiScale) / 100}px`;

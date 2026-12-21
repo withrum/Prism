@@ -669,6 +669,10 @@ impl Default for PerAppConfig {
     }
 }
 
+fn default_fluid_accent() -> String {
+    "#0ea5e9".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InterfaceSettings {
@@ -680,6 +684,9 @@ pub struct InterfaceSettings {
     pub theme_mode: String,
     /// Hex seed color for Material 3 dynamic tonal palette (e.g. `#7c6cf7`)
     pub accent_color: String,
+    /// Hex seed color for Liquid Fluid accent & aurora tint (e.g. `#0ea5e9`)
+    #[serde(default = "default_fluid_accent")]
+    pub fluid_accent_color: String,
     /// 85..=150
     pub ui_scale: u16,
     pub graphics_backend: String,
@@ -692,6 +699,7 @@ impl Default for InterfaceSettings {
             theme: "material3".into(),
             theme_mode: "dark".into(),
             accent_color: "#7c6cf7".into(),
+            fluid_accent_color: default_fluid_accent(),
             ui_scale: 100,
             graphics_backend: "auto".into(),
         }

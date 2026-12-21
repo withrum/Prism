@@ -134,6 +134,8 @@ export const ru: TranslationDict = {
       light: "Светлая",
       accentTitle: "Динамический цвет Material 3",
       accentHint: "Базовый цвет строит контрастную палитру автоматически.",
+      fluidAccentTitle: "Акцент Liquid Fluid",
+      fluidAccentHint: "Задаёт оттенок стекла, свечение градиентного фона и активных элементов.",
       customColor: "Свой",
       language: "Язык",
       uiScale: "Масштаб интерфейса",

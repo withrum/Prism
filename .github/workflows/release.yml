@@ -245,6 +245,16 @@ jobs:
             CHANGES="$(git log --no-merges --pretty=format:'- %s' -n 10 HEAD)"
           fi
 
+          TAG_NOTES="$(git for-each-ref --format='%(contents:body)' "refs/tags/${TAG}" | sed '/^[[:space:]]*$/{$d;}')"
+          if [ -z "${TAG_NOTES}" ]; then
+            TAG_NOTES="${CHANGES}"
+          fi
+
+          COMMITS_SECTION=""
+          if [ "${TAG_NOTES}" != "${CHANGES}" ] && [ -n "${CHANGES}" ]; then
+            COMMITS_SECTION="$(printf '\n### Commits\n%s\n' "${CHANGES}")"
+          fi
+
           cat > release-notes.md <<EOF
           <div align="center">
 
@@ -259,12 +269,8 @@ jobs:
 
           ## What's New
 
-          - **HWID Device Headers for Subscriptions:** Salted SHA-256 \`x-hwid\` (32 lowercase hex chars) plus sanitized \`x-device-os\`, \`x-ver-os\`, and \`x-device-model\` headers on subscription fetch and auto-refresh for Happ-compatible panels & Telegram bots.
-          - **Settings & Privacy Controls:** Global toggle (default ON), optional custom Device Name override, read-only HWID preview with Copy / Regenerate / Restore OS ID controls, and per-subscription HWID override.
-          - **Clearer HTTP Error Reporting:** Non-2xx subscription responses now surface sanitized body snippets (with URLs and tokens redacted).
-
-          ### Changes
-          ${CHANGES}
+          ${TAG_NOTES}
+          ${COMMITS_SECTION}
 
           ---
 
