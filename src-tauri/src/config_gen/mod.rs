@@ -10,17 +10,34 @@ use std::path::{Path, PathBuf};
 
 pub const TUN_INTERFACE_NAME: &str = "prism0";
 
+/// gRPC `serviceName` that starts with `/` is an Xray-style *custom full path*
+/// (`/api/v1/sync` -> `:path = /api/v1/sync`). sing-box can only emit `/<service_name>/Tun`,
+/// so such nodes handshake fine but the server answers 404 and no data ever flows.
+pub fn grpc_custom_path(tr: &TransportConfig) -> bool {
+    tr.network == "grpc"
+        && tr
+            .service_name
+            .as_deref()
+            .map(|s| s.trim_start().starts_with('/'))
+            .unwrap_or(false)
+}
+
+/// Transports that upstream sing-box cannot speak correctly and that must run on Xray.
+pub fn requires_xray_transport(server: &ServerNode) -> bool {
+    match &server.config {
+        ProtocolConfig::Vless(v) => v.transport.network == "xhttp" || grpc_custom_path(&v.transport),
+        ProtocolConfig::Trojan(t) => t.transport.network == "xhttp" || grpc_custom_path(&t.transport),
+        _ => false,
+    }
+}
+
 /// Returns `(effective_backend, auto_fallback_reason)`.
 /// Never launches upstream `sing-box` on `XHTTP` nodes — routes transparently to `xray`.
 pub fn resolve_effective_backend(
     server: &ServerNode,
     settings: &AppSettings,
 ) -> (CoreBackend, Option<String>) {
-    let uses_xhttp = match &server.config {
-        ProtocolConfig::Vless(v) => v.transport.network == "xhttp",
-        ProtocolConfig::Trojan(t) => t.transport.network == "xhttp",
-        _ => false,
-    };
+    let uses_xhttp = requires_xray_transport(server);
     if settings.core_backend == CoreBackend::SingBox {
         if server.raw_json.is_some() && server.protocol != ProtocolKind::Hysteria2 {
             return (
@@ -31,7 +48,7 @@ pub fn resolve_effective_backend(
         if uses_xhttp {
             return (
                 CoreBackend::Xray,
-                Some("Auto-switched to xray because sing-box does not support XHTTP transport.".into()),
+                Some("Auto-switched to xray because sing-box does not support XHTTP or gRPC custom-path (serviceName starting with '/') transports.".into()),
             );
         }
     }
@@ -357,6 +374,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn grpc_custom_path_service_name_routes_to_xray_and_is_kept_verbatim() {
+        let uri = format!(
+            "vless://11111111-1111-1111-1111-111111111111@g.example.com:8443?security=reality&pbk={}&sid=ab&sni=static.example.com&fp=chrome&type=grpc&serviceName=%2Fapi%2Fv1%2Fsync#G",
+            VALID_KEY
+        );
+        let node = parser::parse_uri(&uri, None).unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.transport_mode = TransportMode::TunProxy;
+        let (eff, reason) = resolve_effective_backend(&node, &settings);
+        assert_eq!(eff, CoreBackend::Xray);
+        assert!(reason.is_some());
+        assert!(!singbox::can_include_in_selector_pool(&node));
+        assert_eq!(tun2proxy::paired_proxy_backend(&node), CoreBackend::Xray);
+        let p = generate_config(&node, &settings, None, "sec", None).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&p.primary_config).unwrap();
+        assert_eq!(p.effective_backend, CoreBackend::Xray);
+        assert_eq!(v["outbounds"][0]["streamSettings"]["grpcSettings"]["serviceName"], "/api/v1/sync");
+    }
+
+    #[test]
+    fn grpc_plain_service_name_stays_on_singbox() {
+        let uri = format!(
+            "vless://11111111-1111-1111-1111-111111111111@g.example.com:443?security=reality&pbk={}&sid=ab&type=grpc&serviceName=svc#G",
+            VALID_KEY
+        );
+        let node = parser::parse_uri(&uri, None).unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        let (eff, reason) = resolve_effective_backend(&node, &settings);
+        assert_eq!(eff, CoreBackend::SingBox);
+        assert!(reason.is_none());
+        assert!(singbox::can_include_in_selector_pool(&node));
     }
 
     #[test]

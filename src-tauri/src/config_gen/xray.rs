@@ -89,6 +89,68 @@ fn ensure_dns_outbound(outbounds: &mut Vec<Value>) -> String {
     tag.to_string()
 }
 
+/// Domain of the upstream proxy server taken from a vless/vmess/trojan/... outbound.
+fn outbound_server_host(outbound: &Value) -> Option<String> {
+    let s = outbound.get("settings")?;
+    let addr = s
+        .pointer("/vnext/0/address")
+        .or_else(|| s.pointer("/servers/0/address"))
+        .or_else(|| s.get("address"))?
+        .as_str()?
+        .trim();
+    (!addr.is_empty() && addr.parse::<IpAddr>().is_err()).then(|| addr.to_string())
+}
+
+/// DNS bootstrap deadlock fix. In TUN mode `autoSystemDnsToGateway` points the system resolver at
+/// the TUN gateway, and Xray's own `dns-query` is routed through the (not yet connected) proxy.
+/// Resolving the proxy server's own domain therefore waits on a tunnel that needs that very IP.
+/// Pin the server domain in `dns.hosts` and force the outbound dialer to use Xray's internal DNS
+/// (`sockopt.domainStrategy = UseIP`) so the lookup never leaves the process.
+fn pin_server_domain(root: &mut Map<String, Value>, outbound: &mut Value, domain: &str, ip: &str) {
+    if ip.parse::<IpAddr>().is_err() || domain == ip {
+        return;
+    }
+    let dns = root
+        .entry("dns")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Value::Object(d) = dns {
+        let hosts = d
+            .entry("hosts")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(h) = hosts {
+            h.entry(domain.to_string()).or_insert_with(|| json!(ip));
+        }
+    }
+    if let Some(obj) = outbound.as_object_mut() {
+        let stream = obj
+            .entry("streamSettings")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(st) = stream {
+            let sock = st
+                .entry("sockopt")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Value::Object(so) = sock {
+                so.entry("domainStrategy").or_insert_with(|| json!("UseIP"));
+            }
+        }
+    }
+}
+
+fn bootstrap_server_resolution(
+    root: &mut Map<String, Value>,
+    outbound: &mut Value,
+    settings: &AppSettings,
+    port: u16,
+) {
+    if !settings.transport_mode.has_tun() || !settings.advanced.tun_enabled {
+        return;
+    }
+    if let Some(domain) = outbound_server_host(outbound) {
+        let ip = resolve_host_ip(&domain, port);
+        pin_server_domain(root, outbound, &domain, &ip);
+    }
+}
+
 fn build_tun_dns_rule(dns_outbound_tag: &str) -> Value {
     json!({
         "type": "field",
@@ -585,6 +647,8 @@ fn generate_from_raw_json(
         None
     };
 
+    bootstrap_server_resolution(&mut root, &mut outbounds[idx], settings, server.port);
+
     let orig_routing = root.remove("routing");
     let balancers: Option<Vec<Value>> = orig_routing
         .as_ref()
@@ -874,6 +938,7 @@ fn generate_from_structured(
     if let Some(dns) = dns_block {
         root_map.insert("dns".into(), dns);
     }
+    bootstrap_server_resolution(&mut root_map, &mut outbounds[0], settings, server.port);
     root_map.insert("stats".into(), json!({}));
     root_map.insert(
         "policy".into(),
@@ -969,4 +1034,50 @@ fn build_stream(tls: &TlsConfig, tr: &TransportConfig, fallback_sni: &str) -> Va
     }
 
     Value::Object(s)
+}
+
+#[cfg(test)]
+mod bootstrap_tests {
+    use super::*;
+
+    #[test]
+    fn pins_server_domain_and_forces_internal_dns() {
+        let mut root = Map::new();
+        root.insert("dns".into(), json!({ "tag": "dns-query", "servers": ["https://1.1.1.1/dns-query"] }));
+        let mut ob = json!({
+            "protocol": "vless",
+            "settings": { "vnext": [{ "address": "node.example.com", "port": 443, "users": [] }] },
+            "streamSettings": { "network": "xhttp", "security": "reality" }
+        });
+        assert_eq!(outbound_server_host(&ob).as_deref(), Some("node.example.com"));
+        pin_server_domain(&mut root, &mut ob, "node.example.com", "203.0.113.7");
+        assert_eq!(root["dns"]["hosts"]["node.example.com"], "203.0.113.7");
+        assert_eq!(root["dns"]["tag"], "dns-query");
+        assert_eq!(ob["streamSettings"]["sockopt"]["domainStrategy"], "UseIP");
+    }
+
+    #[test]
+    fn creates_dns_block_for_raw_json_without_dns_and_keeps_provider_sockopt() {
+        let mut root = Map::new();
+        let mut ob = json!({
+            "protocol": "vless",
+            "settings": { "vnext": [{ "address": "a.example.com", "port": 443 }] },
+            "streamSettings": { "sockopt": { "domainStrategy": "AsIs", "mark": 1 } }
+        });
+        pin_server_domain(&mut root, &mut ob, "a.example.com", "198.51.100.9");
+        assert_eq!(root["dns"]["hosts"]["a.example.com"], "198.51.100.9");
+        assert_eq!(ob["streamSettings"]["sockopt"]["domainStrategy"], "AsIs");
+        assert_eq!(ob["streamSettings"]["sockopt"]["mark"], 1);
+    }
+
+    #[test]
+    fn ignores_ip_literals_and_unresolved_hosts() {
+        let ob = json!({ "settings": { "vnext": [{ "address": "198.51.100.9" }] } });
+        assert!(outbound_server_host(&ob).is_none());
+        let mut root = Map::new();
+        let mut ob2 = json!({ "settings": { "vnext": [{ "address": "x.example.com" }] } });
+        pin_server_domain(&mut root, &mut ob2, "x.example.com", "x.example.com");
+        assert!(root.get("dns").is_none());
+        assert!(ob2.get("streamSettings").is_none());
+    }
 }

@@ -41,7 +41,10 @@ pub fn can_include_in_selector_pool(server: &ServerNode) -> bool {
     }
     match &server.config {
         ProtocolConfig::Vless(v) => {
-            if v.transport.network == "xhttp" || v.uuid.trim().is_empty() {
+            if v.transport.network == "xhttp"
+                || grpc_custom_path(&v.transport)
+                || v.uuid.trim().is_empty()
+            {
                 return false;
             }
             if v.tls.security == "reality" {
@@ -54,7 +57,11 @@ pub fn can_include_in_selector_pool(server: &ServerNode) -> bool {
             }
             true
         }
-        ProtocolConfig::Trojan(t) => t.transport.network != "xhttp" && !t.password.trim().is_empty(),
+        ProtocolConfig::Trojan(t) => {
+            t.transport.network != "xhttp"
+                && !grpc_custom_path(&t.transport)
+                && !t.password.trim().is_empty()
+        }
         ProtocolConfig::Hysteria2(h) => !h.auth.trim().is_empty(),
         ProtocolConfig::WireGuard(w) => {
             let no_awg = w.awg.as_ref().map(|a| a.is_empty()).unwrap_or(true);

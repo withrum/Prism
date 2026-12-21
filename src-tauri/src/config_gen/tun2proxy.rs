@@ -4,11 +4,7 @@ use super::*;
 use crate::models::*;
 
 fn uses_xhttp(server: &ServerNode) -> bool {
-    match &server.config {
-        ProtocolConfig::Vless(v) => v.transport.network == "xhttp",
-        ProtocolConfig::Trojan(t) => t.transport.network == "xhttp",
-        _ => false,
-    }
+    requires_xray_transport(server)
 }
 
 pub fn paired_proxy_backend(server: &ServerNode) -> CoreBackend {
