@@ -2,6 +2,7 @@ pub mod commands;
 pub mod config_gen;
 pub mod core_manager;
 pub mod cores;
+pub mod hwid;
 pub mod models;
 pub mod parser;
 pub mod pinger;
@@ -68,6 +69,7 @@ pub fn run() {
             commands::import_from_clipboard,
             commands::add_subscription,
             commands::update_subscription,
+            commands::set_subscription_hwid_override,
             commands::delete_subscription,
             commands::refresh_subscription,
             commands::refresh_all_subscriptions,
@@ -90,6 +92,8 @@ pub fn run() {
             commands::setup_linux_privileges,
             commands::remove_linux_polkit_rule,
             commands::get_about_info,
+            commands::regenerate_hwid,
+            commands::reset_hwid,
             commands::reset_user_data,
             commands::reset_settings,
             commands::reset_tun_config,

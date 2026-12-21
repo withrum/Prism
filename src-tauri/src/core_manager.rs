@@ -386,9 +386,12 @@ pub fn detect_core_binaries(
 
 // ───────────────────────────── About / HWID / Startup ─────────────────────────────
 
-pub fn get_system_about_info(cores: Vec<CoreBinaryInfo>) -> SystemAboutInfo {
-    let raw_id = read_machine_id().unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
-    let hwid = format!("{:016X}", crate::parser::fnv1a(&format!("prism-hwid:{}", raw_id)));
+pub fn get_system_about_info(
+    data_dir: &Path,
+    hwid_override: Option<&str>,
+    cores: Vec<CoreBinaryInfo>,
+) -> SystemAboutInfo {
+    let hwid = crate::hwid::resolve_hwid(data_dir, hwid_override);
     SystemAboutInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         hwid,
@@ -396,33 +399,6 @@ pub fn get_system_about_info(cores: Vec<CoreBinaryInfo>) -> SystemAboutInfo {
         arch: std::env::consts::ARCH.to_string(),
         os_pretty: read_os_pretty(),
         cores,
-    }
-}
-
-fn read_machine_id() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_to_string("/etc/machine-id")
-            .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let out = std::process::Command::new("reg")
-            .args(["query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        text.lines()
-            .find(|l| l.contains("MachineGuid"))
-            .and_then(|l| l.split_whitespace().last())
-            .map(|s| s.to_string())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        None
     }
 }
 
@@ -1691,8 +1667,9 @@ mod tests {
                 c.backend.label()
             );
         }
-        let about = get_system_about_info(cores);
-        assert_eq!(about.hwid.len(), 16);
+        let about = get_system_about_info(&tmp, None, cores);
+        assert_eq!(about.hwid.len(), 32);
+        assert!(about.hwid.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert!(!about.os_pretty.is_empty());
     }
 

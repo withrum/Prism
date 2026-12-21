@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Prism
+Comment=Cross-platform desktop VPN client (sing-box, Xray-core, tun2proxy)
+Exec=/usr/bin/prism
+Icon=prism
+Terminal=false
+Type=Application
+Categories=Network;Utility;
+StartupWMClass=prism
+Keywords=vpn;proxy;sing-box;xray;vless;hysteria2;wireguard;

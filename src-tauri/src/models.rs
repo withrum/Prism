@@ -418,6 +418,9 @@ pub struct Subscription {
     pub encrypted: bool,
     #[serde(default)]
     pub allow_insecure: bool,
+    /// `None` = inherit global `settings.send_hwid`, `Some(true)` = force on, `Some(false)` = force off.
+    #[serde(default)]
+    pub send_hwid_override: Option<bool>,
     #[serde(default)]
     pub announce: Option<String>,
     #[serde(default)]
@@ -839,6 +842,15 @@ pub struct AppSettings {
     /// 0 = Off, otherwise 15..=1440.
     pub auto_update_interval_minutes: u32,
     pub disallow_duplicate_servers: bool,
+    /// Send `x-hwid`, `x-device-os`, `x-ver-os`, `x-device-model` headers on subscription requests.
+    #[serde(default = "default_true")]
+    pub send_hwid: bool,
+    /// Optional custom device name sent as `x-device-model` (empty = sanitized hostname / fallback).
+    #[serde(default)]
+    pub device_name: String,
+    /// Optional regenerated seed overriding the OS machine ID when computing `x-hwid`.
+    #[serde(default)]
+    pub hwid_override: Option<String>,
     pub smart_select: bool,
     pub active_server_id: Option<String>,
     pub privacy_mode: bool,
@@ -867,6 +879,9 @@ impl Default for AppSettings {
             active_routing_id: Some("default".into()),
             auto_update_interval_minutes: 360,
             disallow_duplicate_servers: false,
+            send_hwid: true,
+            device_name: String::new(),
+            hwid_override: None,
             smart_select: false,
             active_server_id: None,
             privacy_mode: false,
@@ -895,6 +910,8 @@ pub struct SettingsPatch {
     pub routing_enabled: Option<bool>,
     pub auto_update_interval_minutes: Option<u32>,
     pub disallow_duplicate_servers: Option<bool>,
+    pub send_hwid: Option<bool>,
+    pub device_name: Option<String>,
     pub smart_select: Option<bool>,
     pub privacy_mode: Option<bool>,
     pub solid_glass_fallback: Option<bool>,
@@ -1013,6 +1030,16 @@ pub struct CoreDownloadProgress {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceIdentityInfo {
+    pub hwid: String,
+    pub device_os: String,
+    pub ver_os: String,
+    pub device_model: String,
+    pub default_device_model: String,
+    pub is_overridden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemAboutInfo {
     pub app_version: String,
     pub hwid: String,
@@ -1062,6 +1089,7 @@ pub struct AppStateSnapshot {
     pub connection: ConnectionInfo,
     pub cores: Vec<CoreBinaryInfo>,
     pub linux_privileges: LinuxPrivilegeStatus,
+    pub device_identity: DeviceIdentityInfo,
     pub app_version: String,
     pub platform: String,
 }

@@ -23,6 +23,7 @@ export function AddConfigModal() {
   const [hideSettings, setHideSettings] = useState(false);
   const [encrypted, setEncrypted] = useState(false);
   const [allowInsecure, setAllowInsecure] = useState(false);
+  const [hwidMode, setHwidMode] = useState<"inherit" | "on" | "off">("inherit");
   const [rawText, setRawText] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -49,6 +50,7 @@ export function AddConfigModal() {
         hideSettings,
         encrypted,
         allowInsecure,
+        sendHwidOverride: hwidMode === "on" ? true : hwidMode === "off" ? false : null,
       });
     } else {
       if (!rawText.trim()) {
@@ -65,6 +67,7 @@ export function AddConfigModal() {
       setHideSettings(false);
       setEncrypted(false);
       setAllowInsecure(false);
+      setHwidMode("inherit");
       setOpen(false);
     }
   };
@@ -160,6 +163,18 @@ export function AddConfigModal() {
                     checked={allowInsecure}
                     onChange={setAllowInsecure}
                   />
+                  <label className="mt-1 flex items-center justify-between gap-3 border-t border-line-subtle px-2 pt-2.5">
+                    <span className="text-[0.75rem] font-medium text-ink">{t.addModal.hwidMode}</span>
+                    <select
+                      value={hwidMode}
+                      onChange={(e) => setHwidMode(e.target.value as "inherit" | "on" | "off")}
+                      className="content-input h-9 px-2.5 text-[0.75rem]"
+                    >
+                      <option value="inherit">{t.addModal.hwidModeInherit}</option>
+                      <option value="on">{t.addModal.hwidModeOn}</option>
+                      <option value="off">{t.addModal.hwidModeOff}</option>
+                    </select>
+                  </label>
                 </div>
               </div>
             ) : (

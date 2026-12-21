@@ -60,7 +60,9 @@ A server with any AWG parameter is classified `AmneziaWG`.
 * Headers (case-insensitive) take precedence over body directives: `profile-title` (supports `base64:` prefix),
   `subscription-userinfo: upload=;download=;total=;expire=`, `profile-update-interval` (hours),
   `routing`, `profile-web-page-url`, `support-url`.
-* User-Agent: `Prism/0.1.0`. 20 s timeout, redirects followed.
+* User-Agent: `Prism/<version>` (default, overridable via Settings → Tunnel → User-Agent Preset). 20 s timeout, redirects followed.
+* Device HWID headers (enabled by default, toggleable globally in Settings → Subscriptions and overridable per subscription): `x-hwid` (first 32 lowercase hex chars of `SHA-256("prism-hwid-v1:<raw_id>")`), `x-device-os` (`Linux` / `Windows`), `x-ver-os` (ASCII-sanitized OS/kernel version, capped at 64 chars), `x-device-model` (custom device name or sanitized hostname, fallback `"Prism Desktop"`).
+* Non-2xx HTTP responses return `[sub:http] HTTP <status>: <sanitized snippet>` with JSON message extraction, HTML tag stripping, and URL/token redaction.
 
 ## 4. Core Comparison & Selection Matrix
 

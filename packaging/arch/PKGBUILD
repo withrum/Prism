@@ -1,0 +1,41 @@
+# Maintainer: withrum <domaska3443@gmail.com>
+pkgname=prism
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="Cross-platform desktop VPN client built with Tauri 2, Rust, and React (sing-box, Xray-core, tun2proxy)"
+arch=('x86_64')
+url="https://github.com/withrum/Prism"
+license=('custom')
+depends=('webkit2gtk-4.1' 'gtk3' 'dbus' 'libcap' 'polkit')
+optdepends=(
+  'libayatana-appindicator: system tray icon support'
+  'libappindicator-gtk3: system tray icon support (GTK3)'
+)
+install=prism.install
+options=('!strip' '!debug')
+
+package() {
+  local stage="${startdir}/stage"
+
+  install -d "${pkgdir}/opt/prism/binaries"
+  install -d "${pkgdir}/usr/bin"
+  install -d "${pkgdir}/usr/share/applications"
+
+  install -m755 "${stage}/opt/prism/prism" "${pkgdir}/opt/prism/prism"
+  install -m755 "${stage}/opt/prism/sing-box" "${pkgdir}/opt/prism/sing-box"
+  install -m755 "${stage}/opt/prism/xray" "${pkgdir}/opt/prism/xray"
+  install -m755 "${stage}/opt/prism/tun2proxy" "${pkgdir}/opt/prism/tun2proxy"
+
+  install -m644 "${stage}/opt/prism/binaries/geoip.dat" "${pkgdir}/opt/prism/binaries/geoip.dat"
+  install -m644 "${stage}/opt/prism/binaries/geosite.dat" "${pkgdir}/opt/prism/binaries/geosite.dat"
+
+  ln -s /opt/prism/prism "${pkgdir}/usr/bin/prism"
+  install -m644 "${startdir}/prism.desktop" "${pkgdir}/usr/share/applications/prism.desktop"
+
+  for size in 32x32 128x128 256x256 512x512; do
+    install -d "${pkgdir}/usr/share/icons/hicolor/${size}/apps"
+    install -m644 \
+      "${stage}/usr/share/icons/hicolor/${size}/apps/prism.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}/apps/prism.png"
+  done
+}

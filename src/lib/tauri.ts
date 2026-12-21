@@ -5,6 +5,7 @@ import type {
   CoreBackend,
   CoreBinaryInfo,
   CoreDownloadProgress,
+  DeviceIdentityInfo,
   GeneratedConfigPreview,
   ImportReport,
   InstalledApp,
@@ -22,7 +23,13 @@ export const api = {
   importFromClipboard: () => invoke<ImportReport>("import_from_clipboard"),
   addSubscription: (
     url: string,
-    opts?: { name?: string; hideSettings?: boolean; encrypted?: boolean; allowInsecure?: boolean },
+    opts?: {
+      name?: string;
+      hideSettings?: boolean;
+      encrypted?: boolean;
+      allowInsecure?: boolean;
+      sendHwidOverride?: boolean | null;
+    },
   ) =>
     invoke<ImportReport>("add_subscription", {
       url,
@@ -30,6 +37,7 @@ export const api = {
       hideSettings: opts?.hideSettings ?? false,
       encrypted: opts?.encrypted ?? false,
       allowInsecure: opts?.allowInsecure ?? false,
+      sendHwidOverride: opts?.sendHwidOverride ?? null,
     }),
   updateSubscription: (
     id: string,
@@ -47,6 +55,8 @@ export const api = {
       encrypted: opts?.encrypted ?? null,
       allowInsecure: opts?.allowInsecure ?? null,
     }),
+  setSubscriptionHwidOverride: (id: string, sendHwidOverride: boolean | null) =>
+    invoke<void>("set_subscription_hwid_override", { id, sendHwidOverride }),
   deleteSubscription: (id: string) => invoke<void>("delete_subscription", { id }),
   refreshSubscription: (id: string) => invoke<ImportReport>("refresh_subscription", { id }),
   refreshAllSubscriptions: () => invoke<number>("refresh_all_subscriptions"),
@@ -76,6 +86,8 @@ export const api = {
   setupLinuxPrivileges: () => invoke<string>("setup_linux_privileges"),
   removeLinuxPolkitRule: () => invoke<string>("remove_linux_polkit_rule"),
   getAboutInfo: () => invoke<SystemAboutInfo>("get_about_info"),
+  regenerateHwid: () => invoke<DeviceIdentityInfo>("regenerate_hwid"),
+  resetHwid: () => invoke<DeviceIdentityInfo>("reset_hwid"),
   resetUserData: () => invoke<void>("reset_user_data"),
   resetSettings: () => invoke<void>("reset_settings"),
   resetTunConfig: () => invoke<void>("reset_tun_config"),

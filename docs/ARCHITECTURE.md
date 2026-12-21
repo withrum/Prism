@@ -29,7 +29,8 @@ real server links/subscriptions, generates real configs and supervises third‑p
 | `models` | Serde data model (servers, subscriptions, routing profile, settings, telemetry, snapshot). |
 | `storage` | Mutex-serialized atomic `state.json` persistence (`create_dir_all`, unique `state.json.<pid>.<seq>.tmp`, `flush` + `sync_all`, `rename`), legacy theme migration, `ui_scale` clamp (`85..=150`), `core.pid` helpers. |
 | `parser/{vless,hysteria2,trojan,wireguard}` | URI / INI parsers → `ServerNode`. `parser::parse_text_payload` handles Base64, URI lists, INI, `#` directives, `happ://routing` lines. |
-| `subscription` | Real HTTP fetcher (reqwest/rustls), header + body-directive extraction, embedded routing. |
+| `subscription` | Real HTTP fetcher (reqwest/rustls), HWID device headers (`x-hwid`, `x-device-os`, `x-ver-os`, `x-device-model`), sanitized `[sub:http]` errors, header + body-directive extraction, embedded routing. |
+| `hwid` | Deterministic salted SHA-256 HWID generation (`prism-hwid-v1:<raw>`, 32 lowercase hex chars), OS machine ID reader (Linux `/etc/machine-id`, Windows `winreg` `MachineGuid`, persisted UUID v4 fallback), ASCII-sanitized device metadata headers. |
 | `pinger` | Real concurrent latency probe (`TCP`, `ICMP`, `via Proxy GET`, `via Proxy HEAD`) with honest `ping_method` reporting and visible TCP fallback when no tunnel is active. |
 | `routing` | Happ routing JSON parsing/validation with flexible serde deserializers (`RouteOrder` array or `"block-proxy-direct"` string, delimited lists, bool strings, nulls), installed-app discovery. |
 | `config_gen/{singbox,xray,tun2proxy}` | Pure config/CLI generators plus `resolve_effective_backend` (auto-routes `XHTTP` away from `sing-box` to `xray`) and `find_xray_asset_dir` (`geoip.dat`/`geosite.dat` discovery). |
@@ -43,11 +44,11 @@ real server links/subscriptions, generates real configs and supervises third‑p
 
 ### Commands
 `get_state_snapshot`, `import_from_text`, `import_from_clipboard`, `add_subscription`, `update_subscription`,
-`delete_subscription`, `refresh_subscription`, `refresh_all_subscriptions`, `delete_server`, `select_server`,
+`set_subscription_hwid_override`, `delete_subscription`, `refresh_subscription`, `refresh_all_subscriptions`, `delete_server`, `select_server`,
 `ping_server`, `ping_all_servers`, `connect_vpn`, `disconnect_vpn`, `update_settings`, `save_routing_profile`,
 `delete_routing_profile`, `select_routing_profile`, `validate_routing_json`, `discover_installed_apps`,
 `preview_core_config`, `detect_cores`, `download_core`, `grant_tun_privilege`, `setup_linux_privileges`, `remove_linux_polkit_rule`, `get_about_info`,
-`reset_user_data`, `reset_settings`, `reset_tun_config`, `restart_background_service`,
+`regenerate_hwid`, `reset_hwid`, `reset_user_data`, `reset_settings`, `reset_tun_config`, `restart_background_service`,
 `regenerate_inbound_credentials`, `get_core_logs`, `clear_core_logs`, `quit_app`.
 
 ### Events (Rust → UI)

@@ -17,6 +17,10 @@ export function formatBackendMessage(raw: string, t: TranslationDict): string {
   if (msg.startsWith("[sub:html]")) {
     return t.errors.subHtml;
   }
+  if (msg.startsWith("[sub:http]")) {
+    const detail = msg.slice("[sub:http]".length).trim();
+    return detail ? `${t.errors.subHttp}: ${truncateDetail(detail, 200)}` : t.errors.subHttp;
+  }
   if (msg.startsWith("[sub:empty]")) {
     return t.errors.subEmpty;
   }

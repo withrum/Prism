@@ -531,7 +531,7 @@ function TunnelSection() {
               onChange={(e) => updateSettings({ tunnel: { ...tun, user_agent_preset: e.target.value } }, true)}
               className="content-input h-11 px-3 text-[0.8125rem]"
             >
-              <option value="default">{t.settings.tunnel.uaDefault}</option>
+              <option value="default">{`${t.settings.tunnel.uaDefault} (Prism/${snapshot.app_version})`}</option>
               <option value="chrome">Chrome</option>
               <option value="happ">Happ</option>
               <option value="incy">INCY</option>
@@ -870,12 +870,23 @@ function AdvancedSection() {
 function SubscriptionsSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
+  const setSubscriptionHwidOverride = usePrismStore((s) => s.setSubscriptionHwidOverride);
+  const regenerateHwid = usePrismStore((s) => s.regenerateHwid);
+  const resetHwid = usePrismStore((s) => s.resetHwid);
   const pushToast = usePrismStore((s) => s.pushToast);
   const [customMinutes, setCustomMinutes] = useState("");
+  const [deviceNameDraft, setDeviceNameDraft] = useState("");
+  const [hwidBusy, setHwidBusy] = useState(false);
   const { t } = useI18n();
   const tokens = useMotionTokens();
+
+  const currentDeviceName = snapshot?.settings.device_name ?? "";
+  useEffect(() => {
+    setDeviceNameDraft(currentDeviceName);
+  }, [currentDeviceName]);
+
   if (!snapshot) return null;
-  const { settings } = snapshot;
+  const { settings, device_identity: identity, subscriptions } = snapshot;
 
   const applyCustom = () => {
     const val = Number.parseInt(customMinutes, 10);
@@ -887,62 +898,202 @@ function SubscriptionsSection() {
     setCustomMinutes("");
   };
 
+  const copyHwid = async () => {
+    await writeText(identity.hwid);
+    pushToast("success", t.settings.subs.hwidCopied);
+  };
+
+  const handleRegenerate = async () => {
+    setHwidBusy(true);
+    const ok = await regenerateHwid();
+    setHwidBusy(false);
+    if (ok) pushToast("success", t.settings.subs.hwidRegenerated);
+  };
+
+  const handleReset = async () => {
+    setHwidBusy(true);
+    const ok = await resetHwid();
+    setHwidBusy(false);
+    if (ok) pushToast("info", t.settings.subs.hwidReset);
+  };
+
   return (
-    <div className="content-card flex shrink-0 flex-col gap-4 p-5">
-      <SwitchRow
-        label={t.settings.subs.disallowDuplicates}
-        hint={t.settings.subs.disallowDuplicatesHint}
-        checked={settings.disallow_duplicate_servers}
-        onChange={(v) => updateSettings({ disallow_duplicate_servers: v }, true)}
-      />
-      <div className="border-t border-line-subtle pt-3">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-[0.8125rem] font-medium text-ink">{t.settings.subs.intervalTitle}</span>
-          <span className="rounded-full bg-surface-subtle px-3 py-0.5 font-mono text-[0.6875rem] text-ink">
-            {formatInterval(settings.auto_update_interval_minutes, t.servers.off)}
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="m3-connected-group">
-            {INTERVAL_PRESETS.map((mins) => {
-              const active = settings.auto_update_interval_minutes === mins;
-              return (
-                <button
-                  key={mins}
-                  onClick={() => updateSettings({ auto_update_interval_minutes: mins }, true)}
-                  className={`m3-connected-btn m3-connected-btn-pill h-10 min-w-[3.25rem] px-3 text-[0.75rem] font-medium tabular-nums ${
-                    active ? "m3-connected-btn-pill-active" : ""
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="sub-interval-pill"
-                      transition={tokens.spatialFast}
-                      className="m3-connected-btn-thumb"
-                    />
-                  )}
-                  <span className="relative z-10">{formatInterval(mins, t.servers.off)}</span>
-                </button>
-              );
-            })}
+    <div className="flex shrink-0 flex-col gap-4">
+      <div className="content-card flex shrink-0 flex-col gap-4 p-5">
+        <SwitchRow
+          label={t.settings.subs.disallowDuplicates}
+          hint={t.settings.subs.disallowDuplicatesHint}
+          checked={settings.disallow_duplicate_servers}
+          onChange={(v) => updateSettings({ disallow_duplicate_servers: v }, true)}
+        />
+        <div className="border-t border-line-subtle pt-3">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-[0.8125rem] font-medium text-ink">{t.settings.subs.intervalTitle}</span>
+            <span className="rounded-full bg-surface-subtle px-3 py-0.5 font-mono text-[0.6875rem] text-ink">
+              {formatInterval(settings.auto_update_interval_minutes, t.servers.off)}
+            </span>
           </div>
-          <input
-            type="number"
-            min={15}
-            max={1440}
-            value={customMinutes}
-            onChange={(e) => setCustomMinutes(e.target.value)}
-            placeholder={t.settings.subs.customMin}
-            className="content-input ml-auto h-10 w-28 px-3 font-mono text-[0.75rem]"
-          />
-          <button
-            onClick={applyCustom}
-            className="h-10 rounded-full border border-line bg-surface-subtle px-3.5 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover"
-          >
-            {t.settings.subs.set}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="m3-connected-group">
+              {INTERVAL_PRESETS.map((mins) => {
+                const active = settings.auto_update_interval_minutes === mins;
+                return (
+                  <button
+                    key={mins}
+                    onClick={() => updateSettings({ auto_update_interval_minutes: mins }, true)}
+                    className={`m3-connected-btn m3-connected-btn-pill h-10 min-w-[3.25rem] px-3 text-[0.75rem] font-medium tabular-nums ${
+                      active ? "m3-connected-btn-pill-active" : ""
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="sub-interval-pill"
+                        transition={tokens.spatialFast}
+                        className="m3-connected-btn-thumb"
+                      />
+                    )}
+                    <span className="relative z-10">{formatInterval(mins, t.servers.off)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="number"
+              min={15}
+              max={1440}
+              value={customMinutes}
+              onChange={(e) => setCustomMinutes(e.target.value)}
+              placeholder={t.settings.subs.customMin}
+              className="content-input ml-auto h-10 w-28 px-3 font-mono text-[0.75rem]"
+            />
+            <button
+              onClick={applyCustom}
+              className="h-10 rounded-full border border-line bg-surface-subtle px-3.5 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover"
+            >
+              {t.settings.subs.set}
+            </button>
+          </div>
         </div>
       </div>
+
+      <section className="content-card flex shrink-0 flex-col gap-4 p-5">
+        <div>
+          <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.subs.hwidTitle}</h3>
+          <p className="mt-0.5 text-[0.6875rem] text-ink-2">{t.settings.subs.hwidHint}</p>
+        </div>
+
+        <SwitchRow
+          label={t.settings.subs.sendHwid}
+          hint={t.settings.subs.sendHwidHint}
+          checked={settings.send_hwid}
+          onChange={(v) => updateSettings({ send_hwid: v }, true)}
+        />
+
+        <div className="content-pane flex flex-col gap-3 p-4">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[0.75rem] font-medium text-ink-2">{t.settings.subs.deviceName}</span>
+            <input
+              value={deviceNameDraft}
+              onChange={(e) => {
+                const next = e.target.value;
+                setDeviceNameDraft(next);
+                void updateSettings({ device_name: next }, false);
+              }}
+              placeholder={`${t.settings.subs.deviceNamePlaceholder}: ${identity.default_device_model}`}
+              maxLength={64}
+              className="content-input h-10 px-3 text-[0.8125rem] placeholder:text-ink-3"
+            />
+            <span className="text-[0.6875rem] text-ink-3">{t.settings.subs.deviceNameHint}</span>
+          </label>
+
+          <div className="flex flex-col gap-1.5 border-t border-line-subtle pt-3">
+            <span className="text-[0.75rem] font-medium text-ink-2">{t.settings.subs.currentHwid}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="selectable flex-1 break-all rounded-field border border-line bg-surface-subtle px-3 py-2 font-mono text-[0.8125rem] font-semibold tracking-wider text-ink">
+                {identity.hwid}
+              </code>
+              <button
+                type="button"
+                onClick={copyHwid}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {t.settings.subs.copyHwid}
+              </button>
+              <button
+                type="button"
+                disabled={hwidBusy}
+                onClick={handleRegenerate}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-3 text-[0.6875rem] font-medium text-[var(--accent-on-soft)] hover:opacity-90 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${hwidBusy ? "animate-spin" : ""}`} />
+                {t.settings.subs.regenerateHwid}
+              </button>
+              {identity.is_overridden && (
+                <button
+                  type="button"
+                  disabled={hwidBusy}
+                  onClick={handleReset}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 text-[0.6875rem] font-medium text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t.settings.subs.resetHwid}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line-subtle pt-2.5 font-mono text-[0.6875rem] text-ink-3">
+            <span>
+              <span className="text-ink-2">{t.settings.subs.effectiveHeaders}:</span>
+            </span>
+            <span>x-device-os: {identity.device_os}</span>
+            <span>x-ver-os: {identity.ver_os}</span>
+            <span>x-device-model: {identity.device_model}</span>
+          </div>
+        </div>
+
+        {subscriptions.length > 0 && (
+          <div className="flex flex-col gap-2 border-t border-line-subtle pt-3">
+            <span className="text-[0.75rem] font-medium text-ink-2">{t.settings.subs.perSubHwidTitle}</span>
+            <div className="m3-group-list">
+              {subscriptions.map((sub) => {
+                const modeValue =
+                  sub.send_hwid_override === true
+                    ? "on"
+                    : sub.send_hwid_override === false
+                      ? "off"
+                      : "inherit";
+                return (
+                  <div
+                    key={sub.id}
+                    className="m3-group-item flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5"
+                  >
+                    <span className="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-ink">
+                      {sub.name}
+                    </span>
+                    <select
+                      value={modeValue}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        void setSubscriptionHwidOverride(
+                          sub.id,
+                          v === "on" ? true : v === "off" ? false : null,
+                        );
+                      }}
+                      className="content-input h-9 px-2.5 text-[0.75rem]"
+                    >
+                      <option value="inherit">{t.settings.subs.hwidInherit}</option>
+                      <option value="on">{t.settings.subs.hwidForceOn}</option>
+                      <option value="off">{t.settings.subs.hwidForceOff}</option>
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

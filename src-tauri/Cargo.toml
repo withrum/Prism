@@ -1,6 +1,6 @@
 [package]
 name = "prism"
-version = "0.1.0"
+version = "0.1.1"
 description = "Prism — Liquid Glass VPN client"
 edition = "2021"
 
@@ -28,9 +28,11 @@ which = "7"
 flate2 = "1"
 tar = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.11"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 window-vibrancy = "0.7"
+winreg = "0.56"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

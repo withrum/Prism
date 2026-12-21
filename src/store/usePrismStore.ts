@@ -95,7 +95,13 @@ interface PrismStore {
   updateSettings: (patch: SettingsPatch, immediate?: boolean) => Promise<void>;
   addSubscription: (
     url: string,
-    opts?: { name?: string; hideSettings?: boolean; encrypted?: boolean; allowInsecure?: boolean },
+    opts?: {
+      name?: string;
+      hideSettings?: boolean;
+      encrypted?: boolean;
+      allowInsecure?: boolean;
+      sendHwidOverride?: boolean | null;
+    },
   ) => Promise<boolean>;
   updateSubscription: (
     id: string,
@@ -104,6 +110,9 @@ interface PrismStore {
     enabled: boolean,
     opts?: { hideSettings?: boolean; encrypted?: boolean; allowInsecure?: boolean },
   ) => Promise<void>;
+  setSubscriptionHwidOverride: (id: string, sendHwidOverride: boolean | null) => Promise<void>;
+  regenerateHwid: () => Promise<boolean>;
+  resetHwid: () => Promise<boolean>;
   deleteSubscription: (id: string) => Promise<void>;
   refreshSubscription: (id: string) => Promise<void>;
   refreshAllSubscriptions: () => Promise<void>;
@@ -423,6 +432,34 @@ export const usePrismStore = create<PrismStore>((set, get) => {
         await api.updateSubscription(id, name, url, enabled, opts);
       } catch (e) {
         get().pushToast("error", String(e));
+      }
+    },
+
+    setSubscriptionHwidOverride: async (id, sendHwidOverride) => {
+      try {
+        await api.setSubscriptionHwidOverride(id, sendHwidOverride);
+      } catch (e) {
+        get().pushToast("error", String(e));
+      }
+    },
+
+    regenerateHwid: async () => {
+      try {
+        await api.regenerateHwid();
+        return true;
+      } catch (e) {
+        get().pushToast("error", String(e));
+        return false;
+      }
+    },
+
+    resetHwid: async () => {
+      try {
+        await api.resetHwid();
+        return true;
+      } catch (e) {
+        get().pushToast("error", String(e));
+        return false;
       }
     },
 

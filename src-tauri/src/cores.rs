@@ -108,7 +108,7 @@ pub async fn download_and_install_core(
     custom_paths: &std::collections::HashMap<CoreBackend, String>,
 ) -> Result<CoreBinaryInfo, String> {
     let client = reqwest::Client::builder()
-        .user_agent("Prism-Core-Updater/0.1.0")
+        .user_agent(concat!("Prism-Core-Updater/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(180))
         .redirect(reqwest::redirect::Policy::limited(10))

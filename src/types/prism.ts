@@ -95,6 +95,7 @@ export interface Subscription {
   hide_settings: boolean;
   encrypted: boolean;
   allow_insecure: boolean;
+  send_hwid_override?: boolean | null;
   announce: string | null;
   announce_url: string | null;
   last_updated_at: number | null;
@@ -208,6 +209,9 @@ export interface AppSettings {
   active_routing_id: string | null;
   auto_update_interval_minutes: number;
   disallow_duplicate_servers: boolean;
+  send_hwid: boolean;
+  device_name: string;
+  hwid_override: string | null;
   smart_select: boolean;
   active_server_id: string | null;
   privacy_mode: boolean;
@@ -278,6 +282,15 @@ export interface CoreDownloadProgress {
   message: string;
 }
 
+export interface DeviceIdentityInfo {
+  hwid: string;
+  device_os: string;
+  ver_os: string;
+  device_model: string;
+  default_device_model: string;
+  is_overridden: boolean;
+}
+
 export interface SystemAboutInfo {
   app_version: string;
   hwid: string;
@@ -339,6 +352,7 @@ export interface AppStateSnapshot {
   connection: ConnectionInfo;
   cores: CoreBinaryInfo[];
   linux_privileges: LinuxPrivilegeStatus;
+  device_identity: DeviceIdentityInfo;
   app_version: string;
   platform: string;
 }

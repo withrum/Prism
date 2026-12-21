@@ -54,6 +54,11 @@ pub async fn build_snapshot(app: &AppHandle) -> AppStateSnapshot {
     let persisted = st.persisted.read().await.clone();
     let cores = st.cores.read().await.clone();
     let linux_privileges = cores::detect_linux_privilege_status(&cores);
+    let device_identity = crate::hwid::collect_device_identity(
+        &st.data_dir,
+        persisted.settings.hwid_override.as_deref(),
+        &persisted.settings.device_name,
+    );
     let connection = st.runtime.lock().await.connection.clone();
     AppStateSnapshot {
         servers: persisted.servers,
@@ -63,6 +68,7 @@ pub async fn build_snapshot(app: &AppHandle) -> AppStateSnapshot {
         connection,
         cores,
         linux_privileges,
+        device_identity,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
     }
@@ -351,6 +357,12 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
         if let Some(dd) = patch.disallow_duplicate_servers {
             s.disallow_duplicate_servers = dd;
         }
+        if let Some(sh) = patch.send_hwid {
+            s.send_hwid = sh;
+        }
+        if let Some(dn) = patch.device_name {
+            s.device_name = dn;
+        }
         if let Some(sm) = patch.smart_select {
             s.smart_select = sm;
         }
@@ -572,9 +584,20 @@ pub async fn refresh_subscription_internal(app: &AppHandle, id: &str) -> Result<
             .iter()
             .find(|s| s.id == id)
             .ok_or_else(|| "Subscription not found".to_string())?;
+        let send_hwid = sub.send_hwid_override.unwrap_or(p.settings.send_hwid);
+        let device_headers = if send_hwid {
+            Some(crate::hwid::collect_device_headers(
+                &st.data_dir,
+                p.settings.hwid_override.as_deref(),
+                &p.settings.device_name,
+            ))
+        } else {
+            None
+        };
         let opts = FetchOptions {
             user_agent: subscription::resolve_user_agent(&p.settings.tunnel),
             allow_insecure: sub.allow_insecure,
+            device_headers,
         };
         (sub.url.clone(), opts)
     };
@@ -639,7 +662,7 @@ pub async fn import_text_internal(app: &AppHandle, input: String) -> Result<Impo
     }
 
     if !trimmed.contains('\n') && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
-        return add_subscription_internal(app, trimmed.to_string(), None, false, false, false).await;
+        return add_subscription_internal(app, trimmed.to_string(), None, false, false, false, None).await;
     }
 
     let is_happ_routing_json = trimmed.starts_with('{')
@@ -746,6 +769,7 @@ async fn add_subscription_internal(
     hide_settings: bool,
     encrypted: bool,
     allow_insecure: bool,
+    send_hwid_override: Option<bool>,
 ) -> Result<ImportReport, String> {
     let parsed = url::Url::parse(url.trim()).map_err(|e| format!("Invalid URL: {}", e))?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -763,6 +787,7 @@ async fn add_subscription_internal(
         hide_settings,
         encrypted,
         allow_insecure,
+        send_hwid_override,
         announce: None,
         announce_url: None,
         last_updated_at: None,
@@ -819,6 +844,7 @@ pub async fn add_subscription(
     hide_settings: Option<bool>,
     encrypted: Option<bool>,
     allow_insecure: Option<bool>,
+    send_hwid_override: Option<bool>,
 ) -> Result<ImportReport, String> {
     let r = add_subscription_internal(
         &app,
@@ -827,10 +853,31 @@ pub async fn add_subscription(
         hide_settings.unwrap_or(false),
         encrypted.unwrap_or(false),
         allow_insecure.unwrap_or(false),
+        send_hwid_override,
     )
     .await?;
     emit_toast(&app, "success", &r.summary);
     Ok(r)
+}
+
+#[tauri::command]
+pub async fn set_subscription_hwid_override(
+    app: AppHandle,
+    id: String,
+    send_hwid_override: Option<bool>,
+) -> Result<(), String> {
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        let sub = p
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| "Subscription not found".to_string())?;
+        sub.send_hwid_override = send_hwid_override;
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1239,10 +1286,50 @@ pub async fn remove_linux_polkit_rule(app: AppHandle) -> Result<String, String> 
 #[tauri::command]
 pub async fn get_about_info(app: AppHandle) -> Result<SystemAboutInfo, String> {
     let st = app.state::<AppState>();
-    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let (custom, hwid_override) = {
+        let p = st.persisted.read().await;
+        (p.settings.custom_core_paths.clone(), p.settings.hwid_override.clone())
+    };
     let cores = core_manager::detect_core_binaries(&st.data_dir, &custom);
     *st.cores.write().await = cores.clone();
-    Ok(core_manager::get_system_about_info(cores))
+    Ok(core_manager::get_system_about_info(
+        &st.data_dir,
+        hwid_override.as_deref(),
+        cores,
+    ))
+}
+
+#[tauri::command]
+pub async fn regenerate_hwid(app: AppHandle) -> Result<DeviceIdentityInfo, String> {
+    let st = app.state::<AppState>();
+    let identity = {
+        let mut p = st.persisted.write().await;
+        let seed = uuid::Uuid::new_v4().to_string();
+        p.settings.hwid_override = Some(seed);
+        crate::hwid::collect_device_identity(
+            &st.data_dir,
+            p.settings.hwid_override.as_deref(),
+            &p.settings.device_name,
+        )
+    };
+    persist_emit_and_tray(&app).await;
+    Ok(identity)
+}
+
+#[tauri::command]
+pub async fn reset_hwid(app: AppHandle) -> Result<DeviceIdentityInfo, String> {
+    let st = app.state::<AppState>();
+    let identity = {
+        let mut p = st.persisted.write().await;
+        p.settings.hwid_override = None;
+        crate::hwid::collect_device_identity(
+            &st.data_dir,
+            None,
+            &p.settings.device_name,
+        )
+    };
+    persist_emit_and_tray(&app).await;
+    Ok(identity)
 }
 
 #[tauri::command]

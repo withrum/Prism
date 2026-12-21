@@ -6,12 +6,15 @@ use crate::routing;
 use std::collections::HashMap;
 use std::time::Duration;
 
-pub const DEFAULT_USER_AGENT: &str = "Prism/0.1.0";
+// Default User-Agent sent on subscription requests.
+// Panels checking a specific client UA can be overridden via Settings -> Tunnel -> User-Agent Preset.
+pub const DEFAULT_USER_AGENT: &str = concat!("Prism/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone)]
 pub struct FetchOptions {
     pub user_agent: String,
     pub allow_insecure: bool,
+    pub device_headers: Option<crate::hwid::DeviceHeaders>,
 }
 
 impl Default for FetchOptions {
@@ -19,6 +22,7 @@ impl Default for FetchOptions {
         Self {
             user_agent: DEFAULT_USER_AGENT.to_string(),
             allow_insecure: false,
+            device_headers: None,
         }
     }
 }
@@ -148,12 +152,12 @@ pub async fn fetch_subscription_with_options(
     } else {
         opts.user_agent.trim()
     };
-    let primary = fetch_once(&parsed, subscription_id, ua, opts.allow_insecure).await;
+    let primary = fetch_once(&parsed, subscription_id, ua, opts).await;
     // Some providers (e.g. WPN) only serve the Xray-JSON variant — which carries the
     // "✨ Умный выбор" balancer entries — to Happ-like clients, and a plain URI list otherwise.
     // With the stock Prism UA, probe once with the Happ UA and keep it when it yields more nodes.
     if ua == DEFAULT_USER_AGENT {
-        if let Ok(alt) = fetch_once(&parsed, subscription_id, HAPP_USER_AGENT, opts.allow_insecure).await {
+        if let Ok(alt) = fetch_once(&parsed, subscription_id, HAPP_USER_AGENT, opts).await {
             let better = match &primary {
                 Ok(p) => alt.payload.servers.len() > p.payload.servers.len(),
                 Err(_) => true,
@@ -168,25 +172,141 @@ pub async fn fetch_subscription_with_options(
 
 pub const HAPP_USER_AGENT: &str = "Happ/1.0";
 
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn redact_urls_and_tokens(input: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut iter = input.split_whitespace().peekable();
+    while let Some(word) = iter.next() {
+        let lower = word.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            tokens.push("[url]".into());
+            continue;
+        }
+        if lower == "bearer" {
+            tokens.push("Bearer".into());
+            if iter.peek().is_some() {
+                let _ = iter.next();
+                tokens.push("[redacted]".into());
+            }
+            continue;
+        }
+        if let Some((k, _)) = word.split_once('=') {
+            let kl = k.to_ascii_lowercase();
+            if matches!(
+                kl.as_str(),
+                "token" | "access_token" | "auth" | "key" | "api_key" | "apikey" | "secret" | "password" | "pwd" | "sig" | "signature"
+            ) {
+                tokens.push(format!("{}=[redacted]", k));
+                continue;
+            }
+        }
+        // Redact long opaque token-like strings (hex/base64/uuid-like without natural punctuation).
+        let stripped = word.trim_matches(|c: char| matches!(c, ',' | ';' | '.' | ':' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}'));
+        if stripped.len() >= 28
+            && stripped
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=' | '+' | '/'))
+            && stripped.chars().any(|c| c.is_ascii_digit())
+        {
+            tokens.push("[redacted]".into());
+            continue;
+        }
+        tokens.push(word.to_string());
+    }
+    tokens.join(" ")
+}
+
+/// Extract a concise, URL/token-sanitized snippet from an error response body.
+pub fn sanitize_error_snippet(raw: &str, max_len: usize) -> String {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let extracted = if let Ok(serde_json::Value::Object(map)) =
+        serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        ["message", "error", "detail", "msg", "reason"]
+            .iter()
+            .find_map(|k| {
+                let v = map.get(*k)?;
+                if let Some(s) = v.as_str() {
+                    Some(s.to_string())
+                } else {
+                    v.as_object()
+                        .and_then(|obj| obj.get("message").and_then(|m| m.as_str()))
+                        .map(|s| s.to_string())
+                }
+            })
+            .unwrap_or_default()
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("<!doctype") || lower.starts_with("<html") || lower.contains("<body") {
+            strip_html_tags(trimmed)
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    let cleaned: String = extracted
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let redacted = redact_urls_and_tokens(&cleaned);
+    parser::truncate_snippet(&redacted, max_len)
+}
+
+pub fn format_http_error(status: reqwest::StatusCode, body: &str) -> String {
+    let snippet = sanitize_error_snippet(body, 160);
+    if snippet.is_empty() {
+        format!("[sub:http] HTTP {}", status)
+    } else {
+        format!("[sub:http] HTTP {}: {}", status, snippet)
+    }
+}
+
 async fn fetch_once(
     parsed: &url::Url,
     subscription_id: &str,
     ua: &str,
-    allow_insecure: bool,
+    opts: &FetchOptions,
 ) -> Result<FetchedSubscription, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent(ua)
-        .danger_accept_invalid_certs(allow_insecure)
+        .danger_accept_invalid_certs(opts.allow_insecure)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::limited(8));
     if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]")) {
         builder = builder.no_proxy();
     }
     let client = builder.build().map_err(|e| e.to_string())?;
-    let resp = client.get(parsed.clone()).send().await.map_err(|e| format!("Request failed: {}", e))?;
+    let extra_headers = crate::hwid::build_http_header_map(opts.device_headers.as_ref());
+    let resp = client
+        .get(parsed.clone())
+        .headers(extra_headers)
+        .send()
+        .await
+        .map_err(|e| format!("Request failed: {}", e))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("HTTP {}", status));
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(format_http_error(status, &err_body));
     }
     let mut headers = HashMap::new();
     for (k, v) in resp.headers() {
@@ -426,5 +546,106 @@ mod tests {
             }
             _ => panic!("expected Hysteria2"),
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_sends_hwid_headers_when_enabled_and_omits_when_disabled() {
+        let body = base64::engine::general_purpose::STANDARD.encode(sample_list());
+        let expected_hwid = crate::hwid::hash_raw_hwid("test-machine-123");
+
+        // 1. Toggle ON -> all 4 HWID headers present + UA + Subscription-Userinfo preserved.
+        let body_on = body.clone();
+        let hwid_on = expected_hwid.clone();
+        let listener_on = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_on = listener_on.local_addr().unwrap().port();
+        let server_on = tokio::spawn(async move {
+            let (mut s, _) = listener_on.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            assert!(req.contains("user-agent: prism/"), "req: {}", req);
+            assert!(req.contains(&format!("x-hwid: {}", hwid_on)), "req: {}", req);
+            assert!(req.contains("x-device-os: linux"), "req: {}", req);
+            assert!(req.contains("x-ver-os: arch linux (6.12)"), "req: {}", req);
+            assert!(req.contains("x-device-model: work pc"), "req: {}", req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSubscription-Userinfo: upload=1; download=2; total=100; expire=1900000000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body_on.len(),
+                body_on
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let opts_on = FetchOptions {
+            user_agent: DEFAULT_USER_AGENT.into(),
+            allow_insecure: false,
+            device_headers: Some(crate::hwid::DeviceHeaders {
+                hwid: expected_hwid,
+                device_os: "Linux".into(),
+                ver_os: "Arch Linux (6.12)".into(),
+                device_model: "Work PC".into(),
+            }),
+        };
+        let fetched = fetch_subscription_with_options(
+            &format!("http://127.0.0.1:{}/sub", port_on),
+            "sub-on",
+            &opts_on,
+        )
+        .await
+        .unwrap();
+        server_on.await.unwrap();
+        assert_eq!(fetched.userinfo.unwrap().total, Some(100));
+
+        // 2. Toggle OFF -> zero x-hwid / x-device-* headers sent.
+        let listener_off = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_off = listener_off.local_addr().unwrap().port();
+        let server_off = tokio::spawn(async move {
+            let (mut s, _) = listener_off.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            assert!(req.contains("user-agent: prism/"), "req: {}", req);
+            assert!(!req.contains("x-hwid:"), "unexpected x-hwid in: {}", req);
+            assert!(!req.contains("x-device-os:"), "unexpected x-device-os in: {}", req);
+            assert!(!req.contains("x-ver-os:"), "unexpected x-ver-os in: {}", req);
+            assert!(!req.contains("x-device-model:"), "unexpected x-device-model in: {}", req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let opts_off = FetchOptions {
+            user_agent: DEFAULT_USER_AGENT.into(),
+            allow_insecure: false,
+            device_headers: None,
+        };
+        let _ = fetch_subscription_with_options(
+            &format!("http://127.0.0.1:{}/sub", port_off),
+            "sub-off",
+            &opts_off,
+        )
+        .await
+        .unwrap();
+        server_off.await.unwrap();
+    }
+
+    #[test]
+    fn non_2xx_error_surfaces_sanitized_body_snippet() {
+        let json_body = r#"{"message":"Device limit exceeded (3/3) for https://secret.example/sub/abc123456789012345678901234567890"}"#;
+        let err_403 = format_http_error(reqwest::StatusCode::FORBIDDEN, json_body);
+        assert!(err_403.starts_with("[sub:http] HTTP 403"), "got: {}", err_403);
+        assert!(err_403.contains("Device limit exceeded (3/3)"), "got: {}", err_403);
+        assert!(!err_403.contains("secret.example"), "leaked URL: {}", err_403);
+        assert!(!err_403.contains("abc123456789012345678901234567890"), "leaked token: {}", err_403);
+
+        let plain_body = "HWID rejected token=supersecret123 Bearer abcdef0123456789abcdef0123456789";
+        let err_400 = format_http_error(reqwest::StatusCode::BAD_REQUEST, plain_body);
+        assert!(err_400.starts_with("[sub:http] HTTP 400"), "got: {}", err_400);
+        assert!(err_400.contains("HWID rejected"), "got: {}", err_400);
+        assert!(!err_400.contains("supersecret123"), "leaked token: {}", err_400);
+        assert!(!err_400.contains("abcdef0123456789abcdef0123456789"), "leaked bearer: {}", err_400);
     }
 }
