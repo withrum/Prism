@@ -359,4 +359,46 @@ mod tests {
         assert_eq!(fetched.payload.servers[1].name, "URI-Node");
         assert!(fetched.payload.servers[1].raw_json.is_none());
     }
+
+    #[test]
+    fn xray_hysteria2_json_extracts_auth_from_hysteria_settings() {
+        let body = r#"[{
+            "remarks": "TR#5 Fast",
+            "outbounds": [
+                {
+                    "protocol": "hysteria",
+                    "tag": "proxy",
+                    "settings": { "address": "node-tr-5.example.com", "port": 443, "version": 2 },
+                    "streamSettings": {
+                        "network": "hysteria",
+                        "security": "tls",
+                        "hysteriaSettings": { "auth": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "version": 2 },
+                        "tlsSettings": { "alpn": ["h3"], "fingerprint": "firefox", "serverName": "node-tr-5.example.com" },
+                        "finalmask": {
+                            "quicParams": { "congestion": "bbr", "debug": false },
+                            "udp": [{ "type": "salamander", "settings": { "password": "obfs-secret" } }]
+                        }
+                    }
+                },
+                { "protocol": "freedom", "tag": "direct" }
+            ]
+        }]"#;
+        let fetched = process_response(&HashMap::new(), body, "sub-hy2").unwrap();
+        assert_eq!(fetched.payload.servers.len(), 1, "errors: {:?}", fetched.payload.errors);
+        let srv = &fetched.payload.servers[0];
+        assert_eq!(srv.protocol, ProtocolKind::Hysteria2);
+        assert_eq!(srv.address, "node-tr-5.example.com");
+        assert_eq!(srv.port, 443);
+        assert!(srv.raw_json.is_some());
+        match &srv.config {
+            ProtocolConfig::Hysteria2(h) => {
+                assert_eq!(h.auth, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+                assert_eq!(h.sni.as_deref(), Some("node-tr-5.example.com"));
+                assert_eq!(h.alpn, vec!["h3"]);
+                assert_eq!(h.obfs.as_deref(), Some("salamander"));
+                assert_eq!(h.obfs_password.as_deref(), Some("obfs-secret"));
+            }
+            _ => panic!("expected Hysteria2"),
+        }
+    }
 }

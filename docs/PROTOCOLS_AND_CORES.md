@@ -54,7 +54,7 @@ A server with any AWG parameter is classified `AmneziaWG`.
 * Body: UTF-8 BOM stripped, Base64 or plain list, Happ/Xray JSON array (`[{...}]`), single JSON config object (`{"outbounds":[...]}`), wrapper objects (`servers`/`configs`/`proxies`), or mixed JSON-lines + URIs. JSON detection runs **before** Base64/`://` URI splitting so embedded DoH URLs (`https://...`) never trigger URI errors.
 * HTML error/challenge pages are detected early and fail with concise localized `[sub:html]` errors; malformed JSON fails with truncated `[sub:invalid_json]` messages.
 * Xray JSON entries display `remarks` (falling back to non-generic outbound `tag` or `host:port`), append ` / JSON` to `protocol_tag()`, and persist `raw_json` on `ServerNode` (`#[serde(default)]`).
-* When launching `xray` for a node with `raw_json`, Prism strips non-Xray metadata (`remarks`), preserves provider outbounds (including `xhttpSettings.extra`, `finalmask`, `sockopt`) and provider `dns`, overwrites `inbounds`, `log.loglevel`, `stats`/`policy.system`, and compiles Prism's routing rules targeting the provider's primary proxy outbound tag (sanitizing missing `geoip:*`/`geosite:*` assets). Nodes with `raw_json` auto-route away from `sing-box` to `xray` (and pair with `xray` in `tun2proxy` mode).
+* When launching `xray` for a node with `raw_json`, Prism strips non-Xray metadata (`remarks`), preserves provider outbounds (including `xhttpSettings.extra`, `finalmask`, `sockopt`, `burstObservatory`, custom proxy tags), preserves `routing.balancers` (routing `dns_q`, proxy bucket, and catch-all rules to the provider's primary `balancerTag` when present), preserves provider `dns`, overwrites `inbounds`, `log.loglevel`, `stats`/`policy.system`, and compiles Prism's routing rules (sanitizing missing `geoip:*`/`geosite:*` assets and dropping rules referencing unknown outbound/balancer tags). Non-Hysteria2 nodes with `raw_json` auto-route away from `sing-box` to `xray` (and pair with `xray` in `tun2proxy` mode); Hysteria2 JSON nodes extract `streamSettings.hysteriaSettings.auth` (and `finalmask.udp` `salamander` obfs password) so they run cleanly on **both** `sing-box` (default) and native `xray` 26.11.9 (`proxy/hysteria`).
 * Lines beginning with `#` are directives: `#profile-title:`, `#subscription-userinfo:`,
   `#profile-update-interval:`, `#routing:`, `#profile-web-page-url:`, `#support-url:`.
 * Headers (case-insensitive) take precedence over body directives: `profile-title` (supports `base64:` prefix),
@@ -108,6 +108,7 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
   (`route.rules: {domain/ip_cidr: <server>, outbound: direct}`) to avoid loops.
 * Transport mapping: `ws` → `{"type":"ws","path","headers":{"Host"},"max_early_data","early_data_header_name":"Sec-WebSocket-Protocol"}`;
   `grpc` → `{"type":"grpc","service_name"}`; Reality → `tls.reality {enabled, public_key, short_id}` + `tls.utls`.
+* `sing-box 1.14+` rule-sets: `geosite:private` is expanded inline into `domain` (`["localhost"]`) and `domain_suffix` (`local`, `localhost`, `lan`, `home.arpa`, `localdomain`, `internal`, `intranet`, `corp`, `home`) so `WPN RU-Direct` never fetches a remote `.srs` archive on startup. Remaining remote rule-sets (e.g., `geosite:cn`) use `"http_client": { "detour": "proxy" }` instead of the deprecated `download_detour`.
 
 ### xray
 ```json
@@ -116,7 +117,7 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
   "inbounds": [
     {"tag":"socks-in","protocol":"socks","listen":"127.0.0.1","port":10808,"settings":{"udp":true},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}},
     {"tag":"http-in","protocol":"http","listen":"127.0.0.1","port":10809},
-    {"tag":"tun-in","protocol":"tun","settings":{"name":"prism0","address":["172.19.0.1/30"],"mtu":1500,"stack":"system"},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}}
+    {"tag":"tun-in","protocol":"tun","settings":{"name":"prism0","mtu":1500,"gateway":["172.19.0.1/30"],"autoSystemRoutingTable":["0.0.0.0/0"],"autoOutboundsInterface":"auto","autoSystemDnsToGateway":true},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}}
   ],
   "outbounds": [
     {"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"h","port":443,"users":[{"id":"uuid","encryption":"none","flow":""}]}]},
@@ -127,6 +128,9 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
 }
 ```
 Network names: `tcp`, `ws` (`wsSettings`), `grpc` (`grpcSettings`), `xhttp` (`xhttpSettings`).
+* Xray 26.11.9 `proxy/tun` (`Config` proto) has **no** `address` or `stack` fields: `gateway` carries interface CIDR prefix(es) (bare IPs like `172.19.0.2` crash at runtime with `invalid interface address`), paired with `autoSystemRoutingTable` (`["0.0.0.0/0"]`, plus `"::/0"` and `"fdfe:dcba:9876::1/126"` when `preferred_ip_type == "ipv6"`), `autoOutboundsInterface: "auto"`, and `autoSystemDnsToGateway` (included only when `enable_dns_for_tun` is `true`, omitted otherwise).
+* When `enable_dns_for_tun` is enabled on Xray TUN, Prism guarantees a `"protocol": "dns"` outbound (reusing any existing tag such as `wpn-dns-out` from `raw_json` or appending `dns-out`), inserts a default DoH `dns` block if missing, and prepends a top-priority index-`0` routing rule (`inboundTag: ["tun-in"]`, `port: "53"`, `network: "tcp,udp"`) ahead of `direct`/`geoip:private` rules so Xray's `172.19.0.2:53` DNS path probe succeeds while port-`443` DoH traffic stays unaffected.
+* Xray logs warning `This feature "nonIPQuery" and "blockTypes" is deprecated...` only when a provider-supplied `raw_json` config includes a legacy `protocol: "dns"` outbound (e.g. `settings.nonIPQuery: "skip"`); likewise `gRPC transport ... is deprecated` appears only when provider `raw_json` outbounds use `gRPC`. Prism itself does not emit `nonIPQuery`, `blockTypes`, or `gRPC` defaults.
 
 ### tun2proxy
 Companion proxy core listens on `127.0.0.1:<mixed_port>`. CLI:

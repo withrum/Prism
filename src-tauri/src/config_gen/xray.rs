@@ -46,6 +46,75 @@ fn server_allows_insecure(server: &ServerNode) -> bool {
     }
 }
 
+fn tun_dns_enabled(settings: &AppSettings) -> bool {
+    settings.transport_mode.has_tun()
+        && settings.advanced.tun_enabled
+        && settings.advanced.enable_dns_for_tun
+}
+
+fn ensure_dns_outbound(outbounds: &mut Vec<Value>) -> String {
+    if let Some(existing) = outbounds.iter_mut().find(|o| {
+        o.get("protocol")
+            .and_then(|p| p.as_str())
+            .map(|p| p.eq_ignore_ascii_case("dns"))
+            .unwrap_or(false)
+    }) {
+        if let Some(obj) = existing.as_object_mut() {
+            if let Some(tag) = obj
+                .get("tag")
+                .and_then(|t| t.as_str())
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+            {
+                return tag.to_string();
+            }
+            obj.insert("tag".into(), json!("dns-out"));
+            return "dns-out".to_string();
+        }
+    }
+    let taken: HashSet<String> = outbounds
+        .iter()
+        .filter_map(|o| o.get("tag").and_then(|t| t.as_str()).map(|s| s.to_string()))
+        .collect();
+    let tag = if taken.contains("dns-out") {
+        "prism-dns-out"
+    } else {
+        "dns-out"
+    };
+    outbounds.push(json!({
+        "tag": tag,
+        "protocol": "dns",
+        "settings": {}
+    }));
+    tag.to_string()
+}
+
+fn build_tun_dns_rule(dns_outbound_tag: &str) -> Value {
+    json!({
+        "type": "field",
+        "inboundTag": ["tun-in"],
+        "port": "53",
+        "network": "tcp,udp",
+        "outboundTag": dns_outbound_tag
+    })
+}
+
+fn default_xray_dns(routing: Option<&RoutingProfile>) -> Value {
+    let ip = routing
+        .map(|r| r.remote_dns_ip.trim())
+        .filter(|s| s.parse::<IpAddr>().is_ok())
+        .unwrap_or("1.1.1.1");
+    let server = if ip.contains(':') {
+        format!("https://[{}]/dns-query", ip)
+    } else {
+        format!("https://{}/dns-query", ip)
+    };
+    json!({
+        "tag": "dns-query",
+        "servers": [server]
+    })
+}
+
 fn build_inbounds(settings: &AppSettings) -> Vec<Value> {
     let listen_addr = if settings.tunnel.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let socks_port = if settings.tunnel.socks.port >= 1024 {
@@ -107,31 +176,56 @@ fn build_inbounds(settings: &AppSettings) -> Vec<Value> {
         }
     }
     if settings.transport_mode.has_tun() && settings.advanced.tun_enabled {
-        let stack = match settings.advanced.tun_stack.as_str() {
-            "system" | "gvisor" => settings.advanced.tun_stack.as_str(),
-            _ => "system",
-        };
+        let (gateway, routes): (Vec<&str>, Vec<&str>) =
+            if settings.tunnel.preferred_ip_type == "ipv6" {
+                (
+                    vec!["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+                    vec!["0.0.0.0/0", "::/0"],
+                )
+            } else {
+                (vec!["172.19.0.1/30"], vec!["0.0.0.0/0"])
+            };
+        let mut tun_settings = Map::new();
+        tun_settings.insert("name".into(), json!(TUN_INTERFACE_NAME));
+        tun_settings.insert("mtu".into(), json!(1500));
+        tun_settings.insert("gateway".into(), json!(gateway));
+        tun_settings.insert("autoSystemRoutingTable".into(), json!(routes));
+        tun_settings.insert("autoOutboundsInterface".into(), json!("auto"));
+        if settings.advanced.enable_dns_for_tun {
+            tun_settings.insert("autoSystemDnsToGateway".into(), json!(true));
+        }
         inbounds.push(json!({
             "tag": "tun-in",
             "protocol": "tun",
-            "settings": {
-                "name": TUN_INTERFACE_NAME,
-                "address": ["172.19.0.1/30"],
-                "gateway": ["172.19.0.2"],
-                "mtu": 1500,
-                "stack": stack,
-                "autoSystemDnsToGateway": settings.advanced.enable_dns_for_tun
-            },
+            "settings": Value::Object(tun_settings),
             "sniffing": sniffing
         }));
     }
     inbounds
 }
 
+#[derive(Clone, Copy)]
+enum RouteTarget<'a> {
+    Outbound(&'a str),
+    Balancer(&'a str),
+}
+
+fn insert_target(map: &mut Map<String, Value>, target: RouteTarget<'_>) {
+    match target {
+        RouteTarget::Outbound(tag) => {
+            map.insert("outboundTag".into(), json!(tag));
+        }
+        RouteTarget::Balancer(tag) => {
+            map.insert("balancerTag".into(), json!(tag));
+        }
+    }
+}
+
 fn build_routing(
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
-    proxy_tag: &str,
+    proxy_target: RouteTarget<'_>,
+    balancers: Option<Vec<Value>>,
     extra_prefix_rules: Vec<Value>,
     has_geoip: bool,
     has_geosite: bool,
@@ -155,10 +249,10 @@ fn build_routing(
 
     if let Some(r) = routing {
         for bucket in effective_route_order(r) {
-            let (sites, ips, tag) = match bucket.as_str() {
-                "block" => (&r.block_sites, &r.block_ip, "block"),
-                "proxy" => (&r.proxy_sites, &r.proxy_ip, proxy_tag),
-                "direct" => (&r.direct_sites, &r.direct_ip, "direct"),
+            let (sites, ips, target) = match bucket.as_str() {
+                "block" => (&r.block_sites, &r.block_ip, RouteTarget::Outbound("block")),
+                "proxy" => (&r.proxy_sites, &r.proxy_ip, proxy_target),
+                "direct" => (&r.direct_sites, &r.direct_ip, RouteTarget::Outbound("direct")),
                 _ => continue,
             };
             let mut domains = Vec::new();
@@ -188,10 +282,18 @@ fn build_routing(
                 ips_clean.push(ip.to_string());
             }
             if !domains.is_empty() {
-                rules.push(json!({ "type": "field", "domain": domains, "outboundTag": tag }));
+                let mut m = Map::new();
+                m.insert("type".into(), json!("field"));
+                m.insert("domain".into(), json!(domains));
+                insert_target(&mut m, target);
+                rules.push(Value::Object(m));
             }
             if !ips_clean.is_empty() {
-                rules.push(json!({ "type": "field", "ip": ips_clean, "outboundTag": tag }));
+                let mut m = Map::new();
+                m.insert("type".into(), json!("field"));
+                m.insert("ip".into(), json!(ips_clean));
+                insert_target(&mut m, target);
+                rules.push(Value::Object(m));
             }
         }
     }
@@ -202,15 +304,22 @@ fn build_routing(
         warnings.push("geosite.dat not found; geosite:* rules were omitted to keep Xray running.".into());
     }
 
-    let default_tag = routing
-        .map(|r| if r.global_proxy { proxy_tag } else { "direct" })
-        .unwrap_or(proxy_tag);
-    rules.push(json!({ "type": "field", "network": "tcp,udp", "outboundTag": default_tag }));
+    let default_target = routing
+        .map(|r| if r.global_proxy { proxy_target } else { RouteTarget::Outbound("direct") })
+        .unwrap_or(proxy_target);
+    let mut catch_all = Map::new();
+    catch_all.insert("type".into(), json!("field"));
+    catch_all.insert("network".into(), json!("tcp,udp"));
+    insert_target(&mut catch_all, default_target);
+    rules.push(Value::Object(catch_all));
 
-    json!({
-        "domainStrategy": domain_strategy,
-        "rules": rules
-    })
+    let mut out = Map::new();
+    out.insert("domainStrategy".into(), json!(domain_strategy));
+    out.insert("rules".into(), Value::Array(rules));
+    if let Some(bals) = balancers.filter(|b| !b.is_empty()) {
+        out.insert("balancers".into(), Value::Array(bals));
+    }
+    Value::Object(out)
 }
 
 fn sanitize_domain_array(arr: &[Value], has_geosite: bool, skipped: &mut bool) -> Vec<Value> {
@@ -294,6 +403,7 @@ fn extract_valid_dns_routing_rules(
     orig_routing: Option<&Value>,
     dns_tag: Option<&str>,
     valid_outbound_tags: &HashSet<String>,
+    valid_balancer_tags: &HashSet<String>,
     has_geoip: bool,
     has_geosite: bool,
 ) -> Vec<Value> {
@@ -318,6 +428,11 @@ fn extract_valid_dns_routing_rules(
         }
         if let Some(ob_tag) = r_obj.get("outboundTag").and_then(|v| v.as_str()) {
             if !valid_outbound_tags.contains(ob_tag) {
+                continue;
+            }
+        }
+        if let Some(bal_tag) = r_obj.get("balancerTag").and_then(|v| v.as_str()) {
+            if !valid_balancer_tags.contains(bal_tag) {
                 continue;
             }
         }
@@ -443,29 +558,130 @@ fn generate_from_raw_json(
         outbounds.push(json!({ "tag": "block", "protocol": "blackhole", "settings": {} }));
     }
 
+    let need_tun_dns = tun_dns_enabled(settings);
+    let dns_outbound_tag = if need_tun_dns {
+        Some(ensure_dns_outbound(&mut outbounds))
+    } else {
+        None
+    };
+
     let valid_outbound_tags: HashSet<String> = outbounds
         .iter()
         .filter_map(|o| o.get("tag").and_then(|t| t.as_str()).map(|s| s.to_string()))
         .collect();
 
+    let mut added_default_dns = false;
     let dns_tag = if let Some(dns_val) = root.get_mut("dns") {
         sanitize_geo_in_dns(dns_val, has_geoip, has_geosite, &mut warnings);
         dns_val
             .get("tag")
             .and_then(|t| t.as_str())
             .map(|s| s.to_string())
+    } else if need_tun_dns {
+        root.insert("dns".into(), default_xray_dns(routing));
+        added_default_dns = true;
+        Some("dns-query".to_string())
     } else {
         None
     };
 
     let orig_routing = root.remove("routing");
-    let dns_prefix_rules = extract_valid_dns_routing_rules(
+    let balancers: Option<Vec<Value>> = orig_routing
+        .as_ref()
+        .and_then(|r| r.get("balancers"))
+        .and_then(|v| v.as_array())
+        .filter(|arr| !arr.is_empty())
+        .cloned();
+    let valid_balancer_tags: HashSet<String> = balancers
+        .as_ref()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|b| b.get("tag").and_then(|t| t.as_str()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let primary_balancer_tag: Option<String> = if valid_balancer_tags.is_empty() {
+        None
+    } else {
+        let rules = orig_routing
+            .as_ref()
+            .and_then(|r| r.get("rules"))
+            .and_then(|v| v.as_array());
+        let from_catch_all = rules.and_then(|arr| {
+            arr.iter().rev().find_map(|r| {
+                let obj = r.as_object()?;
+                if obj.contains_key("inboundTag")
+                    || obj.contains_key("domain")
+                    || obj.contains_key("ip")
+                    || !obj.contains_key("network")
+                {
+                    return None;
+                }
+                let tag = obj.get("balancerTag").and_then(|t| t.as_str())?;
+                valid_balancer_tags.contains(tag).then(|| tag.to_string())
+            })
+        });
+        let from_dns = from_catch_all.or_else(|| {
+            let dt = dns_tag.as_deref()?;
+            rules.and_then(|arr| {
+                arr.iter().find_map(|r| {
+                    let obj = r.as_object()?;
+                    let matches_dns = obj
+                        .get("inboundTag")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().any(|x| x.as_str() == Some(dt)))
+                        .unwrap_or(false);
+                    if !matches_dns {
+                        return None;
+                    }
+                    let tag = obj.get("balancerTag").and_then(|t| t.as_str())?;
+                    valid_balancer_tags.contains(tag).then(|| tag.to_string())
+                })
+            })
+        });
+        from_dns.or_else(|| {
+            balancers.as_ref().and_then(|arr| {
+                arr.iter()
+                    .filter_map(|b| b.get("tag").and_then(|t| t.as_str()))
+                    .map(|s| s.trim())
+                    .find(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+        })
+    };
+
+    let proxy_target = primary_balancer_tag
+        .as_deref()
+        .map(RouteTarget::Balancer)
+        .unwrap_or(RouteTarget::Outbound(&proxy_tag));
+
+    let mut prefix_rules: Vec<Value> = Vec::new();
+    if let Some(ref dns_ob) = dns_outbound_tag {
+        prefix_rules.push(build_tun_dns_rule(dns_ob));
+    }
+    if added_default_dns {
+        let mut dns_rule = Map::new();
+        dns_rule.insert("type".into(), json!("field"));
+        dns_rule.insert("inboundTag".into(), json!(["dns-query"]));
+        let dns_target = if settings.advanced.use_local_dns {
+            RouteTarget::Outbound("direct")
+        } else {
+            proxy_target
+        };
+        insert_target(&mut dns_rule, dns_target);
+        prefix_rules.push(Value::Object(dns_rule));
+    }
+    prefix_rules.extend(extract_valid_dns_routing_rules(
         orig_routing.as_ref(),
         dns_tag.as_deref(),
         &valid_outbound_tags,
+        &valid_balancer_tags,
         has_geoip,
         has_geosite,
-    );
+    ));
 
     root.insert("log".into(), json!({ "loglevel": xray_log_level(&settings.log_level) }));
     if !root.get("stats").map(|v| v.is_object()).unwrap_or(false) {
@@ -490,8 +706,9 @@ fn generate_from_raw_json(
         build_routing(
             settings,
             routing,
-            &proxy_tag,
-            dns_prefix_rules,
+            proxy_target,
+            balancers,
+            prefix_rules,
             has_geoip,
             has_geosite,
             &mut warnings,
@@ -597,17 +814,8 @@ fn generate_from_structured(
         }),
     };
 
-    // ── inbounds & routing ──
+    // ── inbounds, DNS & routing ──
     let inbounds = build_inbounds(settings);
-    let routing_val = build_routing(
-        settings,
-        routing,
-        "proxy",
-        Vec::new(),
-        has_geoip,
-        has_geosite,
-        &mut warnings,
-    );
     let xray_log = xray_log_level(&settings.log_level);
 
     if let Value::Object(ref mut m) = proxy_outbound {
@@ -629,25 +837,57 @@ fn generate_from_structured(
         }
     }
 
-    let outbounds = vec![
+    let mut outbounds = vec![
         proxy_outbound,
         json!({ "tag": "direct", "protocol": "freedom", "settings": {} }),
         json!({ "tag": "block", "protocol": "blackhole", "settings": {} }),
     ];
 
-    let root = json!({
-        "log": { "loglevel": xray_log },
-        "stats": {},
-        "policy": {
+    let mut prefix_rules: Vec<Value> = Vec::new();
+    let dns_block = if tun_dns_enabled(settings) {
+        let dns_ob = ensure_dns_outbound(&mut outbounds);
+        prefix_rules.push(build_tun_dns_rule(&dns_ob));
+        let dns_egress = if settings.advanced.use_local_dns { "direct" } else { "proxy" };
+        prefix_rules.push(json!({
+            "type": "field",
+            "inboundTag": ["dns-query"],
+            "outboundTag": dns_egress
+        }));
+        Some(default_xray_dns(routing))
+    } else {
+        None
+    };
+
+    let routing_val = build_routing(
+        settings,
+        routing,
+        RouteTarget::Outbound("proxy"),
+        None,
+        prefix_rules,
+        has_geoip,
+        has_geosite,
+        &mut warnings,
+    );
+
+    let mut root_map = Map::new();
+    root_map.insert("log".into(), json!({ "loglevel": xray_log }));
+    if let Some(dns) = dns_block {
+        root_map.insert("dns".into(), dns);
+    }
+    root_map.insert("stats".into(), json!({}));
+    root_map.insert(
+        "policy".into(),
+        json!({
             "system": {
                 "statsOutboundUplink": true,
                 "statsOutboundDownlink": true
             }
-        },
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "routing": routing_val
-    });
+        }),
+    );
+    root_map.insert("inbounds".into(), Value::Array(inbounds));
+    root_map.insert("outbounds".into(), Value::Array(outbounds));
+    root_map.insert("routing".into(), routing_val);
+    let root = Value::Object(root_map);
 
     let pretty = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
     Ok(GeneratedConfigPreview {

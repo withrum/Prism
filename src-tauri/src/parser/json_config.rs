@@ -642,8 +642,14 @@ pub fn parse_config_object(
                 .or_else(|| outbound.get("port"))
                 .and_then(parse_port_val)
                 .unwrap_or(443);
+            let hysteria_settings = outbound
+                .get("streamSettings")
+                .and_then(|v| v.as_object())
+                .and_then(|s| s.get("hysteriaSettings"))
+                .and_then(|v| v.as_object());
             let auth = non_empty_str(src, &["password", "auth"])
                 .or_else(|| non_empty_str(outbound, &["password", "auth"]))
+                .or_else(|| hysteria_settings.and_then(|h| non_empty_str(h, &["auth", "password"])))
                 .unwrap_or("")
                 .to_string();
             let tls_obj = outbound
@@ -674,6 +680,30 @@ pub fn parse_config_object(
                         non_empty_str(o, &["type"]).map(|s| s.to_string()),
                         non_empty_str(o, &["password"]).map(|s| s.to_string()),
                     )
+                })
+                .or_else(|| {
+                    outbound
+                        .get("streamSettings")
+                        .and_then(|v| v.as_object())
+                        .and_then(|s| s.get("finalmask"))
+                        .and_then(|v| v.as_object())
+                        .and_then(|fm| fm.get("udp"))
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find_map(|entry| {
+                                let o = entry.as_object()?;
+                                let kind = non_empty_str(o, &["type"])?;
+                                if !kind.eq_ignore_ascii_case("salamander") {
+                                    return None;
+                                }
+                                let pw = o
+                                    .get("settings")
+                                    .and_then(|v| v.as_object())
+                                    .and_then(|s| non_empty_str(s, &["password"]))
+                                    .map(|s| s.to_string());
+                                Some((Some("salamander".to_string()), pw))
+                            })
+                        })
                 })
                 .unwrap_or((None, None));
             let up_mbps = outbound
@@ -719,7 +749,10 @@ pub fn parse_config_object(
     let is_xray_json = has_xray_protocol_field
         && matches!(
             protocol,
-            ProtocolKind::Vless | ProtocolKind::Trojan | ProtocolKind::WireGuard
+            ProtocolKind::Vless
+                | ProtocolKind::Trojan
+                | ProtocolKind::WireGuard
+                | ProtocolKind::Hysteria2
         )
         && !awg_present;
 

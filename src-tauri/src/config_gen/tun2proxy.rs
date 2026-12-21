@@ -12,7 +12,9 @@ fn uses_xhttp(server: &ServerNode) -> bool {
 }
 
 pub fn paired_proxy_backend(server: &ServerNode) -> CoreBackend {
-    if uses_xhttp(server) || server.raw_json.is_some() {
+    if uses_xhttp(server)
+        || (server.raw_json.is_some() && server.protocol != ProtocolKind::Hysteria2)
+    {
         CoreBackend::Xray
     } else {
         CoreBackend::SingBox

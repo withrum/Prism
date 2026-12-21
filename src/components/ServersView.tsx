@@ -170,7 +170,8 @@ export function ServersView() {
       ? activeServer.config.transport.network === "xhttp"
       : false;
   const effectiveCorePreview: CoreBackend =
-    settings.core_backend === "sing-box" && (activeUsesXhttp || Boolean(activeServer?.raw_json))
+    settings.core_backend === "sing-box" &&
+    (activeUsesXhttp || (Boolean(activeServer?.raw_json) && activeServer?.protocol !== "hysteria2"))
       ? "xray"
       : settings.core_backend;
 

@@ -22,7 +22,7 @@ pub fn resolve_effective_backend(
         _ => false,
     };
     if settings.core_backend == CoreBackend::SingBox {
-        if server.raw_json.is_some() {
+        if server.raw_json.is_some() && server.protocol != ProtocolKind::Hysteria2 {
             return (
                 CoreBackend::Xray,
                 Some("Auto-switched to xray to run native Xray JSON node configuration.".into()),
@@ -501,7 +501,15 @@ mod tests {
         let preview = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
         let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
         let tun = v["inbounds"].as_array().unwrap().iter().find(|i| i["protocol"] == "tun").unwrap();
-        assert_eq!(tun["settings"]["autoSystemDnsToGateway"], false);
+        assert!(
+            tun["settings"].get("autoSystemDnsToGateway").is_none(),
+            "autoSystemDnsToGateway must be omitted when enable_dns_for_tun is false"
+        );
+        let off_rules = v["routing"]["rules"].as_array().unwrap();
+        assert!(
+            !off_rules.iter().any(|r| r.get("port").and_then(|p| p.as_str()) == Some("53")),
+            "unexpected port-53 rule when enable_dns_for_tun is false"
+        );
         if xray_bin().is_file() {
             assert_xray_valid(&preview.primary_config, true);
         }
@@ -511,6 +519,7 @@ mod tests {
         let v_on: serde_json::Value = serde_json::from_str(&preview_on.primary_config).unwrap();
         let tun_on = v_on["inbounds"].as_array().unwrap().iter().find(|i| i["protocol"] == "tun").unwrap();
         assert_eq!(tun_on["settings"]["autoSystemDnsToGateway"], true);
+        assert_top_priority_tun_dns_path(&v_on, None);
         if xray_bin().is_file() {
             assert_xray_valid(&preview_on.primary_config, true);
         }
@@ -642,5 +651,523 @@ mod tests {
         let node: ServerNode = serde_json::from_value(legacy).unwrap();
         assert!(node.raw_json.is_none());
         assert_eq!(node.protocol_tag(), "TROJAN / TLS");
+    }
+
+    fn assert_valid_cidr(s: &str) {
+        let mut parts = s.split('/');
+        let ip_str = parts.next().unwrap_or("");
+        let prefix_str = parts
+            .next()
+            .unwrap_or_else(|| panic!("expected CIDR with '/', got bare value `{}`", s));
+        assert!(
+            parts.next().is_none(),
+            "expected single '/' in CIDR `{}`",
+            s
+        );
+        let ip: IpAddr = ip_str
+            .parse()
+            .unwrap_or_else(|e| panic!("invalid IP in CIDR `{}`: {}", s, e));
+        let prefix: u8 = prefix_str
+            .parse()
+            .unwrap_or_else(|e| panic!("invalid prefix in CIDR `{}`: {}", s, e));
+        match ip {
+            IpAddr::V4(_) => assert!(prefix <= 32, "IPv4 prefix out of range in `{}`", s),
+            IpAddr::V6(_) => assert!(prefix <= 128, "IPv6 prefix out of range in `{}`", s),
+        }
+    }
+
+    #[test]
+    fn xray_tun_inbounds_use_valid_cidrs_and_schema() {
+        let uri_node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@x.example.com:443?security=reality&pbk={}&sid=ab&sni=x.example.com&type=xhttp&path=%2Fx#X",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let raw_json_sub = r#"[{
+            "remarks": "JSON TUN",
+            "dns": { "tag": "dns_q", "servers": ["https://94.140.14.14/dns-query"] },
+            "outbounds": [
+                {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.42",
+                            "port": 443,
+                            "users": [{ "id": "11111111-1111-1111-1111-111111111111", "encryption": "none" }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.com",
+                            "fingerprint": "chrome",
+                            "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "shortId": "ab12"
+                        },
+                        "xhttpSettings": { "path": "/xhttp", "host": "example.com", "mode": "auto" }
+                    }
+                },
+                { "protocol": "freedom", "tag": "direct" }
+            ]
+        }]"#;
+        let raw_node = parser::parse_text_payload(raw_json_sub, Some("sub"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+
+        for (label, node) in [("uri", &uri_node), ("raw_json", &raw_node)] {
+            for pref in ["auto", "ipv4", "ipv6"] {
+                let mut settings = AppSettings::default();
+                settings.core_backend = CoreBackend::Xray;
+                settings.transport_mode = TransportMode::TunOnly;
+                settings.tunnel.preferred_ip_type = pref.into();
+
+                let preview = generate_config(node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+                let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+                let tun = v["inbounds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["protocol"] == "tun")
+                    .expect("tun inbound");
+                let ts = tun["settings"].as_object().expect("tun settings object");
+
+                assert!(!ts.contains_key("address"), "{}/{}: obsolete `address` key present", label, pref);
+                assert!(!ts.contains_key("stack"), "{}/{}: obsolete `stack` key present", label, pref);
+                assert_eq!(ts.get("autoOutboundsInterface").and_then(|x| x.as_str()), Some("auto"));
+
+                let gateways = ts["gateway"].as_array().expect("gateway array");
+                assert!(!gateways.is_empty(), "{}/{}: empty gateway", label, pref);
+                for g in gateways {
+                    assert_valid_cidr(g.as_str().expect("gateway string"));
+                }
+
+                let routes = ts["autoSystemRoutingTable"].as_array().expect("autoSystemRoutingTable array");
+                assert!(!routes.is_empty(), "{}/{}: empty autoSystemRoutingTable", label, pref);
+                for r in routes {
+                    assert_valid_cidr(r.as_str().expect("route string"));
+                }
+
+                if pref == "ipv6" {
+                    assert!(gateways.iter().any(|g| g.as_str().unwrap().contains(':')));
+                    assert!(gateways.iter().any(|g| g.as_str().unwrap().contains('.')));
+                    assert!(routes.iter().any(|r| r.as_str() == Some("::/0")));
+                    assert!(routes.iter().any(|r| r.as_str() == Some("0.0.0.0/0")));
+                } else {
+                    assert_eq!(gateways.len(), 1);
+                    assert_eq!(routes.len(), 1);
+                }
+
+                if xray_bin().is_file() {
+                    assert_xray_valid(&preview.primary_config, true);
+                }
+            }
+        }
+
+        // Also assert sing-box TUN addresses are valid CIDRs.
+        let sb_node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443?security=reality&pbk={}&sid=0102&sni=www.microsoft.com&type=tcp#SB",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let mut sb_settings = AppSettings::default();
+        sb_settings.core_backend = CoreBackend::SingBox;
+        sb_settings.transport_mode = TransportMode::TunOnly;
+        let sb_preview = generate_config(&sb_node, &sb_settings, None, "sec", None).unwrap();
+        let sb_v: serde_json::Value = serde_json::from_str(&sb_preview.primary_config).unwrap();
+        let sb_tun = sb_v["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["type"] == "tun")
+            .expect("sing-box tun inbound");
+        for addr in sb_tun["address"].as_array().unwrap() {
+            assert_valid_cidr(addr.as_str().unwrap());
+        }
+    }
+
+    fn assert_top_priority_tun_dns_path(v: &serde_json::Value, expected_dns_tag: Option<&str>) {
+        let outbounds = v["outbounds"].as_array().expect("outbounds array");
+        let dns_outbounds: Vec<&serde_json::Value> = outbounds
+            .iter()
+            .filter(|o| o["protocol"].as_str().map(|p| p.eq_ignore_ascii_case("dns")).unwrap_or(false))
+            .collect();
+        assert_eq!(
+            dns_outbounds.len(),
+            1,
+            "expected exactly 1 protocol=dns outbound, got {:?}",
+            dns_outbounds
+        );
+        let dns_tag = dns_outbounds[0]["tag"].as_str().expect("dns outbound tag");
+        if let Some(exp) = expected_dns_tag {
+            assert_eq!(dns_tag, exp, "expected existing dns outbound tag to be reused");
+        }
+
+        let rules = v["routing"]["rules"].as_array().expect("routing rules array");
+        assert!(!rules.is_empty(), "routing rules must not be empty");
+        let first = &rules[0];
+        assert_eq!(first["inboundTag"], serde_json::json!(["tun-in"]));
+        assert_eq!(first["port"], "53");
+        assert_eq!(first["network"], "tcp,udp");
+        assert_eq!(first["outboundTag"], dns_tag);
+
+        let first_direct_or_private = rules.iter().position(|r| {
+            let is_direct = r["outboundTag"].as_str() == Some("direct");
+            let has_geoip_private = r["ip"]
+                .as_array()
+                .map(|arr| arr.iter().any(|x| x.as_str() == Some("geoip:private")))
+                .unwrap_or(false);
+            is_direct || has_geoip_private
+        });
+        if let Some(idx) = first_direct_or_private {
+            assert!(idx > 0, "direct/geoip:private rule must appear strictly after rule[0]");
+        }
+    }
+
+    #[test]
+    fn xray_tun_dns_path_rule_and_outbound_for_structured_and_raw_json() {
+        let profile = routing::parse_happ_routing_json(
+            r#"{"Name":"WPN","GlobalProxy":"true","RouteOrder":"block-proxy-direct","DirectIp":["geoip:private"]}"#,
+        )
+        .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::TunOnly;
+        settings.advanced.bypass_local_addresses = true;
+        settings.advanced.enable_dns_for_tun = true;
+
+        // (a) Standard URI-parsed node (no dns outbound in input)
+        let uri_node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@x.example.com:443?security=reality&pbk={}&sid=ab&sni=x.example.com&type=xhttp&path=%2Fx#X",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let p_uri = generate_config(&uri_node, &settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+        let v_uri: serde_json::Value = serde_json::from_str(&p_uri.primary_config).unwrap();
+        assert!(v_uri["dns"].is_object(), "structured Xray TUN config should include top-level dns");
+        assert_top_priority_tun_dns_path(&v_uri, Some("dns-out"));
+        if xray_bin().is_file() {
+            assert_xray_valid(&p_uri.primary_config, true);
+        }
+
+        // (b) raw_json node WITH existing `wpn-dns-out` outbound (like connect.wpn.me)
+        let raw_with_dns = r#"[{
+            "remarks": "WPN DNS",
+            "dns": {
+                "tag": "dns_q",
+                "queryStrategy": "UseIPv4",
+                "servers": ["https://94.140.14.14/dns-query"]
+            },
+            "outbounds": [
+                {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.42",
+                            "port": 443,
+                            "users": [{ "id": "11111111-1111-1111-1111-111111111111", "encryption": "none" }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.com",
+                            "fingerprint": "chrome",
+                            "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "shortId": "ab12"
+                        },
+                        "xhttpSettings": { "path": "/x", "host": "example.com", "mode": "auto" }
+                    }
+                },
+                { "protocol": "freedom", "tag": "direct" },
+                { "protocol": "dns", "tag": "wpn-dns-out", "settings": { "nonIPQuery": "skip" } }
+            ],
+            "routing": {
+                "rules": [{ "inboundTag": ["dns_q"], "outboundTag": "proxy" }]
+            }
+        }]"#;
+        let node_with_dns = parser::parse_text_payload(raw_with_dns, Some("wpn"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        let p_with_dns = generate_config(&node_with_dns, &settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+        let v_with_dns: serde_json::Value = serde_json::from_str(&p_with_dns.primary_config).unwrap();
+        assert_top_priority_tun_dns_path(&v_with_dns, Some("wpn-dns-out"));
+        assert!(
+            v_with_dns["routing"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .any(|r| r["inboundTag"] == serde_json::json!(["dns_q"]) && r["outboundTag"] == "proxy"),
+            "provider dns_q routing rule must be preserved after rule[0]"
+        );
+        if xray_bin().is_file() {
+            assert_xray_valid(&p_with_dns.primary_config, true);
+        }
+
+        // (c) raw_json node WITHOUT any dns outbound or dns block (has geoip:private -> direct)
+        let raw_no_dns = r#"[{
+            "remarks": "No DNS",
+            "outbounds": [
+                {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.43",
+                            "port": 443,
+                            "users": [{ "id": "11111111-1111-1111-1111-111111111111", "encryption": "none" }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.com",
+                            "fingerprint": "chrome",
+                            "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "shortId": "ab12"
+                        },
+                        "xhttpSettings": { "path": "/x", "host": "example.com", "mode": "auto" }
+                    }
+                },
+                { "protocol": "freedom", "tag": "direct" }
+            ],
+            "routing": {
+                "rules": [{ "type": "field", "ip": ["geoip:private"], "outboundTag": "direct" }]
+            }
+        }]"#;
+        let node_no_dns = parser::parse_text_payload(raw_no_dns, Some("wpn"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        let p_no_dns = generate_config(&node_no_dns, &settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+        let v_no_dns: serde_json::Value = serde_json::from_str(&p_no_dns.primary_config).unwrap();
+        assert!(v_no_dns["dns"].is_object(), "default dns block must be inserted when missing");
+        assert_top_priority_tun_dns_path(&v_no_dns, Some("dns-out"));
+        if xray_bin().is_file() {
+            assert_xray_valid(&p_no_dns.primary_config, true);
+        }
+
+        // (d) raw_json node with enable_dns_for_tun = false omits autoSystemDnsToGateway
+        settings.advanced.enable_dns_for_tun = false;
+        let p_off = generate_config(&node_no_dns, &settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+        let v_off: serde_json::Value = serde_json::from_str(&p_off.primary_config).unwrap();
+        let tun_off = v_off["inbounds"].as_array().unwrap().iter().find(|i| i["protocol"] == "tun").unwrap();
+        assert!(tun_off["settings"].get("autoSystemDnsToGateway").is_none());
+        if xray_bin().is_file() {
+            assert_xray_valid(&p_off.primary_config, true);
+        }
+    }
+
+    #[test]
+    fn xray_balancer_raw_json_preserves_balancers_and_passes_live_check() {
+        let raw_smart = r#"[{
+            "remarks": "Smart Select",
+            "burstObservatory": {
+                "subjectSelector": ["wpn-smart-main-"],
+                "pingConfig": {
+                    "destination": "https://www.gstatic.com/generate_204",
+                    "interval": "30s",
+                    "sampling": 2,
+                    "timeout": "5s"
+                }
+            },
+            "dns": {
+                "tag": "dns_q",
+                "queryStrategy": "UseIPv4",
+                "servers": ["https://94.140.14.14/dns-query"]
+            },
+            "outbounds": [
+                {
+                    "protocol": "vless",
+                    "tag": "wpn-smart-main-0",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.10",
+                            "port": 443,
+                            "users": [{ "id": "11111111-1111-1111-1111-111111111111", "encryption": "none" }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.com",
+                            "fingerprint": "chrome",
+                            "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "shortId": "ab12"
+                        },
+                        "xhttpSettings": { "path": "/x", "host": "example.com", "mode": "auto" }
+                    }
+                },
+                {
+                    "protocol": "vless",
+                    "tag": "wpn-smart-main-1",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.11",
+                            "port": 443,
+                            "users": [{ "id": "22222222-2222-2222-2222-222222222222", "encryption": "none" }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "tcp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.org",
+                            "fingerprint": "chrome",
+                            "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "shortId": "cd34"
+                        }
+                    }
+                },
+                { "protocol": "freedom", "tag": "direct" },
+                { "protocol": "dns", "tag": "wpn-dns-out" }
+            ],
+            "routing": {
+                "balancers": [
+                    {
+                        "tag": "wpn-smart-main",
+                        "selector": ["wpn-smart-main-"],
+                        "strategy": { "type": "leastPing" }
+                    }
+                ],
+                "rules": [
+                    { "type": "field", "inboundTag": ["dns_q"], "balancerTag": "wpn-smart-main" },
+                    { "type": "field", "network": "tcp,udp", "balancerTag": "wpn-smart-main" }
+                ]
+            }
+        }]"#;
+        let node = parser::parse_text_payload(raw_smart, Some("wpn"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        let profile = routing::parse_happ_routing_json(
+            r#"{"Name":"WPN RU-Direct","GlobalProxy":"true","RouteOrder":"block-proxy-direct","ProxySites":["domain:example.net"],"DirectSites":["geosite:private"],"DirectIp":["geoip:private"]}"#,
+        )
+        .unwrap();
+
+        for mode in [TransportMode::ProxyOnly, TransportMode::TunOnly] {
+            let mut settings = AppSettings::default();
+            settings.core_backend = CoreBackend::Xray;
+            settings.transport_mode = mode;
+            settings.advanced.enable_dns_for_tun = true;
+            let preview = generate_config(&node, &settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+            assert!(v["burstObservatory"].is_object());
+            let balancers = v["routing"]["balancers"].as_array().expect("routing.balancers preserved");
+            assert_eq!(balancers.len(), 1);
+            assert_eq!(balancers[0]["tag"], "wpn-smart-main");
+
+            let rules = v["routing"]["rules"].as_array().unwrap();
+            assert!(
+                rules.iter().any(|r| r["inboundTag"] == serde_json::json!(["dns_q"]) && r["balancerTag"] == "wpn-smart-main"),
+                "dns_q balancer rule missing in mode {:?}",
+                mode
+            );
+            assert!(
+                rules.iter().any(|r| r["domain"] == serde_json::json!(["domain:example.net"]) && r["balancerTag"] == "wpn-smart-main"),
+                "proxy bucket rule should target balancerTag"
+            );
+            let last = rules.last().unwrap();
+            assert_eq!(last["network"], "tcp,udp");
+            assert_eq!(last["balancerTag"], "wpn-smart-main");
+            assert!(last.get("outboundTag").is_none());
+
+            if mode == TransportMode::TunOnly {
+                assert_top_priority_tun_dns_path(&v, Some("wpn-dns-out"));
+            }
+            if xray_bin().is_file() {
+                assert_xray_valid(&preview.primary_config, true);
+            }
+        }
+    }
+
+    #[test]
+    fn hysteria2_json_works_in_both_singbox_and_xray_and_geosite_private_is_inline() {
+        let raw_hy2 = r#"[{
+            "remarks": "TR#5 Fast",
+            "outbounds": [
+                {
+                    "protocol": "hysteria",
+                    "tag": "proxy",
+                    "settings": { "address": "node-tr-5.example.com", "port": 443, "version": 2 },
+                    "streamSettings": {
+                        "network": "hysteria",
+                        "security": "tls",
+                        "hysteriaSettings": { "auth": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "version": 2 },
+                        "tlsSettings": { "alpn": ["h3"], "fingerprint": "firefox", "serverName": "node-tr-5.example.com" },
+                        "finalmask": { "quicParams": { "congestion": "bbr", "debug": false } }
+                    }
+                },
+                { "protocol": "freedom", "tag": "direct" }
+            ]
+        }]"#;
+        let node = parser::parse_text_payload(raw_hy2, Some("wpn"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        let profile = routing::parse_happ_routing_json(
+            r#"{"Name":"WPN RU-Direct","GlobalProxy":"true","RouteOrder":"block-proxy-direct","DirectSites":["geosite:private"],"DirectIp":["geoip:private"]}"#,
+        )
+        .unwrap();
+
+        // 1) sing-box stays on sing-box, emits non-empty password, expands geosite:private inline (no rule_set!)
+        let mut sb_settings = AppSettings::default();
+        sb_settings.core_backend = CoreBackend::SingBox;
+        sb_settings.transport_mode = TransportMode::ProxyOnly;
+        let (eff, reason) = resolve_effective_backend(&node, &sb_settings);
+        assert_eq!(eff, CoreBackend::SingBox);
+        assert!(reason.is_none());
+        assert!(singbox::can_include_in_selector_pool(&node));
+
+        let sb_preview = generate_config(&node, &sb_settings, Some(&profile), "sec", None).unwrap();
+        assert_eq!(sb_preview.effective_backend, CoreBackend::SingBox);
+        let sb_v: serde_json::Value = serde_json::from_str(&sb_preview.primary_config).unwrap();
+        let hy_ob = sb_v["outbounds"].as_array().unwrap().iter().find(|o| o["type"] == "hysteria2").unwrap();
+        assert_eq!(hy_ob["password"], "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        assert!(sb_v["route"].get("rule_set").is_none(), "geosite:private must be expanded inline without remote rule_set");
+        let sb_rules = sb_v["route"]["rules"].as_array().unwrap();
+        assert!(sb_rules.iter().any(|r| r["domain"] == serde_json::json!(["localhost"]) && r["outbound"] == "direct"));
+        assert!(sb_rules.iter().any(|r| r["domain_suffix"].as_array().map(|a| a.iter().any(|x| x == "local")).unwrap_or(false) && r["outbound"] == "direct"));
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&sb_preview.primary_config);
+        }
+
+        // 2) tun2proxy pairs with sing-box for Hysteria2 JSON
+        assert_eq!(tun2proxy::paired_proxy_backend(&node), CoreBackend::SingBox);
+
+        // 3) xray uses raw_json natively
+        let mut xr_settings = AppSettings::default();
+        xr_settings.core_backend = CoreBackend::Xray;
+        xr_settings.transport_mode = TransportMode::ProxyOnly;
+        let xr_preview = generate_config(&node, &xr_settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+        assert_eq!(xr_preview.effective_backend, CoreBackend::Xray);
+        let xr_v: serde_json::Value = serde_json::from_str(&xr_preview.primary_config).unwrap();
+        assert_eq!(xr_v["outbounds"][0]["protocol"], "hysteria");
+        if xray_bin().is_file() {
+            assert_xray_valid(&xr_preview.primary_config, true);
+        }
     }
 }

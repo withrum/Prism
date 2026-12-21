@@ -1,6 +1,6 @@
 //! Atomic, mutex-serialized persistence for `state.json` and core PID tracking (`core.pid`).
 
-use crate::models::{PersistedState, RoutingProfile};
+use crate::models::{PersistedState, ProtocolConfig, ProtocolKind, RoutingProfile};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -74,6 +74,32 @@ fn ensure_defaults(state: &mut PersistedState) {
     state.settings.interface.ui_scale = state.settings.interface.ui_scale.clamp(85, 150);
     if !matches!(state.settings.interface.language.as_str(), "en" | "ru") {
         state.settings.interface.language = "en".into();
+    }
+    // Auto-repair legacy Hysteria2 JSON nodes stored with empty auth before `hysteriaSettings.auth` parsing existed.
+    for server in &mut state.servers {
+        if server.protocol != ProtocolKind::Hysteria2
+            || !server.raw_uri.trim_start().starts_with('{')
+        {
+            continue;
+        }
+        let needs_repair = matches!(&server.config, ProtocolConfig::Hysteria2(h) if h.auth.trim().is_empty());
+        if !needs_repair {
+            continue;
+        }
+        if let Ok(serde_json::Value::Object(obj)) =
+            serde_json::from_str::<serde_json::Value>(&server.raw_uri)
+        {
+            if let Ok(repaired) = crate::parser::json_config::parse_config_object(
+                &obj,
+                server.subscription_id.as_deref(),
+            ) {
+                if matches!(&repaired.config, ProtocolConfig::Hysteria2(rh) if !rh.auth.trim().is_empty())
+                {
+                    server.config = repaired.config;
+                    server.raw_json = repaired.raw_json;
+                }
+            }
+        }
     }
 }
 
@@ -209,6 +235,58 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftover tmp files: {:?}", leftovers);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repairs_legacy_empty_auth_hysteria2_json_node_on_load() {
+        let dir = std::env::temp_dir().join(format!("prism-storage-hy2-{}", uuid::Uuid::new_v4()));
+        let raw_hy2 = r#"{"remarks":"TR#5","outbounds":[{"protocol":"hysteria","tag":"proxy","settings":{"address":"node-tr.example.com","port":443,"version":2},"streamSettings":{"network":"hysteria","security":"tls","hysteriaSettings":{"auth":"12345678-1234-1234-1234-123456789abc","version":2},"tlsSettings":{"alpn":["h3"],"fingerprint":"firefox","serverName":"node-tr.example.com"}}},{"protocol":"freedom","tag":"direct"}]}"#;
+        let mut s = PersistedState::default();
+        s.servers.push(crate::models::ServerNode {
+            id: "legacy-hy2-id".into(),
+            subscription_id: Some("sub-1".into()),
+            name: "Custom TR Name".into(),
+            protocol: ProtocolKind::Hysteria2,
+            address: "node-tr.example.com".into(),
+            port: 443,
+            raw_uri: raw_hy2.into(),
+            raw_json: None,
+            config: ProtocolConfig::Hysteria2(crate::models::Hysteria2Config {
+                auth: String::new(),
+                sni: Some("node-tr.example.com".into()),
+                insecure: false,
+                obfs: None,
+                obfs_password: None,
+                pin_sha256: None,
+                ports: None,
+                up_mbps: None,
+                down_mbps: None,
+                alpn: vec!["h3".into()],
+            }),
+            ping_ms: Some(42),
+            ping_error: None,
+            ping_method: Some("tcp".into()),
+            last_pinged_at: Some(123),
+            added_at: 456,
+        });
+        save_state(&dir, &s).unwrap();
+
+        let loaded = load_state(&dir);
+        assert_eq!(loaded.servers.len(), 1);
+        let node = &loaded.servers[0];
+        assert_eq!(node.id, "legacy-hy2-id");
+        assert_eq!(node.name, "Custom TR Name");
+        assert_eq!(node.subscription_id.as_deref(), Some("sub-1"));
+        assert_eq!(node.ping_ms, Some(42));
+        assert_eq!(node.added_at, 456);
+        assert!(node.raw_json.is_some());
+        match &node.config {
+            ProtocolConfig::Hysteria2(h) => {
+                assert_eq!(h.auth, "12345678-1234-1234-1234-123456789abc");
+            }
+            _ => panic!("expected hysteria2"),
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -64,7 +64,12 @@ Legend: ✅ done · 🟡 partial · ⬜ pending
 - ✅ Transparently routed `raw_json` nodes away from `sing-box` to `xray` (`resolve_effective_backend`, `tun2proxy::paired_proxy_backend`, `singbox::can_include_in_selector_pool`, `ServersView` preview)
 - ✅ Added structured concise subscription errors (`[sub:html]`, `[sub:invalid_json]`, `[sub:no_servers]`, `[sub:empty]`) and EN/RU localization via `src/lib/errors.ts`
 - ✅ Added Rust unit & live `xray run -test -config` tests covering plain/Base64 JSON arrays, HTML rejection, truncated malformed JSON, mixed lines, `raw_json` preservation, and legacy `ServerNode` deserialization
-- ✅ Verification: `cargo test` (56/56 passed, including live `xray run -test -config` with and without geo `.dat` assets), `cargo build` (0 warnings), `npx tsc --noEmit && npm run build` (0 errors)
+- ✅ Fixed Xray 26.11.9 native `proxy/tun` schema (`gateway` CIDR prefix(es), `autoSystemRoutingTable`, `autoOutboundsInterface: "auto"`, removed ignored `address`/`stack` keys and bare `172.19.0.2` crash) with strict CIDR unit tests (`xray_tun_inbounds_use_valid_cidrs_and_schema`)
+- ✅ Fixed Xray 26.11.9 `no DNS path at 172.19.0.2:53` error: reuses existing `"protocol": "dns"` outbound (or creates `"dns-out"`), prepends index-`0` `tun-in` port-`53` `tcp,udp` routing rule ahead of `direct`/`geoip:private`, adds default DoH `dns` block when missing, and omits `autoSystemDnsToGateway` when `enable_dns_for_tun` is `false`
+- ✅ Fixed Xray `balancer wpn-smart-main not found` (`exit status: 23`): `generate_from_raw_json` preserves `routing.balancers`, validates `balancerTag` in `dns_q` rules, and routes `dns-query`, proxy-bucket, and catch-all rules via `RouteTarget::Balancer`
+- ✅ Fixed Hysteria2 JSON empty-password bug (`authentication failed, status code: 404`): `json_config.rs` extracts `streamSettings.hysteriaSettings.auth` (and `finalmask.udp` `salamander` obfs), `storage.rs` auto-repairs legacy empty-`auth` Hysteria2 JSON nodes on load, and dual-core routing keeps Hysteria2 JSON on `sing-box` while preserving native Xray `raw_json` support
+- ✅ Fixed `sing-box 1.14` remote `geosite-private.srs` fatal error and deprecated `download_detour` warning: expands `geosite:private` inline (`domain`/`domain_suffix`) and switches remaining remote rule-sets to `"http_client": { "detour": "proxy" }`
+- ✅ Verification: `cargo test` (62/62 passed, including live `sing-box check` / `xray run -test -config` for `routing.balancers`, dual-core Hysteria2 JSON, inline `geosite:private`, `http_client`, and legacy empty-`auth` auto-repair), `cargo build`, `npx tsc --noEmit && npm run build`
 
 ## Phase 2
 - ⬜ Privileged helper (polkit action on Linux, Windows service) instead of `setcap` / UAC

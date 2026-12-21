@@ -6,6 +6,19 @@ use crate::models::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+const PRIVATE_DOMAINS: &[&str] = &["localhost"];
+const PRIVATE_DOMAIN_SUFFIXES: &[&str] = &[
+    "local",
+    "localhost",
+    "lan",
+    "home.arpa",
+    "localdomain",
+    "internal",
+    "intranet",
+    "corp",
+    "home",
+];
+
 pub fn node_tag(server_id: &str) -> String {
     let clean: String = server_id
         .chars()
@@ -20,7 +33,10 @@ pub fn node_tag(server_id: &str) -> String {
 }
 
 pub fn can_include_in_selector_pool(server: &ServerNode) -> bool {
-    if server.raw_json.is_some() || server.address.trim().is_empty() || server.port == 0 {
+    if (server.raw_json.is_some() && server.protocol != ProtocolKind::Hysteria2)
+        || server.address.trim().is_empty()
+        || server.port == 0
+    {
         return false;
     }
     match &server.config {
@@ -76,7 +92,7 @@ pub fn generate_with_pool(
                 "type": "remote",
                 "format": "binary",
                 "url": format!("https://raw.githubusercontent.com/{}/rule-set/{}.srs", repo, tag),
-                "download_detour": "proxy"
+                "http_client": { "detour": "proxy" }
             }));
         }
         tag
@@ -335,14 +351,34 @@ pub fn generate_with_pool(
                 }
                 rules.push(Value::Object(m));
             };
-            if !cs.domains.is_empty() {
+            let mut domains = cs.domains;
+            let mut domain_suffixes = cs.domain_suffixes;
+            let mut rs_tags = Vec::new();
+            for gs in &cs.geosites {
+                if gs.eq_ignore_ascii_case("private") {
+                    for d in PRIVATE_DOMAINS {
+                        if !domains.iter().any(|x| x.eq_ignore_ascii_case(d)) {
+                            domains.push((*d).to_string());
+                        }
+                    }
+                    for sfx in PRIVATE_DOMAIN_SUFFIXES {
+                        if !domain_suffixes.iter().any(|x| x.eq_ignore_ascii_case(sfx)) {
+                            domain_suffixes.push((*sfx).to_string());
+                        }
+                    }
+                } else {
+                    rs_tags.push(add_rule_set("geosite", gs));
+                }
+            }
+            for gi in &ci.geoips { rs_tags.push(add_rule_set("geoip", gi)); }
+            if !domains.is_empty() {
                 let mut m = Map::new();
-                m.insert("domain".into(), json!(cs.domains));
+                m.insert("domain".into(), json!(domains));
                 emit(m);
             }
-            if !cs.domain_suffixes.is_empty() {
+            if !domain_suffixes.is_empty() {
                 let mut m = Map::new();
-                m.insert("domain_suffix".into(), json!(cs.domain_suffixes));
+                m.insert("domain_suffix".into(), json!(domain_suffixes));
                 emit(m);
             }
             if !cs.keywords.is_empty() {
@@ -355,9 +391,6 @@ pub fn generate_with_pool(
                 m.insert("domain_regex".into(), json!(cs.regexes));
                 emit(m);
             }
-            let mut rs_tags = Vec::new();
-            for gs in &cs.geosites { rs_tags.push(add_rule_set("geosite", gs)); }
-            for gi in &ci.geoips { rs_tags.push(add_rule_set("geoip", gi)); }
             if !rs_tags.is_empty() {
                 let mut m = Map::new();
                 m.insert("rule_set".into(), json!(rs_tags));
