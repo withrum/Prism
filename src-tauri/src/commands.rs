@@ -1,0 +1,1207 @@
+//! Tauri IPC commands + shared `AppState` helpers invoked by both UI and system tray.
+
+use crate::config_gen;
+use crate::core_manager::{self, CoreRuntime};
+use crate::cores;
+use crate::models::*;
+use crate::parser;
+use crate::pinger;
+use crate::routing;
+use crate::storage;
+use crate::subscription::{self, FetchOptions};
+use crate::tray;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tokio::sync::{Mutex, Notify, RwLock};
+
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub persisted: RwLock<PersistedState>,
+    pub runtime: Mutex<CoreRuntime>,
+    pub cores: RwLock<Vec<CoreBinaryInfo>>,
+    pub scheduler_notify: Arc<Notify>,
+}
+
+impl AppState {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let persisted = storage::load_state(&data_dir);
+        let cores = core_manager::detect_core_binaries(&data_dir, &persisted.settings.custom_core_paths);
+        Self {
+            data_dir,
+            persisted: RwLock::new(persisted),
+            runtime: Mutex::new(CoreRuntime::default()),
+            cores: RwLock::new(cores),
+            scheduler_notify: Arc::new(Notify::new()),
+        }
+    }
+}
+
+pub fn emit_toast(app: &AppHandle, level: &str, message: &str) {
+    let _ = app.emit(
+        "toast",
+        serde_json::json!({
+            "level": level,
+            "message": message,
+        }),
+    );
+}
+
+pub async fn build_snapshot(app: &AppHandle) -> AppStateSnapshot {
+    let st = app.state::<AppState>();
+    let persisted = st.persisted.read().await.clone();
+    let cores = st.cores.read().await.clone();
+    let connection = st.runtime.lock().await.connection.clone();
+    AppStateSnapshot {
+        servers: persisted.servers,
+        subscriptions: persisted.subscriptions,
+        routing_profiles: persisted.routing_profiles,
+        settings: persisted.settings,
+        connection,
+        cores,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+    }
+}
+
+pub async fn persist_emit_and_tray(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    {
+        let p = st.persisted.read().await;
+        if let Err(e) = storage::save_state(&st.data_dir, &p) {
+            emit_toast(app, "error", &format!("Failed to save state: {}", e));
+        }
+    }
+    let snap = build_snapshot(app).await;
+    tray::rebuild_tray_menu(app, &snap);
+    let _ = app.emit("state-changed", &snap);
+}
+
+pub async fn get_auto_update_interval(app: &AppHandle) -> u32 {
+    app.state::<AppState>().persisted.read().await.settings.auto_update_interval_minutes
+}
+
+fn active_routing<'a>(state: &'a PersistedState) -> Option<&'a RoutingProfile> {
+    let id = state.settings.active_routing_id.as_deref()?;
+    state.routing_profiles.iter().find(|p| p.id == id)
+}
+
+fn resolve_target_server(state: &PersistedState) -> Result<ServerNode, String> {
+    if state.servers.is_empty() {
+        return Err("No servers imported yet. Add a subscription URL or import a server link first.".into());
+    }
+    if state.settings.smart_select {
+        return pinger::select_smart_server(&state.servers)
+            .cloned()
+            .ok_or_else(|| "No servers available for Smart Select".into());
+    }
+    if let Some(id) = &state.settings.active_server_id {
+        if let Some(s) = state.servers.iter().find(|n| &n.id == id) {
+            return Ok(s.clone());
+        }
+    }
+    Ok(state.servers[0].clone())
+}
+
+// ───────────────────────────── shared internal ops (tray + IPC) ─────────────────────────────
+
+pub async fn connect_internal(app: &AppHandle) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let (server, settings, routing_opt) = {
+        let p = st.persisted.read().await;
+        let server = resolve_target_server(&p)?;
+        let settings = p.settings.clone();
+        let routing_opt = active_routing(&p).cloned();
+        (server, settings, routing_opt)
+    };
+
+    {
+        let mut rt = st.runtime.lock().await;
+        rt.connection = ConnectionInfo {
+            status: ConnectionStatus::Connecting,
+            server_id: Some(server.id.clone()),
+            server_name: Some(server.name.clone()),
+            server_tag: Some(server.protocol_tag()),
+            smart_select: settings.smart_select,
+            mode: settings.transport_mode,
+            backend: settings.core_backend,
+            error: None,
+            connected_at: None,
+        };
+    }
+    let snap = build_snapshot(app).await;
+    tray::rebuild_tray_menu(app, &snap);
+    let _ = app.emit("state-changed", &snap);
+
+    let result = {
+        let mut rt = st.runtime.lock().await;
+        let res = core_manager::start_connection(
+            app,
+            &st.data_dir,
+            &server,
+            &settings,
+            routing_opt.as_ref(),
+            &mut rt,
+        )
+        .await;
+        if let Err(ref e) = res {
+            rt.connection.status = ConnectionStatus::Error;
+            rt.connection.error = Some(e.clone());
+            core_manager::push_log(app, &rt.logs, "error", "prism", e.clone());
+        }
+        res
+    };
+
+    persist_emit_and_tray(app).await;
+    result
+}
+
+pub async fn disconnect_internal(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    {
+        let mut rt = st.runtime.lock().await;
+        core_manager::stop_connection(app, &st.data_dir, &mut rt).await;
+    }
+    persist_emit_and_tray(app).await;
+}
+
+pub async fn handle_unexpected_exit(app: &AppHandle, proc_name: String, status: String) {
+    let msg = format!("Core `{}` exited unexpectedly ({})", proc_name, status);
+    let st = app.state::<AppState>();
+    {
+        let mut rt = st.runtime.lock().await;
+        if rt.connection.status != ConnectionStatus::Connected {
+            return;
+        }
+        core_manager::stop_connection(app, &st.data_dir, &mut rt).await;
+        rt.connection.status = ConnectionStatus::Error;
+        rt.connection.error = Some(msg.clone());
+        core_manager::push_log(app, &rt.logs, "error", "prism", msg.clone());
+    }
+    emit_toast(app, "error", &msg);
+    persist_emit_and_tray(app).await;
+}
+
+pub async fn toggle_connect_internal(app: &AppHandle) {
+    let active = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().await;
+        matches!(rt.connection.status, ConnectionStatus::Connected | ConnectionStatus::Connecting)
+    };
+    if active {
+        disconnect_internal(app).await;
+    } else if let Err(e) = connect_internal(app).await {
+        emit_toast(app, "error", &e);
+    }
+}
+
+pub async fn toggle_privacy_internal(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    {
+        let mut p = st.persisted.write().await;
+        p.settings.privacy_mode = !p.settings.privacy_mode;
+    }
+    persist_emit_and_tray(app).await;
+}
+
+pub async fn toggle_routing_internal(app: &AppHandle) {
+    let enabled = {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        p.settings.routing_enabled = !p.settings.routing_enabled;
+        p.settings.routing_enabled
+    };
+    persist_emit_and_tray(app).await;
+    emit_toast(app, "info", if enabled { "Routing rules enabled" } else { "Routing rules bypassed" });
+}
+
+pub async fn select_server_internal(
+    app: &AppHandle,
+    id: Option<String>,
+    smart_select: bool,
+) -> Result<(), String> {
+    let was_connected = {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        p.settings.smart_select = smart_select;
+        if let Some(sid) = id {
+            if !p.servers.iter().any(|s| s.id == sid) {
+                return Err("Selected server no longer exists".into());
+            }
+            p.settings.active_server_id = Some(sid);
+        }
+        let rt = st.runtime.lock().await;
+        rt.connection.status == ConnectionStatus::Connected
+    };
+    persist_emit_and_tray(app).await;
+    if was_connected {
+        let _ = connect_internal(app).await;
+    }
+    Ok(())
+}
+
+pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let mut notify_scheduler = false;
+    let mut rescan_cores = false;
+    let mut reconnect = false;
+    let mut startup_change: Option<bool> = None;
+
+    {
+        let mut p = st.persisted.write().await;
+        let s = &mut p.settings;
+        if let Some(m) = patch.transport_mode {
+            if s.transport_mode != m {
+                s.transport_mode = m;
+                reconnect = true;
+            }
+        }
+        if let Some(b) = patch.core_backend {
+            if s.core_backend != b {
+                s.core_backend = b;
+                reconnect = true;
+            }
+        }
+        if let Some(r) = patch.routing_enabled {
+            if s.routing_enabled != r {
+                s.routing_enabled = r;
+                reconnect = true;
+            }
+        }
+        if let Some(mins) = patch.auto_update_interval_minutes {
+            let normalized = if mins == 0 { 0 } else { mins.clamp(15, 1440) };
+            s.auto_update_interval_minutes = normalized;
+            notify_scheduler = true;
+        }
+        if let Some(dd) = patch.disallow_duplicate_servers {
+            s.disallow_duplicate_servers = dd;
+        }
+        if let Some(sm) = patch.smart_select {
+            s.smart_select = sm;
+        }
+        if let Some(pv) = patch.privacy_mode {
+            s.privacy_mode = pv;
+        }
+        if let Some(sg) = patch.solid_glass_fallback {
+            s.solid_glass_fallback = sg;
+        }
+        if let Some(sf) = patch.sort_field {
+            s.sort_field = sf;
+        }
+        if let Some(sd) = patch.sort_direction {
+            s.sort_direction = sd;
+        }
+        if let Some(lv) = patch.log_level {
+            if matches!(lv.as_str(), "none" | "error" | "warn" | "info" | "debug") {
+                s.log_level = lv;
+            }
+        }
+        if let Some(port) = patch.mixed_port {
+            if port >= 1024 {
+                s.mixed_port = port;
+                s.tunnel.socks.port = port;
+            }
+        }
+        if let Some(port) = patch.http_port {
+            if port >= 1024 {
+                s.http_port = port;
+                s.tunnel.http.port = port;
+            }
+        }
+        if let Some(port) = patch.clash_api_port {
+            if port >= 1024 {
+                s.clash_api_port = port;
+            }
+        }
+        if let Some(paths) = patch.custom_core_paths {
+            for (backend, path) in paths {
+                let trimmed = path.trim().to_string();
+                if trimmed.is_empty() {
+                    s.custom_core_paths.remove(&backend);
+                } else {
+                    s.custom_core_paths.insert(backend, trimmed);
+                }
+            }
+            rescan_cores = true;
+        }
+        if let Some(pa) = patch.per_app {
+            s.per_app = pa;
+            reconnect = true;
+        }
+        if let Some(iface) = patch.interface {
+            s.interface = InterfaceSettings {
+                ui_scale: iface.ui_scale.clamp(100, 150),
+                ..iface
+            };
+        }
+        if let Some(mut tun) = patch.tunnel {
+            if tun.socks.auth_mode == InboundAuthMode::Auto && tun.socks.password.is_empty() {
+                tun.socks.password = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+            }
+            if tun.http.auth_mode == InboundAuthMode::Auto && tun.http.password.is_empty() {
+                tun.http.password = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+            }
+            if tun.socks.port >= 1024 {
+                s.mixed_port = tun.socks.port;
+            }
+            if tun.http.port >= 1024 {
+                s.http_port = tun.http.port;
+            }
+            s.tunnel = tun;
+            reconnect = true;
+        }
+        if let Some(adv) = patch.advanced {
+            if adv.launch_at_startup != s.advanced.launch_at_startup {
+                startup_change = Some(adv.launch_at_startup);
+            }
+            s.advanced = adv;
+            reconnect = true;
+        }
+        if let Some(mut pg) = patch.ping {
+            pg.max_concurrent = pg.max_concurrent.clamp(1, 64);
+            s.ping = pg;
+        }
+    }
+
+    if let Some(enabled) = startup_change {
+        if let Err(e) = core_manager::sync_launch_at_startup(enabled) {
+            emit_toast(app, "warn", &format!("Autostart update failed: {}", e));
+        }
+    }
+    if notify_scheduler {
+        st.scheduler_notify.notify_waiters();
+    }
+    if rescan_cores {
+        let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+        let detected = core_manager::detect_core_binaries(&st.data_dir, &custom);
+        *st.cores.write().await = detected;
+    }
+
+    persist_emit_and_tray(app).await;
+
+    if reconnect {
+        let is_connected = st.runtime.lock().await.connection.status == ConnectionStatus::Connected;
+        if is_connected {
+            if let Err(e) = connect_internal(app).await {
+                emit_toast(app, "error", &e);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn apply_fetched_subscription(
+    app: &AppHandle,
+    sub_id: &str,
+    fetched: subscription::FetchedSubscription,
+) -> (usize, bool) {
+    let st = app.state::<AppState>();
+    let mut p = st.persisted.write().await;
+
+    let mut old_pings = std::collections::HashMap::new();
+    for s in p.servers.iter().filter(|s| s.subscription_id.as_deref() == Some(sub_id)) {
+        if s.ping_ms.is_some() {
+            old_pings.insert(s.id.clone(), (s.ping_ms, s.ping_error.clone(), s.last_pinged_at));
+        }
+    }
+    p.servers.retain(|s| s.subscription_id.as_deref() != Some(sub_id));
+
+    let dedup = p.settings.disallow_duplicate_servers;
+    let mut existing_keys: HashSet<String> = p.servers.iter().map(|s| s.duplicate_key()).collect();
+
+    let mut added = 0usize;
+    for mut s in fetched.payload.servers {
+        if dedup && !existing_keys.insert(s.duplicate_key()) {
+            continue;
+        }
+        if let Some((ms, err, ts)) = old_pings.remove(&s.id) {
+            s.ping_ms = ms;
+            s.ping_error = err;
+            s.last_pinged_at = ts;
+        }
+        p.servers.push(s);
+        added += 1;
+    }
+
+    let mut routing_imported = false;
+    let mut embedded_id = None;
+    if let Some(rp) = fetched.routing {
+        let rid = rp.id.clone();
+        p.routing_profiles.retain(|existing| existing.id != rid);
+        p.routing_profiles.push(rp);
+        embedded_id = Some(rid);
+        routing_imported = true;
+    }
+
+    if let Some(sub) = p.subscriptions.iter_mut().find(|s| s.id == sub_id) {
+        if let Some(title) = fetched.title {
+            if sub.name.is_empty() || sub.name.starts_with("http://") || sub.name.starts_with("https://") {
+                sub.name = title;
+            }
+        }
+        sub.announce = fetched.announce;
+        sub.announce_url = fetched.announce_url;
+        sub.last_updated_at = Some(now_ms());
+        sub.last_error = fetched.routing_error.map(|e| format!("Routing ignored: {}", e));
+        sub.userinfo = fetched.userinfo;
+        sub.update_interval_hours = fetched.update_interval_hours;
+        sub.web_page_url = fetched.web_page_url;
+        sub.support_url = fetched.support_url;
+        if embedded_id.is_some() {
+            sub.embedded_routing_id = embedded_id;
+        }
+    }
+
+    if p.settings.active_server_id.is_none() {
+        p.settings.active_server_id = p.servers.first().map(|s| s.id.clone());
+    }
+    drop(p);
+    persist_emit_and_tray(app).await;
+    (added, routing_imported)
+}
+
+pub async fn refresh_subscription_internal(app: &AppHandle, id: &str) -> Result<ImportReport, String> {
+    let (url, opts) = {
+        let st = app.state::<AppState>();
+        let p = st.persisted.read().await;
+        let sub = p
+            .subscriptions
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| "Subscription not found".to_string())?;
+        let opts = FetchOptions {
+            user_agent: subscription::resolve_user_agent(&p.settings.tunnel),
+            allow_insecure: sub.allow_insecure,
+        };
+        (sub.url.clone(), opts)
+    };
+
+    match subscription::fetch_subscription_with_options(&url, id, &opts).await {
+        Ok(fetched) => {
+            let errors = fetched.payload.errors.clone();
+            let total = fetched.payload.servers.len() + errors.len();
+            let (added, routing_imported) = apply_fetched_subscription(app, id, fetched).await;
+            let summary = if routing_imported {
+                format!("Synced {} server(s) + embedded routing profile", added)
+            } else {
+                format!("Synced {} server(s)", added)
+            };
+            Ok(ImportReport {
+                servers_added: added,
+                servers_total_parsed: total,
+                subscription_id: Some(id.to_string()),
+                routing_imported,
+                errors,
+                summary,
+            })
+        }
+        Err(e) => {
+            {
+                let st = app.state::<AppState>();
+                let mut p = st.persisted.write().await;
+                if let Some(sub) = p.subscriptions.iter_mut().find(|s| s.id == id) {
+                    sub.last_error = Some(e.clone());
+                }
+            }
+            persist_emit_and_tray(app).await;
+            Err(e)
+        }
+    }
+}
+
+pub async fn refresh_enabled_subscriptions_internal(app: &AppHandle) -> usize {
+    let ids: Vec<String> = {
+        let st = app.state::<AppState>();
+        let guard = st.persisted.read().await;
+        guard
+            .subscriptions
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect()
+    };
+    let mut ok = 0;
+    for id in ids {
+        if refresh_subscription_internal(app, &id).await.is_ok() {
+            ok += 1;
+        }
+    }
+    ok
+}
+
+pub async fn import_text_internal(app: &AppHandle, input: String) -> Result<ImportReport, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("Input is empty".into());
+    }
+
+    if !trimmed.contains('\n') && (trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return add_subscription_internal(app, trimmed.to_string(), None, false, false, false).await;
+    }
+
+    if (!trimmed.contains('\n') && trimmed.to_lowercase().starts_with("happ://routing"))
+        || (trimmed.starts_with('{')
+            && (trimmed.contains("DirectSites")
+                || trimmed.contains("GlobalProxy")
+                || trimmed.contains("RouteOrder")
+                || trimmed.contains("BlockSites")))
+    {
+        let mut profile = routing::parse_routing_value(trimmed)?;
+        profile.id = format!("user-{}", uuid::Uuid::new_v4().simple());
+        profile.source = RoutingSource::User;
+        let name = profile.name.clone();
+        {
+            let st = app.state::<AppState>();
+            let mut p = st.persisted.write().await;
+            p.settings.active_routing_id = Some(profile.id.clone());
+            p.routing_profiles.push(profile);
+        }
+        persist_emit_and_tray(app).await;
+        return Ok(ImportReport {
+            servers_added: 0,
+            servers_total_parsed: 0,
+            subscription_id: None,
+            routing_imported: true,
+            errors: vec![],
+            summary: format!("Imported routing profile `{}`", name),
+        });
+    }
+
+    let payload = parser::parse_text_payload(trimmed, None);
+    let mut routing_imported = false;
+    let mut added = 0usize;
+
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        let dedup = p.settings.disallow_duplicate_servers;
+        let mut keys: HashSet<String> = p.servers.iter().map(|s| s.duplicate_key()).collect();
+        for srv in payload.servers {
+            if p.servers.iter().any(|existing| existing.id == srv.id) {
+                continue;
+            }
+            if dedup && !keys.insert(srv.duplicate_key()) {
+                continue;
+            }
+            p.servers.push(srv);
+            added += 1;
+        }
+        if let Some(raw_r) = &payload.routing_raw {
+            if let Ok(mut rp) = routing::parse_routing_value(raw_r) {
+                rp.id = format!("user-{}", uuid::Uuid::new_v4().simple());
+                rp.source = RoutingSource::User;
+                p.settings.active_routing_id = Some(rp.id.clone());
+                p.routing_profiles.push(rp);
+                routing_imported = true;
+            }
+        }
+        if p.settings.active_server_id.is_none() {
+            p.settings.active_server_id = p.servers.first().map(|s| s.id.clone());
+        }
+    }
+
+    if added == 0 && !routing_imported {
+        let err = payload
+            .errors
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "No new valid servers or routing rules found".into());
+        return Err(err);
+    }
+
+    persist_emit_and_tray(app).await;
+    Ok(ImportReport {
+        servers_added: added,
+        servers_total_parsed: added + payload.errors.len(),
+        subscription_id: None,
+        routing_imported,
+        errors: payload.errors,
+        summary: if routing_imported {
+            format!("Imported {} server(s) + routing profile", added)
+        } else {
+            format!("Imported {} server(s)", added)
+        },
+    })
+}
+
+pub async fn import_clipboard_internal(app: &AppHandle) -> Result<ImportReport, String> {
+    let text = app
+        .clipboard()
+        .read_text()
+        .map_err(|e| format!("Clipboard read failed: {}", e))?;
+    let report = import_text_internal(app, text).await?;
+    emit_toast(app, "success", &report.summary);
+    Ok(report)
+}
+
+async fn add_subscription_internal(
+    app: &AppHandle,
+    url: String,
+    name: Option<String>,
+    hide_settings: bool,
+    encrypted: bool,
+    allow_insecure: bool,
+) -> Result<ImportReport, String> {
+    let parsed = url::Url::parse(url.trim()).map_err(|e| format!("Invalid URL: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Subscription URL must use http:// or https://".into());
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let default_name = name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| parsed.host_str().unwrap_or("Subscription").to_string());
+    let sub = Subscription {
+        id: id.clone(),
+        name: default_name,
+        url: url.trim().to_string(),
+        enabled: true,
+        hide_settings,
+        encrypted,
+        allow_insecure,
+        announce: None,
+        announce_url: None,
+        last_updated_at: None,
+        last_error: None,
+        userinfo: None,
+        update_interval_hours: None,
+        web_page_url: None,
+        support_url: None,
+        embedded_routing_id: None,
+        created_at: now_ms(),
+    };
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        p.subscriptions.push(sub);
+    }
+    persist_emit_and_tray(app).await;
+    refresh_subscription_internal(app, &id).await
+}
+
+pub async fn quit_internal(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    {
+        let mut rt = st.runtime.lock().await;
+        core_manager::stop_connection(app, &st.data_dir, &mut rt).await;
+    }
+    app.exit(0);
+}
+
+// ───────────────────────────── #[tauri::command] surface ─────────────────────────────
+
+#[tauri::command]
+pub async fn get_state_snapshot(app: AppHandle) -> Result<AppStateSnapshot, String> {
+    Ok(build_snapshot(&app).await)
+}
+
+#[tauri::command]
+pub async fn import_from_text(app: AppHandle, input: String) -> Result<ImportReport, String> {
+    let r = import_text_internal(&app, input).await?;
+    emit_toast(&app, "success", &r.summary);
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn import_from_clipboard(app: AppHandle) -> Result<ImportReport, String> {
+    import_clipboard_internal(&app).await
+}
+
+#[tauri::command]
+pub async fn add_subscription(
+    app: AppHandle,
+    url: String,
+    name: Option<String>,
+    hide_settings: Option<bool>,
+    encrypted: Option<bool>,
+    allow_insecure: Option<bool>,
+) -> Result<ImportReport, String> {
+    let r = add_subscription_internal(
+        &app,
+        url,
+        name,
+        hide_settings.unwrap_or(false),
+        encrypted.unwrap_or(false),
+        allow_insecure.unwrap_or(false),
+    )
+    .await?;
+    emit_toast(&app, "success", &r.summary);
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn update_subscription(
+    app: AppHandle,
+    id: String,
+    name: String,
+    url: String,
+    enabled: bool,
+    hide_settings: Option<bool>,
+    encrypted: Option<bool>,
+    allow_insecure: Option<bool>,
+) -> Result<(), String> {
+    let parsed = url::Url::parse(url.trim()).map_err(|e| format!("Invalid URL: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Subscription URL must use http:// or https://".into());
+    }
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        let sub = p
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| "Subscription not found".to_string())?;
+        sub.name = name.trim().to_string();
+        sub.url = url.trim().to_string();
+        sub.enabled = enabled;
+        if let Some(h) = hide_settings {
+            sub.hide_settings = h;
+        }
+        if let Some(e) = encrypted {
+            sub.encrypted = e;
+        }
+        if let Some(a) = allow_insecure {
+            sub.allow_insecure = a;
+        }
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_subscription(app: AppHandle, id: String) -> Result<(), String> {
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        p.subscriptions.retain(|s| s.id != id);
+        p.servers.retain(|srv| srv.subscription_id.as_deref() != Some(id.as_str()));
+        let emb_id = format!("sub-{}", id);
+        p.routing_profiles.retain(|r| r.id != emb_id);
+        if p.settings.active_routing_id.as_deref() == Some(emb_id.as_str()) {
+            p.settings.active_routing_id = Some("default".into());
+        }
+        if let Some(active_id) = &p.settings.active_server_id {
+            if !p.servers.iter().any(|s| &s.id == active_id) {
+                p.settings.active_server_id = p.servers.first().map(|s| s.id.clone());
+            }
+        }
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn refresh_subscription(app: AppHandle, id: String) -> Result<ImportReport, String> {
+    let r = refresh_subscription_internal(&app, &id).await?;
+    emit_toast(&app, "success", &r.summary);
+    Ok(r)
+}
+
+#[tauri::command]
+pub async fn refresh_all_subscriptions(app: AppHandle) -> Result<usize, String> {
+    let count = refresh_enabled_subscriptions_internal(&app).await;
+    emit_toast(&app, "info", &format!("Refreshed {} subscription(s)", count));
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn delete_server(app: AppHandle, id: String) -> Result<(), String> {
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        p.servers.retain(|s| s.id != id);
+        if p.settings.active_server_id.as_deref() == Some(id.as_str()) {
+            p.settings.active_server_id = p.servers.first().map(|s| s.id.clone());
+        }
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn select_server(
+    app: AppHandle,
+    id: Option<String>,
+    smart_select: bool,
+) -> Result<(), String> {
+    select_server_internal(&app, id, smart_select).await
+}
+
+#[tauri::command]
+pub async fn ping_server(app: AppHandle, id: String) -> Result<PingResult, String> {
+    let (host, port, proto, ping_settings, proxy_port) = {
+        let st = app.state::<AppState>();
+        let p = st.persisted.read().await;
+        let rt = st.runtime.lock().await;
+        let s = p.servers.iter().find(|n| n.id == id).ok_or("Server not found")?;
+        let pp = if rt.connection.status == ConnectionStatus::Connected
+            && rt.connection.server_id.as_deref() == Some(id.as_str())
+            && p.settings.transport_mode.has_proxy()
+        {
+            Some(p.settings.tunnel.socks.port.max(p.settings.mixed_port))
+        } else {
+            None
+        };
+        (s.address.clone(), s.port, s.protocol, p.settings.ping.clone(), pp)
+    };
+    let mut res = pinger::ping_server_with_settings(&host, port, proto, &ping_settings, proxy_port).await;
+    res.id = id.clone();
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        if let Some(s) = p.servers.iter_mut().find(|n| n.id == id) {
+            s.ping_ms = res.ping_ms;
+            s.ping_error = res.ping_error.clone();
+            s.last_pinged_at = Some(now_ms());
+        }
+    }
+    let _ = app.emit("ping-result", &res);
+    persist_emit_and_tray(&app).await;
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn ping_all_servers(
+    app: AppHandle,
+    subscription_id: Option<String>,
+) -> Result<usize, String> {
+    let (targets, ping_settings, active_srv, active_port) = {
+        let st = app.state::<AppState>();
+        let p = st.persisted.read().await;
+        let rt = st.runtime.lock().await;
+        let targets: Vec<_> = p
+            .servers
+            .iter()
+            .filter(|s| {
+                subscription_id.is_none() || s.subscription_id.as_deref() == subscription_id.as_deref()
+            })
+            .map(|s| (s.id.clone(), s.address.clone(), s.port, s.protocol))
+            .collect();
+        let active_srv = if rt.connection.status == ConnectionStatus::Connected {
+            rt.connection.server_id.clone()
+        } else {
+            None
+        };
+        let active_port = if p.settings.transport_mode.has_proxy() {
+            Some(p.settings.tunnel.socks.port.max(p.settings.mixed_port))
+        } else {
+            None
+        };
+        (targets, p.settings.ping.clone(), active_srv, active_port)
+    };
+    let count = targets.len();
+    let results = Arc::new(Mutex::new(Vec::with_capacity(count)));
+    let results_cb = results.clone();
+    let app_cb = app.clone();
+
+    pinger::ping_batch_with_settings(
+        targets,
+        ping_settings,
+        active_srv,
+        active_port,
+        Arc::new(move |r| {
+            let _ = app_cb.emit("ping-result", &r);
+            let res_c = results_cb.clone();
+            tauri::async_runtime::spawn(async move {
+                res_c.lock().await.push(r);
+            });
+        }),
+    )
+    .await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    {
+        let batch = results.lock().await;
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        let ts = now_ms();
+        for r in batch.iter() {
+            if let Some(s) = p.servers.iter_mut().find(|n| n.id == r.id) {
+                s.ping_ms = r.ping_ms;
+                s.ping_error = r.ping_error.clone();
+                s.last_pinged_at = Some(ts);
+            }
+        }
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(count)
+}
+
+#[tauri::command]
+pub async fn connect_vpn(app: AppHandle) -> Result<(), String> {
+    connect_internal(&app).await
+}
+
+#[tauri::command]
+pub async fn disconnect_vpn(app: AppHandle) -> Result<(), String> {
+    disconnect_internal(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn update_settings(app: AppHandle, patch: SettingsPatch) -> Result<(), String> {
+    apply_settings_patch(&app, patch).await
+}
+
+#[tauri::command]
+pub async fn save_routing_profile(
+    app: AppHandle,
+    json_str: String,
+    profile_id: Option<String>,
+) -> Result<RoutingProfile, String> {
+    let mut profile = routing::validate_routing_json(&json_str)?;
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        if let Some(pid) = profile_id {
+            if let Some(existing) = p.routing_profiles.iter_mut().find(|r| r.id == pid) {
+                profile.id = existing.id.clone();
+                profile.source = existing.source.clone();
+                *existing = profile.clone();
+            } else {
+                profile.id = pid;
+                profile.source = RoutingSource::User;
+                p.routing_profiles.push(profile.clone());
+            }
+        } else {
+            profile.id = format!("user-{}", uuid::Uuid::new_v4().simple());
+            profile.source = RoutingSource::User;
+            p.routing_profiles.push(profile.clone());
+        }
+        p.settings.active_routing_id = Some(profile.id.clone());
+    }
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "success", &format!("Saved routing profile `{}`", profile.name));
+    Ok(profile)
+}
+
+#[tauri::command]
+pub async fn delete_routing_profile(app: AppHandle, profile_id: String) -> Result<(), String> {
+    if profile_id == "default" {
+        return Err("Cannot delete the Default routing profile".into());
+    }
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        p.routing_profiles.retain(|r| r.id != profile_id);
+        if p.settings.active_routing_id.as_deref() == Some(profile_id.as_str()) {
+            p.settings.active_routing_id = Some("default".into());
+        }
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn select_routing_profile(app: AppHandle, profile_id: String) -> Result<(), String> {
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        if !p.routing_profiles.iter().any(|r| r.id == profile_id) {
+            return Err("Routing profile not found".into());
+        }
+        p.settings.active_routing_id = Some(profile_id);
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn validate_routing_json(json_str: String) -> Result<RoutingProfile, String> {
+    routing::validate_routing_json(&json_str)
+}
+
+#[tauri::command]
+pub fn discover_installed_apps() -> Vec<InstalledApp> {
+    routing::discover_installed_apps()
+}
+
+#[tauri::command]
+pub async fn preview_core_config(
+    app: AppHandle,
+    server_id: Option<String>,
+) -> Result<GeneratedConfigPreview, String> {
+    let st = app.state::<AppState>();
+    let p = st.persisted.read().await;
+    let server = if let Some(id) = server_id {
+        p.servers
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+            .ok_or_else(|| "Server not found".to_string())?
+    } else {
+        resolve_target_server(&p)?
+    };
+    let routing_opt = active_routing(&p);
+    config_gen::generate_config(&server, &p.settings, routing_opt, "<generated-at-connect>")
+}
+
+#[tauri::command]
+pub async fn detect_cores(app: AppHandle) -> Result<Vec<CoreBinaryInfo>, String> {
+    let st = app.state::<AppState>();
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let detected = core_manager::detect_core_binaries(&st.data_dir, &custom);
+    *st.cores.write().await = detected.clone();
+    persist_emit_and_tray(&app).await;
+    Ok(detected)
+}
+
+#[tauri::command]
+pub async fn download_core(app: AppHandle, backend: CoreBackend) -> Result<CoreBinaryInfo, String> {
+    let st = app.state::<AppState>();
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let data_dir = st.data_dir.clone();
+    let info = cores::download_and_install_core(&app, &data_dir, backend, &custom).await?;
+    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
+    *st.cores.write().await = detected;
+    persist_emit_and_tray(&app).await;
+    emit_toast(
+        &app,
+        "success",
+        &format!("Installed {} ({})", backend.label(), info.version.as_deref().unwrap_or("ready")),
+    );
+    Ok(info)
+}
+
+#[tauri::command]
+pub async fn grant_tun_privilege(app: AppHandle, backend: CoreBackend) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let data_dir = st.data_dir.clone();
+    let path = core_manager::resolve_binary_path(backend, &data_dir, &custom)
+        .ok_or_else(|| format!("{} binary not found", backend.label()))?;
+    let msg = tokio::task::spawn_blocking(move || cores::grant_tun_capability(&path))
+        .await
+        .map_err(|e| e.to_string())??;
+    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
+    *st.cores.write().await = detected;
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "success", &msg);
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn get_about_info(app: AppHandle) -> Result<SystemAboutInfo, String> {
+    let st = app.state::<AppState>();
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let cores = core_manager::detect_core_binaries(&st.data_dir, &custom);
+    *st.cores.write().await = cores.clone();
+    Ok(core_manager::get_system_about_info(cores))
+}
+
+#[tauri::command]
+pub async fn reset_user_data(app: AppHandle) -> Result<(), String> {
+    disconnect_internal(&app).await;
+    let st = app.state::<AppState>();
+    {
+        let mut p = st.persisted.write().await;
+        p.servers.clear();
+        p.subscriptions.clear();
+        p.routing_profiles = vec![RoutingProfile::default_profile()];
+        p.settings.active_server_id = None;
+        p.settings.active_routing_id = Some("default".into());
+    }
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "info", "User data cleared");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_settings(app: AppHandle) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    {
+        let mut p = st.persisted.write().await;
+        let active_srv = p.settings.active_server_id.clone();
+        let active_rt = p.settings.active_routing_id.clone();
+        p.settings = AppSettings::default();
+        p.settings.active_server_id = active_srv;
+        p.settings.active_routing_id = active_rt;
+    }
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    *st.cores.write().await = core_manager::detect_core_binaries(&st.data_dir, &custom);
+    st.scheduler_notify.notify_waiters();
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "info", "Settings reset to defaults");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset_tun_config(app: AppHandle) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    {
+        let mut p = st.persisted.write().await;
+        p.settings.advanced.tun_enabled = true;
+        p.settings.advanced.tun_stack = "mixed".into();
+        p.settings.advanced.tun_config_preset = "default".into();
+        p.settings.advanced.enable_dns_for_tun = true;
+        p.settings.advanced.excluded_routes.clear();
+        p.settings.transport_mode = TransportMode::TunProxy;
+    }
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "info", "TUN configuration reset");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn restart_background_service(app: AppHandle) -> Result<(), String> {
+    let was_connected = {
+        let st = app.state::<AppState>();
+        let rt = st.runtime.lock().await;
+        rt.connection.status == ConnectionStatus::Connected
+    };
+    let st = app.state::<AppState>();
+    core_manager::cleanup_orphaned_processes(&st.data_dir);
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    *st.cores.write().await = core_manager::detect_core_binaries(&st.data_dir, &custom);
+    if was_connected {
+        disconnect_internal(&app).await;
+        connect_internal(&app).await?;
+    } else {
+        persist_emit_and_tray(&app).await;
+    }
+    emit_toast(&app, "success", "Background core service restarted");
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn regenerate_inbound_credentials(app: AppHandle, kind: String) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    {
+        let mut p = st.persisted.write().await;
+        let pwd = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        if kind == "http" {
+            p.settings.tunnel.http.username = "prism".into();
+            p.settings.tunnel.http.password = pwd;
+        } else {
+            p.settings.tunnel.socks.username = "prism".into();
+            p.settings.tunnel.socks.password = pwd;
+        }
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_core_logs(app: AppHandle) -> Result<Vec<LogEntry>, String> {
+    let st = app.state::<AppState>();
+    let rt = st.runtime.lock().await;
+    let logs = rt.logs.lock().map_err(|_| "log lock poisoned".to_string())?;
+    Ok(logs.iter().cloned().collect())
+}
+
+#[tauri::command]
+pub async fn clear_core_logs(app: AppHandle) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let rt = st.runtime.lock().await;
+    let mut logs = rt.logs.lock().map_err(|_| "log lock poisoned".to_string())?;
+    logs.clear();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn quit_app(app: AppHandle) -> Result<(), String> {
+    quit_internal(&app).await;
+    Ok(())
+}

@@ -1,0 +1,118 @@
+import type { ServerNode, TransportMode } from "../types/prism";
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return val >= 100 || idx === 0 ? `${Math.round(val)} ${units[idx]}` : `${val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatSpeed(bps: number): string {
+  return `${formatBytes(bps)}/s`;
+}
+
+export function formatRelativeTime(tsMs: number | null): string {
+  if (!tsMs) return "Never";
+  const deltaSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (deltaSec < 60) return `${deltaSec}s ago`;
+  const min = Math.floor(deltaSec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const d = Math.floor(hr / 24);
+  return `${d}d ago`;
+}
+
+export function formatExpire(unixSec: number | null): string {
+  if (!unixSec || unixSec <= 0) return "∞";
+  const d = new Date(unixSec * 1000);
+  if (Number.isNaN(d.getTime())) return "Unknown";
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+export function formatInterval(minutes: number): string {
+  if (minutes === 0) return "Off";
+  if (minutes < 60) return `${minutes}m`;
+  const hrs = minutes / 60;
+  return Number.isInteger(hrs) ? `${hrs}h` : `${minutes}m`;
+}
+
+export function formatUptime(connectedAtMs: number | null, nowMs = Date.now()): string {
+  if (!connectedAtMs) return "00:00:00";
+  const totalSec = Math.max(0, Math.floor((nowMs - connectedAtMs) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return [h, m, s].map((v) => String(v).padStart(2, "0")).join(":");
+}
+
+export function maskSensitive(text: string, privacyMode: boolean, placeholder = "••••••"): string {
+  return privacyMode ? placeholder : text;
+}
+
+/** Extract a leading regional indicator flag emoji if present in a server name. */
+export function extractFlag(name: string): { flag: string | null; label: string } {
+  const match = name.trim().match(/^(\p{Regional_Indicator}{2})\s*(.*)$/u);
+  if (match) {
+    return { flag: match[1], label: match[2] || name };
+  }
+  return { flag: null, label: name };
+}
+
+export function protocolTag(node: ServerNode): string {
+  const c = node.config;
+  if (c.kind === "vless") {
+    const parts = ["VLESS"];
+    if (c.transport.network && c.transport.network !== "tcp") {
+      parts.push(c.transport.network.toUpperCase());
+    }
+    if (c.tls.security === "reality") parts.push("REALITY");
+    else if (c.tls.security === "tls") parts.push("TLS");
+    return parts.join(" / ");
+  }
+  if (c.kind === "trojan") {
+    const parts = ["TROJAN"];
+    if (c.transport.network && c.transport.network !== "tcp") {
+      parts.push(c.transport.network.toUpperCase());
+    }
+    if (c.tls.security === "reality") parts.push("REALITY");
+    else if (c.tls.security === "tls") parts.push("TLS");
+    return parts.join(" / ");
+  }
+  if (c.kind === "hysteria2") return "HYSTERIA2 / TLS";
+  if (c.kind === "wireguard") {
+    return node.protocol === "amneziawg" ? "AMNEZIAWG" : "WIREGUARD";
+  }
+  return node.protocol.toUpperCase();
+}
+
+export function transportLabel(mode: TransportMode): string {
+  switch (mode) {
+    case "tun_proxy":
+      return "Mixed";
+    case "proxy_only":
+      return "Proxy";
+    case "tun_only":
+      return "TUN";
+  }
+}
+
+export function pingTone(pingMs: number | null, error: string | null): "green" | "orange" | "red" | "neutral" {
+  if (pingMs !== null) {
+    if (pingMs < 120) return "green";
+    if (pingMs < 250) return "orange";
+    return "red";
+  }
+  if (error) return "red";
+  return "neutral";
+}
+
+export function formatTime(tsMs: number): string {
+  const d = new Date(tsMs);
+  return d.toLocaleTimeString(undefined, { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}

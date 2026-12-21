@@ -1,0 +1,130 @@
+# PROTOCOLS_AND_CORES.md — URI Parsers, Cores, Config Schemas
+
+## 1. Supported Inputs
+
+| Input | Handling |
+|---|---|
+| `vless://`, `hysteria2://`, `hy2://`, `trojan://`, `wg://`, `wireguard://`, `amneziawg://`, `awg://` | single link → `ServerNode` |
+| `[Interface]/[Peer]` INI text (WireGuard / AmneziaWG) | one `ServerNode` |
+| `http(s)://…` subscription URL | fetched for real, body parsed as below |
+| Multi-line URI list | each line parsed, invalid lines reported |
+| Base64 body (std/url-safe, padded/unpadded) | decoded then parsed as list |
+| `happ://routing/add/<base64>` / routing JSON | stored as `RoutingProfile` |
+
+Fragment (`#name`) is percent-decoded **without** treating `+` as space.
+
+## 2. URI Specs
+
+### VLESS
+`vless://<uuid>@<host>:<port>?<params>#<name>` (host may be `[ipv6]`)
+
+| Param | Meaning |
+|---|---|
+| `type` | `tcp`/`raw` (default), `ws`, `grpc`, `xhttp`/`splithttp` |
+| `security` | `none`, `tls`, `reality` |
+| `sni`, `fp`, `alpn`, `allowInsecure`/`insecure` | TLS/Reality |
+| `pbk`, `sid`, `spx` | Reality public key / short id / spider path |
+| `flow` | e.g. `xtls-rprx-vision` |
+| `encryption` | `none` (default) |
+| `path`, `host` | ws / xhttp |
+| `ed` | ws early data |
+| `mode` | xhttp mode (`auto`, `packet-up`, `stream-up`, `stream-one`) or grpc `gun`/`multi` |
+| `extra` | xhttp extra JSON |
+| `serviceName`, `authority` | grpc |
+| `headerType` | tcp header (`none`/`http`) |
+
+### Hysteria2
+`hysteria2://[auth@]host:port[,range]/?sni=&insecure=&obfs=salamander&obfs-password=&pinSHA256=&mport=&upmbps=&downmbps=&alpn=#name`
+`hy2://` is an alias. Auth may be `user:pass` (kept as `user:pass`).
+
+### Trojan
+`trojan://<password>@host:port?security=tls&sni=&peer=&alpn=&fp=&allowInsecure=&type=tcp|ws|grpc|xhttp&path=&host=&serviceName=#name`; `security=reality` accepted with `pbk/sid`.
+
+### WireGuard / AmneziaWG
+Link form: `wg://<private_key>@host:port?publickey=&presharedkey=&address=&mtu=&reserved=&dns=&allowedips=&keepalive=#name`
+(`amneziawg://`, `awg://` identical + `jc,jmin,jmax,s1,s2,h1,h2,h3,h4`; plus optional `s3,s4,i1..i5` stored verbatim).
+INI form: standard `[Interface]` (`PrivateKey, Address, DNS, MTU, Jc, Jmin, Jmax, S1, S2, H1–H4`) and `[Peer]`
+(`PublicKey, PresharedKey, Endpoint, AllowedIPs, PersistentKeepalive`).
+A server with any AWG parameter is classified `AmneziaWG`.
+
+## 3. Subscription Format
+* Body: Base64 or plain list. Lines beginning with `#` are directives: `#profile-title:`, `#subscription-userinfo:`,
+  `#profile-update-interval:`, `#routing:`, `#profile-web-page-url:`, `#support-url:`.
+* Headers (case-insensitive) take precedence over body directives: `profile-title` (supports `base64:` prefix),
+  `subscription-userinfo: upload=;download=;total=;expire=`, `profile-update-interval` (hours),
+  `routing`, `profile-web-page-url`, `support-url`.
+* User-Agent: `Prism/0.1.0`. 20 s timeout, redirects followed.
+
+## 4. Core Comparison & Selection Matrix
+
+| Capability | sing-box (≥1.11) | xray (≥24.11) | tun2proxy |
+|---|---|---|---|
+| VLESS tcp/ws/grpc + Reality | ✅ | ✅ | via local core |
+| VLESS **xhttp** | ❌ (not in upstream) | ✅ | via xray |
+| Hysteria2 | ✅ | ❌ | via sing-box |
+| Trojan | ✅ | ✅ | via local core |
+| WireGuard | ✅ (`endpoints`) | ✅ outbound | via local core |
+| AmneziaWG | ⚠ needs AWG fork (`awg` block) | ❌ | ⚠ needs AWG sing-box |
+| Native TUN | ✅ | ✅ (`tun` inbound) | ✅ (its job) |
+| Per-app routing (`process_name/path`) | ✅ | ❌ | ❌ |
+| Traffic stats | Clash API `/traffic` | `/proc/net/dev` | `/proc/net/dev` |
+
+Prism checks compatibility **before** starting and emits a warning/error with an explanation instead of silently
+generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhttp) as a local SOCKS/mixed proxy and
+`tun2proxy` as the TUN layer.
+
+## 5. Generated Config Schemas
+
+### sing-box (1.11+/1.12+)
+```json
+{
+  "log": {"level": "info", "timestamp": true},
+  "dns": {"servers": [{"tag":"remote","type":"https","server":"1.1.1.1","detour":"proxy"},
+                      {"tag":"local","type":"udp","server":"223.5.5.5"}], "final":"remote", "strategy":"prefer_ipv4"},
+  "inbounds": [
+    {"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":10808},
+    {"type":"tun","tag":"tun-in","interface_name":"prism0","address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],
+     "auto_route":true,"strict_route":true,"stack":"mixed"}
+  ],
+  "outbounds": [{"type":"vless","tag":"proxy", "...":"..."},{"type":"direct","tag":"direct"},{"type":"block","tag":"block"}],
+  "route": {
+    "auto_detect_interface": true,
+    "rules": [{"action":"sniff"},{"protocol":"dns","action":"hijack-dns"}, "...per-app / routing rules..."],
+    "final": "proxy"
+  },
+  "experimental": {"clash_api": {"external_controller":"127.0.0.1:19090","secret":"<random>"}}
+}
+```
+* No `sniff`/`domain_strategy` in inbounds, no `inet4_address` (removed in 1.11/1.12).
+* WireGuard is emitted as `endpoints[]` (`type: wireguard`), the `proxy` tag is the endpoint tag.
+* Server domain is resolved by the `local` DNS server; the proxy server address always routes `direct`
+  (`route.rules: {domain/ip_cidr: <server>, outbound: direct}`) to avoid loops.
+* Transport mapping: `ws` → `{"type":"ws","path","headers":{"Host"},"max_early_data","early_data_header_name":"Sec-WebSocket-Protocol"}`;
+  `grpc` → `{"type":"grpc","service_name"}`; Reality → `tls.reality {enabled, public_key, short_id}` + `tls.utls`.
+
+### xray
+```json
+{
+  "log": {"loglevel":"info"},
+  "inbounds": [
+    {"tag":"socks-in","protocol":"socks","listen":"127.0.0.1","port":10808,"settings":{"udp":true},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}},
+    {"tag":"http-in","protocol":"http","listen":"127.0.0.1","port":10809},
+    {"tag":"tun-in","protocol":"tun","settings":{"name":"prism0","address":["172.19.0.1/30"],"mtu":1500,"stack":"system"},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}}
+  ],
+  "outbounds": [
+    {"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"h","port":443,"users":[{"id":"uuid","encryption":"none","flow":""}]}]},
+     "streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverName":"","fingerprint":"chrome","publicKey":"","shortId":"","spiderX":""},"xhttpSettings":{"path":"/","host":"","mode":"auto"}}},
+    {"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}
+  ],
+  "routing": {"domainStrategy":"IPIfNonMatch","rules":[]}
+}
+```
+Network names: `tcp`, `ws` (`wsSettings`), `grpc` (`grpcSettings`), `xhttp` (`xhttpSettings`).
+
+### tun2proxy
+Companion proxy core listens on `127.0.0.1:<mixed_port>`. CLI:
+```
+tun2proxy-bin --setup --proxy socks5://127.0.0.1:10808 --tun prism0 --dns virtual \
+  --bypass <server_ip> --bypass 127.0.0.0/8 --bypass 10.0.0.0/8 --bypass 172.16.0.0/12 --bypass 192.168.0.0/16
+```
+The server host is resolved at config time; if resolution fails the hostname is passed as-is.

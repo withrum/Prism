@@ -1,0 +1,965 @@
+//! Serde data model shared by the Rust core, persistence and the UI.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+pub fn now_s() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+// ───────────────────────────── enums ─────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProtocolKind {
+    #[serde(rename = "vless")]
+    Vless,
+    #[serde(rename = "hysteria2")]
+    Hysteria2,
+    #[serde(rename = "trojan")]
+    Trojan,
+    #[serde(rename = "wireguard")]
+    WireGuard,
+    #[serde(rename = "amneziawg")]
+    AmneziaWG,
+}
+
+impl ProtocolKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ProtocolKind::Vless => "VLESS",
+            ProtocolKind::Hysteria2 => "Hysteria2",
+            ProtocolKind::Trojan => "Trojan",
+            ProtocolKind::WireGuard => "WireGuard",
+            ProtocolKind::AmneziaWG => "AmneziaWG",
+        }
+    }
+    /// Whether latency can be measured by a TCP connect (UDP protocols are probed best-effort).
+    pub fn is_tcp(&self) -> bool {
+        matches!(self, ProtocolKind::Vless | ProtocolKind::Trojan)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TransportMode {
+    #[serde(rename = "tun_proxy")]
+    TunProxy,
+    #[serde(rename = "proxy_only")]
+    ProxyOnly,
+    #[serde(rename = "tun_only")]
+    TunOnly,
+}
+
+impl TransportMode {
+    pub fn has_tun(&self) -> bool {
+        !matches!(self, TransportMode::ProxyOnly)
+    }
+    pub fn has_proxy(&self) -> bool {
+        !matches!(self, TransportMode::TunOnly)
+    }
+    pub fn label(&self) -> &'static str {
+        match self {
+            TransportMode::TunProxy => "Mixed (TUN + Proxy)",
+            TransportMode::ProxyOnly => "Proxy",
+            TransportMode::TunOnly => "TUN",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CoreBackend {
+    #[serde(rename = "sing-box")]
+    SingBox,
+    #[serde(rename = "xray")]
+    Xray,
+    #[serde(rename = "tun2proxy")]
+    Tun2Proxy,
+}
+
+impl CoreBackend {
+    pub const ALL: [CoreBackend; 3] = [CoreBackend::SingBox, CoreBackend::Xray, CoreBackend::Tun2Proxy];
+    pub fn label(&self) -> &'static str {
+        match self {
+            CoreBackend::SingBox => "sing-box",
+            CoreBackend::Xray => "xray",
+            CoreBackend::Tun2Proxy => "tun2proxy",
+        }
+    }
+    /// Executable base names tried in order.
+    pub fn binary_names(&self) -> &'static [&'static str] {
+        match self {
+            CoreBackend::SingBox => &["sing-box"],
+            CoreBackend::Xray => &["xray"],
+            CoreBackend::Tun2Proxy => &["tun2proxy", "tun2proxy-bin"],
+        }
+    }
+    pub fn github_repo(&self) -> &'static str {
+        match self {
+            CoreBackend::SingBox => "SagerNet/sing-box",
+            CoreBackend::Xray => "XTLS/Xray-core",
+            CoreBackend::Tun2Proxy => "tun2proxy/tun2proxy",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PerAppMode {
+    #[serde(rename = "system_default")]
+    SystemDefault,
+    #[serde(rename = "only_selected")]
+    OnlySelectedApps,
+    #[serde(rename = "bypass_selected")]
+    BypassSelectedApps,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStatus {
+    Disconnected,
+    Connecting,
+    Connected,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerSortField {
+    Name,
+    Ping,
+    Protocol,
+    Added,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboundAuthMode {
+    Auto,
+    None,
+    Custom,
+}
+
+impl Default for InboundAuthMode {
+    fn default() -> Self {
+        InboundAuthMode::None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PingType {
+    ProxyGet,
+    ProxyHead,
+    Tcp,
+    Icmp,
+}
+
+impl Default for PingType {
+    fn default() -> Self {
+        PingType::Tcp
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyPingMode {
+    Default,
+    Double,
+    Keepalive,
+}
+
+impl Default for ProxyPingMode {
+    fn default() -> Self {
+        ProxyPingMode::Default
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PingDisplayMode {
+    Time,
+    Icon,
+}
+
+impl Default for PingDisplayMode {
+    fn default() -> Self {
+        PingDisplayMode::Time
+    }
+}
+
+// ───────────────────────────── protocol configs ─────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TlsConfig {
+    pub security: String,
+    pub sni: Option<String>,
+    pub fingerprint: Option<String>,
+    pub alpn: Vec<String>,
+    pub insecure: bool,
+    pub reality_public_key: Option<String>,
+    pub reality_short_id: Option<String>,
+    pub reality_spider_x: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TransportConfig {
+    pub network: String,
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub service_name: Option<String>,
+    pub authority: Option<String>,
+    pub mode: Option<String>,
+    pub extra: Option<String>,
+    pub early_data: Option<u32>,
+    pub header_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VlessConfig {
+    pub uuid: String,
+    pub flow: Option<String>,
+    pub encryption: String,
+    pub tls: TlsConfig,
+    pub transport: TransportConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TrojanConfig {
+    pub password: String,
+    pub tls: TlsConfig,
+    pub transport: TransportConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Hysteria2Config {
+    pub auth: String,
+    pub sni: Option<String>,
+    pub insecure: bool,
+    pub obfs: Option<String>,
+    pub obfs_password: Option<String>,
+    pub pin_sha256: Option<String>,
+    pub ports: Option<String>,
+    pub up_mbps: Option<u32>,
+    pub down_mbps: Option<u32>,
+    pub alpn: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AmneziaWgParams {
+    pub jc: Option<u32>,
+    pub jmin: Option<u32>,
+    pub jmax: Option<u32>,
+    pub s1: Option<u32>,
+    pub s2: Option<u32>,
+    pub s3: Option<u32>,
+    pub s4: Option<u32>,
+    pub h1: Option<String>,
+    pub h2: Option<String>,
+    pub h3: Option<String>,
+    pub h4: Option<String>,
+    pub extra: BTreeMap<String, String>,
+}
+
+impl AmneziaWgParams {
+    pub fn is_empty(&self) -> bool {
+        self.jc.is_none()
+            && self.jmin.is_none()
+            && self.jmax.is_none()
+            && self.s1.is_none()
+            && self.s2.is_none()
+            && self.s3.is_none()
+            && self.s4.is_none()
+            && self.h1.is_none()
+            && self.h2.is_none()
+            && self.h3.is_none()
+            && self.h4.is_none()
+            && self.extra.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WireGuardConfig {
+    pub private_key: String,
+    pub public_key: String,
+    pub preshared_key: Option<String>,
+    pub addresses: Vec<String>,
+    pub mtu: Option<u32>,
+    pub reserved: Option<Vec<u8>>,
+    pub dns: Vec<String>,
+    pub allowed_ips: Vec<String>,
+    pub keepalive: Option<u32>,
+    pub awg: Option<AmneziaWgParams>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind")]
+pub enum ProtocolConfig {
+    #[serde(rename = "vless")]
+    Vless(VlessConfig),
+    #[serde(rename = "hysteria2")]
+    Hysteria2(Hysteria2Config),
+    #[serde(rename = "trojan")]
+    Trojan(TrojanConfig),
+    #[serde(rename = "wireguard")]
+    WireGuard(WireGuardConfig),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerNode {
+    pub id: String,
+    pub subscription_id: Option<String>,
+    pub name: String,
+    pub protocol: ProtocolKind,
+    pub address: String,
+    pub port: u16,
+    pub raw_uri: String,
+    pub config: ProtocolConfig,
+    #[serde(default)]
+    pub ping_ms: Option<u32>,
+    #[serde(default)]
+    pub ping_error: Option<String>,
+    #[serde(default)]
+    pub last_pinged_at: Option<i64>,
+    pub added_at: i64,
+}
+
+impl ServerNode {
+    pub fn protocol_tag(&self) -> String {
+        match &self.config {
+            ProtocolConfig::Vless(v) => {
+                let mut s = String::from("VLESS");
+                if !v.transport.network.is_empty() && v.transport.network != "tcp" {
+                    s.push_str(&format!(" / {}", v.transport.network.to_uppercase()));
+                }
+                if v.tls.security == "reality" {
+                    s.push_str(" / REALITY");
+                } else if v.tls.security == "tls" {
+                    s.push_str(" / TLS");
+                }
+                s
+            }
+            ProtocolConfig::Trojan(t) => {
+                let mut s = String::from("TROJAN");
+                if !t.transport.network.is_empty() && t.transport.network != "tcp" {
+                    s.push_str(&format!(" / {}", t.transport.network.to_uppercase()));
+                }
+                if t.tls.security == "reality" {
+                    s.push_str(" / REALITY");
+                } else if t.tls.security == "tls" {
+                    s.push_str(" / TLS");
+                }
+                s
+            }
+            ProtocolConfig::Hysteria2(_) => "HYSTERIA2 / TLS".into(),
+            ProtocolConfig::WireGuard(w) => {
+                if w.awg.as_ref().map(|a| !a.is_empty()).unwrap_or(false) {
+                    "AMNEZIAWG".into()
+                } else {
+                    "WIREGUARD".into()
+                }
+            }
+        }
+    }
+
+    /// Signature used when `disallow_duplicate_servers` is enabled.
+    pub fn duplicate_key(&self) -> String {
+        let cred = match &self.config {
+            ProtocolConfig::Vless(v) => &v.uuid,
+            ProtocolConfig::Trojan(t) => &t.password,
+            ProtocolConfig::Hysteria2(h) => &h.auth,
+            ProtocolConfig::WireGuard(w) => &w.public_key,
+        };
+        format!("{:?}|{}|{}|{}", self.protocol, self.address.to_lowercase(), self.port, cred)
+    }
+}
+
+// ───────────────────────────── subscriptions ─────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SubscriptionUserInfo {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expire: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Subscription {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub hide_settings: bool,
+    #[serde(default)]
+    pub encrypted: bool,
+    #[serde(default)]
+    pub allow_insecure: bool,
+    #[serde(default)]
+    pub announce: Option<String>,
+    #[serde(default)]
+    pub announce_url: Option<String>,
+    #[serde(default)]
+    pub last_updated_at: Option<i64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub userinfo: Option<SubscriptionUserInfo>,
+    #[serde(default)]
+    pub update_interval_hours: Option<u32>,
+    #[serde(default)]
+    pub web_page_url: Option<String>,
+    #[serde(default)]
+    pub support_url: Option<String>,
+    #[serde(default)]
+    pub embedded_routing_id: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+// ───────────────────────────── routing ─────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RoutingSource {
+    Default,
+    User,
+    Subscription { subscription_id: String },
+}
+
+impl Default for RoutingSource {
+    fn default() -> Self {
+        RoutingSource::User
+    }
+}
+
+fn de_bool_flexible<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum B {
+        Bool(bool),
+        Str(String),
+        Num(i64),
+    }
+    Ok(match B::deserialize(d)? {
+        B::Bool(b) => b,
+        B::Num(n) => n != 0,
+        B::Str(s) => matches!(s.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on"),
+    })
+}
+
+fn ser_bool_string<S: serde::Serializer>(b: &bool, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(if *b { "true" } else { "false" })
+}
+
+fn default_route_order() -> Vec<String> {
+    vec!["block".into(), "proxy".into(), "direct".into()]
+}
+fn default_domain_strategy() -> String {
+    "IPIfNonMatch".into()
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RoutingProfile {
+    #[serde(default, rename = "id")]
+    pub id: String,
+    #[serde(default, rename = "source")]
+    pub source: RoutingSource,
+    #[serde(default, rename = "Name")]
+    pub name: String,
+    #[serde(
+        default = "default_true",
+        rename = "GlobalProxy",
+        deserialize_with = "de_bool_flexible",
+        serialize_with = "ser_bool_string"
+    )]
+    pub global_proxy: bool,
+    #[serde(default = "default_route_order", rename = "RouteOrder")]
+    pub route_order: Vec<String>,
+    #[serde(default = "default_domain_strategy", rename = "DomainStrategy")]
+    pub domain_strategy: String,
+    #[serde(default, rename = "RemoteDNSType")]
+    pub remote_dns_type: String,
+    #[serde(default, rename = "RemoteDNSDomain")]
+    pub remote_dns_domain: String,
+    #[serde(default, rename = "RemoteDNSIP")]
+    pub remote_dns_ip: String,
+    #[serde(default, rename = "DomesticDNSType")]
+    pub domestic_dns_type: String,
+    #[serde(default, rename = "DomesticDNSDomain")]
+    pub domestic_dns_domain: String,
+    #[serde(default, rename = "DomesticDNSIP")]
+    pub domestic_dns_ip: String,
+    #[serde(default, rename = "Geoipurl")]
+    pub geoip_url: String,
+    #[serde(default, rename = "Geositeurl")]
+    pub geosite_url: String,
+    #[serde(default, rename = "DnsHosts")]
+    pub dns_hosts: BTreeMap<String, String>,
+    #[serde(default, rename = "DirectSites")]
+    pub direct_sites: Vec<String>,
+    #[serde(default, rename = "DirectIp")]
+    pub direct_ip: Vec<String>,
+    #[serde(default, rename = "ProxySites")]
+    pub proxy_sites: Vec<String>,
+    #[serde(default, rename = "ProxyIp")]
+    pub proxy_ip: Vec<String>,
+    #[serde(default, rename = "BlockSites")]
+    pub block_sites: Vec<String>,
+    #[serde(default, rename = "BlockIp")]
+    pub block_ip: Vec<String>,
+}
+
+impl RoutingProfile {
+    pub fn default_profile() -> Self {
+        RoutingProfile {
+            id: "default".into(),
+            source: RoutingSource::Default,
+            name: "Default".into(),
+            global_proxy: true,
+            route_order: default_route_order(),
+            domain_strategy: default_domain_strategy(),
+            remote_dns_type: "DoH".into(),
+            remote_dns_domain: String::new(),
+            remote_dns_ip: "1.1.1.1".into(),
+            domestic_dns_type: "DoU".into(),
+            domestic_dns_domain: String::new(),
+            domestic_dns_ip: "223.5.5.5".into(),
+            geoip_url: String::new(),
+            geosite_url: String::new(),
+            dns_hosts: BTreeMap::new(),
+            direct_sites: vec![],
+            direct_ip: vec!["geoip:private".into()],
+            proxy_sites: vec![],
+            proxy_ip: vec![],
+            block_sites: vec![],
+            block_ip: vec![],
+        }
+    }
+}
+
+// ───────────────────────────── settings hierarchy ─────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerAppConfig {
+    pub mode: PerAppMode,
+    pub selected_apps: Vec<String>,
+    pub blocked_apps: Vec<String>,
+}
+
+impl Default for PerAppConfig {
+    fn default() -> Self {
+        PerAppConfig {
+            mode: PerAppMode::SystemDefault,
+            selected_apps: vec![],
+            blocked_apps: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InterfaceSettings {
+    pub language: String,
+    pub theme: String,
+    pub ui_scale: u16,
+    pub graphics_backend: String,
+}
+
+impl Default for InterfaceSettings {
+    fn default() -> Self {
+        InterfaceSettings {
+            language: "en".into(),
+            theme: "dark".into(),
+            ui_scale: 100,
+            graphics_backend: "auto".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SocksInboundSettings {
+    pub port: u16,
+    pub auth_mode: InboundAuthMode,
+    pub username: String,
+    pub password: String,
+}
+
+impl Default for SocksInboundSettings {
+    fn default() -> Self {
+        SocksInboundSettings {
+            port: 10808,
+            auth_mode: InboundAuthMode::None,
+            username: "prism".into(),
+            password: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HttpInboundSettings {
+    pub enabled: bool,
+    pub port: u16,
+    pub auth_mode: InboundAuthMode,
+    pub username: String,
+    pub password: String,
+}
+
+impl Default for HttpInboundSettings {
+    fn default() -> Self {
+        HttpInboundSettings {
+            enabled: true,
+            port: 10809,
+            auth_mode: InboundAuthMode::None,
+            username: "prism".into(),
+            password: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TunnelSettings {
+    /// `default` | `chrome` | `happ` | `incy` | `custom`
+    pub user_agent_preset: String,
+    pub custom_user_agent: String,
+    pub enable_fragmentation: bool,
+    pub enable_multiplexer: bool,
+    /// `auto` | `ipv4` | `ipv6`
+    pub preferred_ip_type: String,
+    pub allow_lan: bool,
+    pub socks: SocksInboundSettings,
+    pub http: HttpInboundSettings,
+}
+
+impl Default for TunnelSettings {
+    fn default() -> Self {
+        TunnelSettings {
+            user_agent_preset: "default".into(),
+            custom_user_agent: String::new(),
+            enable_fragmentation: false,
+            enable_multiplexer: false,
+            preferred_ip_type: "auto".into(),
+            allow_lan: false,
+            socks: SocksInboundSettings::default(),
+            http: HttpInboundSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedSettings {
+    pub use_local_dns: bool,
+    pub use_dns_from_json: bool,
+    pub enable_server_resolving: bool,
+    pub packet_sniffing: bool,
+    pub launch_at_startup: bool,
+    pub system_proxy: bool,
+    pub bypass_local_addresses: bool,
+    pub system_proxy_exclusions: Vec<String>,
+    pub excluded_routes: Vec<String>,
+    pub tun_enabled: bool,
+    /// `mixed` | `system` | `gvisor`
+    pub tun_stack: String,
+    /// `default` | `strict` | `minimal`
+    pub tun_config_preset: String,
+    pub enable_dns_for_tun: bool,
+}
+
+impl Default for AdvancedSettings {
+    fn default() -> Self {
+        AdvancedSettings {
+            use_local_dns: false,
+            use_dns_from_json: false,
+            enable_server_resolving: true,
+            packet_sniffing: true,
+            launch_at_startup: false,
+            system_proxy: false,
+            bypass_local_addresses: true,
+            system_proxy_exclusions: vec!["localhost".into(), "127.*".into(), "10.*".into(), "192.168.*".into()],
+            excluded_routes: vec![],
+            tun_enabled: true,
+            tun_stack: "mixed".into(),
+            tun_config_preset: "default".into(),
+            enable_dns_for_tun: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PingSettings {
+    pub ping_type: PingType,
+    pub proxy_mode: ProxyPingMode,
+    pub test_url: String,
+    pub max_concurrent: usize,
+    pub display_mode: PingDisplayMode,
+}
+
+impl Default for PingSettings {
+    fn default() -> Self {
+        PingSettings {
+            ping_type: PingType::Tcp,
+            proxy_mode: ProxyPingMode::Default,
+            test_url: "https://www.gstatic.com/generate_204".into(),
+            max_concurrent: 10,
+            display_mode: PingDisplayMode::Time,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub transport_mode: TransportMode,
+    pub core_backend: CoreBackend,
+    pub routing_enabled: bool,
+    pub active_routing_id: Option<String>,
+    /// 0 = Off, otherwise 15..=1440.
+    pub auto_update_interval_minutes: u32,
+    pub disallow_duplicate_servers: bool,
+    pub smart_select: bool,
+    pub active_server_id: Option<String>,
+    pub privacy_mode: bool,
+    pub solid_glass_fallback: bool,
+    pub sort_field: ServerSortField,
+    pub sort_direction: SortDirection,
+    /// `none` | `error` | `warn` | `info` | `debug`
+    pub log_level: String,
+    pub mixed_port: u16,
+    pub http_port: u16,
+    pub clash_api_port: u16,
+    pub custom_core_paths: HashMap<CoreBackend, String>,
+    pub per_app: PerAppConfig,
+    pub interface: InterfaceSettings,
+    pub tunnel: TunnelSettings,
+    pub advanced: AdvancedSettings,
+    pub ping: PingSettings,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        AppSettings {
+            transport_mode: TransportMode::TunProxy,
+            core_backend: CoreBackend::SingBox,
+            routing_enabled: true,
+            active_routing_id: Some("default".into()),
+            auto_update_interval_minutes: 360,
+            disallow_duplicate_servers: false,
+            smart_select: false,
+            active_server_id: None,
+            privacy_mode: false,
+            solid_glass_fallback: false,
+            sort_field: ServerSortField::Added,
+            sort_direction: SortDirection::Asc,
+            log_level: "info".into(),
+            mixed_port: 10808,
+            http_port: 10809,
+            clash_api_port: 19090,
+            custom_core_paths: HashMap::new(),
+            per_app: PerAppConfig::default(),
+            interface: InterfaceSettings::default(),
+            tunnel: TunnelSettings::default(),
+            advanced: AdvancedSettings::default(),
+            ping: PingSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SettingsPatch {
+    pub transport_mode: Option<TransportMode>,
+    pub core_backend: Option<CoreBackend>,
+    pub routing_enabled: Option<bool>,
+    pub auto_update_interval_minutes: Option<u32>,
+    pub disallow_duplicate_servers: Option<bool>,
+    pub smart_select: Option<bool>,
+    pub privacy_mode: Option<bool>,
+    pub solid_glass_fallback: Option<bool>,
+    pub sort_field: Option<ServerSortField>,
+    pub sort_direction: Option<SortDirection>,
+    pub log_level: Option<String>,
+    pub mixed_port: Option<u16>,
+    pub http_port: Option<u16>,
+    pub clash_api_port: Option<u16>,
+    pub custom_core_paths: Option<HashMap<CoreBackend, String>>,
+    pub per_app: Option<PerAppConfig>,
+    pub interface: Option<InterfaceSettings>,
+    pub tunnel: Option<TunnelSettings>,
+    pub advanced: Option<AdvancedSettings>,
+    pub ping: Option<PingSettings>,
+}
+
+// ───────────────────────────── persistence ─────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedState {
+    pub servers: Vec<ServerNode>,
+    pub subscriptions: Vec<Subscription>,
+    pub routing_profiles: Vec<RoutingProfile>,
+    pub settings: AppSettings,
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        PersistedState {
+            servers: vec![],
+            subscriptions: vec![],
+            routing_profiles: vec![RoutingProfile::default_profile()],
+            settings: AppSettings::default(),
+        }
+    }
+}
+
+// ───────────────────────────── runtime telemetry ─────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionInfo {
+    pub status: ConnectionStatus,
+    pub server_id: Option<String>,
+    pub server_name: Option<String>,
+    pub server_tag: Option<String>,
+    pub smart_select: bool,
+    pub mode: TransportMode,
+    pub backend: CoreBackend,
+    pub error: Option<String>,
+    pub connected_at: Option<i64>,
+}
+
+impl Default for ConnectionInfo {
+    fn default() -> Self {
+        ConnectionInfo {
+            status: ConnectionStatus::Disconnected,
+            server_id: None,
+            server_name: None,
+            server_tag: None,
+            smart_select: false,
+            mode: TransportMode::TunProxy,
+            backend: CoreBackend::SingBox,
+            error: None,
+            connected_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TrafficTick {
+    pub up_bps: u64,
+    pub down_bps: u64,
+    pub total_up: u64,
+    pub total_down: u64,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub timestamp_ms: i64,
+    pub level: String,
+    pub source: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoreBinaryInfo {
+    pub backend: CoreBackend,
+    pub available: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    /// `custom` | `downloaded` | `bundled` | `system` | `missing`
+    pub source: String,
+    pub has_tun_privilege: bool,
+    pub privilege_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoreDownloadProgress {
+    pub backend: CoreBackend,
+    /// `fetching_release` | `downloading` | `extracting` | `done` | `error`
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub version: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemAboutInfo {
+    pub app_version: String,
+    pub hwid: String,
+    pub os: String,
+    pub arch: String,
+    pub os_pretty: String,
+    pub cores: Vec<CoreBinaryInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedConfigPreview {
+    pub backend: CoreBackend,
+    pub mode: TransportMode,
+    pub primary_name: String,
+    pub primary_config: String,
+    pub secondary_name: Option<String>,
+    pub secondary_config: Option<String>,
+    pub cli_args: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledApp {
+    pub name: String,
+    pub process: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppStateSnapshot {
+    pub servers: Vec<ServerNode>,
+    pub subscriptions: Vec<Subscription>,
+    pub routing_profiles: Vec<RoutingProfile>,
+    pub settings: AppSettings,
+    pub connection: ConnectionInfo,
+    pub cores: Vec<CoreBinaryInfo>,
+    pub app_version: String,
+    pub platform: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PingResult {
+    pub id: String,
+    pub ping_ms: Option<u32>,
+    pub ping_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportReport {
+    pub servers_added: usize,
+    pub servers_total_parsed: usize,
+    pub subscription_id: Option<String>,
+    pub routing_imported: bool,
+    pub errors: Vec<String>,
+    pub summary: String,
+}

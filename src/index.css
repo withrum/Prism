@@ -1,0 +1,222 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --text-primary: #f5f5f7;
+  --text-secondary: rgba(235, 235, 245, 0.68);
+  --text-tertiary: rgba(235, 235, 245, 0.44);
+  --canvas-base: rgba(14, 15, 20, 0.86);
+  --canvas-solid: rgba(14, 15, 20, 0.96);
+  --surface-card: rgba(22, 23, 30, 0.94);
+  --surface-row: rgba(28, 30, 39, 0.92);
+  --surface-row-hover: rgba(36, 39, 50, 0.96);
+  --surface-input: rgba(16, 17, 23, 0.96);
+  --border-card: rgba(255, 255, 255, 0.08);
+  --border-row: rgba(255, 255, 255, 0.06);
+  --accent-blue: #0a84ff;
+  --accent-green: #30d158;
+  --accent-orange: #ff9f0a;
+  --accent-red: #ff453a;
+  --accent-cyan: #64d2ff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+pre,
+code,
+.selectable {
+  user-select: text;
+}
+
+/* ── Window Base Canvas (rich dark translucent, high legibility) ── */
+.prism-sheet {
+  background:
+    radial-gradient(95% 65% at 80% 10%, rgba(10, 132, 255, 0.10), transparent 58%),
+    radial-gradient(70% 50% at 15% 95%, rgba(100, 210, 255, 0.06), transparent 55%),
+    var(--canvas-base);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 24px;
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.04);
+}
+
+.prism-sheet.solid-fallback {
+  background:
+    radial-gradient(95% 65% at 80% 10%, rgba(10, 132, 255, 0.08), transparent 58%),
+    var(--canvas-solid);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .prism-sheet {
+    background: var(--canvas-solid);
+  }
+  .glass-sidebar,
+  .glass-regular,
+  .glass-clear {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(24, 26, 35, 0.98) !important;
+  }
+}
+
+/* ── Glass Layer (STRICTLY floating chrome: sidebar, orb, dropdowns, modals, toasts) ── */
+.glass-sidebar {
+  background: rgba(24, 26, 35, 0.74);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-right: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset -1px 0 0 0 rgba(255, 255, 255, 0.04);
+}
+
+.glass-regular {
+  background: rgba(28, 30, 42, 0.86);
+  backdrop-filter: blur(20px) saturate(180%) brightness(1.04);
+  -webkit-backdrop-filter: blur(20px) saturate(180%) brightness(1.04);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.05),
+    0 14px 36px -8px rgba(0, 0, 0, 0.58);
+}
+
+.glass-clear {
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(14px) saturate(200%) brightness(1.1);
+  -webkit-backdrop-filter: blur(14px) saturate(200%) brightness(1.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.06),
+    0 16px 40px -12px rgba(0, 0, 0, 0.6);
+}
+
+/* SVG displacement refraction applied to background rim only so text remains sharp */
+.glass-refraction-rim {
+  position: relative;
+  isolation: isolate;
+}
+
+.glass-refraction-rim::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.02) 45%,
+    rgba(100, 210, 255, 0.08) 100%
+  );
+  filter: url(#liquid-refraction);
+  opacity: 0.72;
+}
+
+/* ── Content Layer (Opaque / High-Contrast, NO blur) ── */
+.content-card {
+  background: var(--surface-card);
+  border: 1px solid var(--border-card);
+  border-radius: 16px;
+}
+
+.content-row {
+  background: var(--surface-row);
+  border: 1px solid var(--border-row);
+  border-radius: 12px;
+  transition: background-color 150ms ease-in-out, border-color 150ms ease-in-out;
+}
+
+.content-row:hover {
+  background: var(--surface-row-hover);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.content-row-selected {
+  background: rgba(10, 132, 255, 0.18);
+  border-color: rgba(10, 132, 255, 0.48);
+}
+
+.content-row-selected:hover {
+  background: rgba(10, 132, 255, 0.24);
+  border-color: rgba(10, 132, 255, 0.58);
+}
+
+.content-input {
+  background: var(--surface-input);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 10px;
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color 150ms ease-in-out, background-color 150ms ease-in-out;
+}
+
+.content-input:focus {
+  border-color: rgba(10, 132, 255, 0.65);
+  background: rgba(12, 13, 18, 0.98);
+}
+
+.content-pane {
+  background: rgba(16, 17, 23, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+}
+
+/* Minimum 44x44px hit target helper (DESIGN.md §4) */
+.hit-target {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* Minimalist scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
