@@ -141,6 +141,18 @@ fetch_and_extract() {
     chmod +x "$out_path"
   fi
   echo "    Installed -> $out_path"
+
+  # Copy Xray geo-assets alongside binaries when present in the archive.
+  if [[ "$repo" == "XTLS/Xray-core" ]]; then
+    for dat in geoip.dat geosite.dat; do
+      local dat_found
+      dat_found="$(find "$work" -type f -name "$dat" | head -n 1 || true)"
+      if [[ -n "$dat_found" ]]; then
+        cp -f "$dat_found" "$BIN_DIR/$dat"
+        echo "    Installed -> $BIN_DIR/$dat"
+      fi
+    done
+  fi
 }
 
 fetch_linux() {

@@ -1,72 +1,158 @@
 import { useEffect } from "react";
+import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import { AboutView } from "./components/AboutView";
 import { AddConfigModal } from "./components/AddConfigModal";
 import { ConfigPreviewModal } from "./components/ConfigPreviewModal";
+import { FluidBackdrop } from "./components/FluidBackdrop";
 import { LogsPanel } from "./components/LogsPanel";
-import { RefractionSvg } from "./components/RefractionSvg";
 import { ServersView } from "./components/ServersView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { StatisticsView } from "./components/StatisticsView";
 import { TitleBar } from "./components/TitleBar";
 import { ToastOverlay } from "./components/ToastOverlay";
+import { ExpressiveLoader } from "./components/ui/ExpressiveShape";
+import { useI18n } from "./i18n";
 import { usePrismStore } from "./store/usePrismStore";
+import { applyMaterial3Palette } from "./theme/material3";
+import { MOTION_TOKENS, resolveAppTheme } from "./lib/motion";
+
+const MIN_SCALE = 85;
+const MAX_SCALE = 150;
+const STEP_SCALE = 5;
 
 export default function App() {
   const init = usePrismStore((s) => s.init);
   const initialized = usePrismStore((s) => s.initialized);
   const activeTab = usePrismStore((s) => s.activeTab);
-  const solidFallback = usePrismStore((s) => s.snapshot?.settings.solid_glass_fallback ?? false);
-  const uiScale = usePrismStore((s) => s.snapshot?.settings.interface.ui_scale ?? 100);
+  const snapshot = usePrismStore((s) => s.snapshot);
+  const updateSettings = usePrismStore((s) => s.updateSettings);
+  const { t, lang } = useI18n();
 
+  const solidFallback = snapshot?.settings.solid_glass_fallback ?? false;
+  const iface = snapshot?.settings.interface;
+  const uiScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, iface?.ui_scale ?? 100));
+  const theme = resolveAppTheme(iface?.theme);
+  const tokens = MOTION_TOKENS[theme];
+  const themeMode = iface?.theme_mode === "light" ? "light" : "dark";
+  const accentColor = iface?.accent_color || "#7c6cf7";
+
+  // Strictly guarded mount for React StrictMode so Tauri event listeners never duplicate.
   useEffect(() => {
+    let cancelled = false;
     let cleanup: (() => void) | undefined;
     init().then((fn) => {
-      cleanup = fn;
+      if (cancelled) fn();
+      else cleanup = fn;
     });
     return () => {
+      cancelled = true;
       cleanup?.();
     };
   }, [init]);
 
-  const zoom = Math.min(1.5, Math.max(1.0, uiScale / 100));
+  // Apply root theme, mode, Material 3 dynamic palette, language & real rem UI scale.
+  useEffect(() => {
+    const html = document.documentElement;
+    html.dataset.theme = theme;
+    html.dataset.mode = themeMode;
+    html.lang = lang;
+    applyMaterial3Palette(accentColor, themeMode);
+  }, [theme, themeMode, accentColor, lang]);
+
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${(16 * uiScale) / 100}px`;
+  }, [uiScale]);
+
+  // Global scale shortcuts: Ctrl + = / +, Ctrl + -, Ctrl + 0, Ctrl + Wheel
+  useEffect(() => {
+    if (!iface) return;
+    const applyScale = (next: number) => {
+      const clamped = Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(next / STEP_SCALE) * STEP_SCALE));
+      if (clamped === uiScale) return;
+      void updateSettings({ interface: { ...iface, ui_scale: clamped } });
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        applyScale(uiScale + STEP_SCALE);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        applyScale(uiScale - STEP_SCALE);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        applyScale(100);
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      applyScale(uiScale + (e.deltaY < 0 ? STEP_SCALE : -STEP_SCALE));
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, [iface, uiScale, updateSettings]);
 
   return (
-    <div className="h-screen w-screen bg-transparent p-0" style={{ fontSize: `${Math.round(13 * zoom)}px` }}>
-      <RefractionSvg />
-      <div
-        className={`prism-sheet flex h-full w-full flex-col overflow-hidden ${
-          solidFallback ? "solid-fallback" : ""
-        }`}
-      >
-        <TitleBar />
+    <MotionConfig reducedMotion="user">
+      <div className="h-screen w-screen bg-transparent p-0">
+        <div
+          className={`prism-sheet flex h-full w-full flex-col overflow-hidden ${
+            solidFallback ? "solid-fallback" : ""
+          }`}
+        >
+          {theme === "liquid-fluid" && !solidFallback && <FluidBackdrop />}
 
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <Sidebar />
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
+            <TitleBar />
 
-          <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5">
-            {!initialized ? (
-              <div className="flex flex-1 items-center justify-center text-[12px] text-ink-3">
-                Loading Prism…
-              </div>
-            ) : activeTab === "servers" ? (
-              <ServersView />
-            ) : activeTab === "settings" ? (
-              <SettingsView />
-            ) : activeTab === "statistics" ? (
-              <StatisticsView />
-            ) : activeTab === "logs" ? (
-              <LogsPanel />
-            ) : (
-              <AboutView />
-            )}
-          </main>
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <Sidebar />
+
+              <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4">
+                {!initialized ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 text-xs text-ink-3">
+                    <ExpressiveLoader size={32} color="var(--accent)" />
+                    <span>{t.loading}</span>
+                  </div>
+                ) : (
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={activeTab}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={tokens.effectsFast}
+                      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+                    >
+                      {activeTab === "servers" ? (
+                        <ServersView />
+                      ) : activeTab === "settings" ? (
+                        <SettingsView />
+                      ) : activeTab === "statistics" ? (
+                        <StatisticsView />
+                      ) : activeTab === "logs" ? (
+                        <LogsPanel />
+                      ) : (
+                        <AboutView />
+                      )}
+                    </motion.div>
+                  </AnimatePresence>
+                )}
+              </main>
+            </div>
+          </div>
         </div>
-      </div>
 
-      <AddConfigModal />
-      <ConfigPreviewModal />
-      <ToastOverlay />
-    </div>
+        <AddConfigModal />
+        <ConfigPreviewModal />
+        <ToastOverlay />
+      </div>
+    </MotionConfig>
   );
 }

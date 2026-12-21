@@ -1,4 +1,5 @@
 //! Real latency probing: TCP connect, ICMP ping, and proxy HTTP GET/HEAD tests.
+//! Always reports the actual `ping_method` executed so the UI never misleads the user.
 
 use crate::models::*;
 use std::sync::Arc;
@@ -25,11 +26,7 @@ pub async fn probe(host: &str, port: u16, protocol: ProtocolKind) -> Result<u32,
     match res {
         Ok(Ok(_)) => Ok(ms),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            if protocol.is_tcp() {
-                Err("Connection refused".into())
-            } else {
-                Ok(ms)
-            }
+            if protocol.is_tcp() { Err("Connection refused".into()) } else { Ok(ms) }
         }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => {
@@ -58,11 +55,7 @@ pub async fn probe_icmp(host: &str) -> Result<u32, String> {
 
         let text = String::from_utf8_lossy(&out.stdout);
         parse_icmp_ms(&text).ok_or_else(|| {
-            if out.status.success() {
-                "ICMP ok (no RTT parsed)".into()
-            } else {
-                "ICMP timeout".into()
-            }
+            if out.status.success() { "ICMP ok (no RTT parsed)".into() } else { "ICMP timeout".into() }
         })
     })
     .await
@@ -120,8 +113,18 @@ pub async fn probe_via_proxy(
 
 pub async fn ping_server(host: &str, port: u16, protocol: ProtocolKind) -> PingResult {
     match probe(host, port, protocol).await {
-        Ok(ms) => PingResult { id: String::new(), ping_ms: Some(ms), ping_error: None },
-        Err(e) => PingResult { id: String::new(), ping_ms: None, ping_error: Some(e) },
+        Ok(ms) => PingResult {
+            id: String::new(),
+            ping_ms: Some(ms),
+            ping_error: None,
+            ping_method: Some("tcp".into()),
+        },
+        Err(e) => PingResult {
+            id: String::new(),
+            ping_ms: None,
+            ping_error: Some(e),
+            ping_method: Some("tcp".into()),
+        },
     }
 }
 
@@ -132,25 +135,49 @@ pub async fn ping_server_with_settings(
     ping_settings: &PingSettings,
     active_proxy_port: Option<u16>,
 ) -> PingResult {
-    let res = match ping_settings.ping_type {
-        PingType::Icmp => probe_icmp(host).await,
-        PingType::ProxyGet | PingType::ProxyHead => {
+    let (res, method) = match ping_settings.ping_type {
+        PingType::Icmp => (probe_icmp(host).await, "icmp"),
+        PingType::ProxyGet => {
             if let Some(p) = active_proxy_port {
-                probe_via_proxy(&ping_settings.test_url, p, ping_settings.ping_type, ping_settings.proxy_mode).await
+                (
+                    probe_via_proxy(&ping_settings.test_url, p, PingType::ProxyGet, ping_settings.proxy_mode).await,
+                    "proxy_get",
+                )
             } else {
-                probe(host, port, protocol).await
+                // Honest fallback: report `"tcp"` method instead of pretending it was an HTTP GET through the tunnel.
+                (probe(host, port, protocol).await, "tcp")
+            }
+        }
+        PingType::ProxyHead => {
+            if let Some(p) = active_proxy_port {
+                (
+                    probe_via_proxy(&ping_settings.test_url, p, PingType::ProxyHead, ping_settings.proxy_mode).await,
+                    "proxy_head",
+                )
+            } else {
+                (probe(host, port, protocol).await, "tcp")
             }
         }
         PingType::Tcp => {
             if matches!(ping_settings.proxy_mode, ProxyPingMode::Double) {
                 let _ = probe(host, port, protocol).await;
             }
-            probe(host, port, protocol).await
+            (probe(host, port, protocol).await, "tcp")
         }
     };
     match res {
-        Ok(ms) => PingResult { id: String::new(), ping_ms: Some(ms), ping_error: None },
-        Err(e) => PingResult { id: String::new(), ping_ms: None, ping_error: Some(e) },
+        Ok(ms) => PingResult {
+            id: String::new(),
+            ping_ms: Some(ms),
+            ping_error: None,
+            ping_method: Some(method.into()),
+        },
+        Err(e) => PingResult {
+            id: String::new(),
+            ping_ms: None,
+            ping_error: Some(e),
+            ping_method: Some(method.into()),
+        },
     }
 }
 
@@ -214,6 +241,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn proxy_get_without_active_tunnel_reports_honest_tcp_method() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let _ = l.accept().await;
+            }
+        });
+        let mut ps = PingSettings::default();
+        ps.ping_type = PingType::ProxyGet;
+        let res = ping_server_with_settings("127.0.0.1", port, ProtocolKind::Vless, &ps, None).await;
+        assert!(res.ping_ms.is_some());
+        assert_eq!(res.ping_method.as_deref(), Some("tcp"));
+    }
+
+    #[tokio::test]
     async fn closed_port_semantics() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -266,9 +309,11 @@ mod tests {
             address: "h".into(),
             port: 1,
             raw_uri: String::new(),
+            raw_json: None,
             config: ProtocolConfig::Trojan(TrojanConfig::default()),
             ping_ms: p,
             ping_error: None,
+            ping_method: None,
             last_pinged_at: None,
             added_at: 0,
         };

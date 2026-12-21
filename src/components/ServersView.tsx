@@ -14,17 +14,19 @@ import {
   Download,
   FileCode2,
   Globe,
-  Loader2,
+  Info,
   Lock,
   MoreHorizontal,
   Plus,
-  Power,
   RefreshCw,
   Search,
+  Shield,
   Sparkles,
   Trash2,
   Wifi,
 } from "lucide-react";
+import { useI18n } from "../i18n";
+import { formatBackendMessage } from "../lib/errors";
 import {
   extractFlag,
   formatBytes,
@@ -36,16 +38,12 @@ import {
   maskSensitive,
   pingTone,
   protocolTag,
-  transportLabel,
 } from "../lib/format";
 import { usePrismStore } from "../store/usePrismStore";
+import { useAppTheme, useMotionTokens } from "../lib/motion";
 import type { CoreBackend, ServerNode, ServerSortField, Subscription, TransportMode } from "../types/prism";
-
-const MODES: { id: TransportMode; label: string; desc: string }[] = [
-  { id: "tun_proxy", label: "Mixed", desc: "TUN + Proxy" },
-  { id: "proxy_only", label: "Proxy", desc: "SOCKS5 / HTTP only" },
-  { id: "tun_only", label: "TUN", desc: "System tunnel only" },
-];
+import { ConnectHeroButton } from "./ui/ConnectHeroButton";
+import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/ExpressiveShape";
 
 const CORES: { id: CoreBackend; label: string }[] = [
   { id: "sing-box", label: "Sing-box" },
@@ -75,7 +73,12 @@ export function ServersView() {
   const openConfigPreview = usePrismStore((s) => s.openConfigPreview);
   const setActiveTab = usePrismStore((s) => s.setActiveTab);
   const downloadCore = usePrismStore((s) => s.downloadCore);
+  const setupLinuxPrivileges = usePrismStore((s) => s.setupLinuxPrivileges);
+  const isSettingUpPrivileges = usePrismStore((s) => s.isSettingUpPrivileges);
   const pushToast = usePrismStore((s) => s.pushToast);
+  const { t } = useI18n();
+  const theme = useAppTheme();
+  const tokens = useMotionTokens();
 
   const [query, setQuery] = useState("");
   const [listMenuOpen, setListMenuOpen] = useState(false);
@@ -89,16 +92,34 @@ export function ServersView() {
 
   useEffect(() => {
     if (!isConnected) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
   }, [isConnected]);
 
   if (!snapshot) return null;
-  const { servers, subscriptions, settings, connection, cores } = snapshot;
+  const { servers, subscriptions, settings, connection, cores, platform } = snapshot;
   const privacy = settings.privacy_mode;
   const sortField = settings.sort_field;
   const sortDir = settings.sort_direction;
   const pingDisplay = settings.ping.display_mode;
+
+  const modes: { id: TransportMode; label: string; desc: string }[] = [
+    { id: "tun_proxy", label: t.servers.modeMixed, desc: t.servers.modeMixedDesc },
+    { id: "proxy_only", label: t.servers.modeProxy, desc: t.servers.modeProxyDesc },
+    { id: "tun_only", label: t.servers.modeTun, desc: t.servers.modeTunDesc },
+  ];
+
+  const modeLabel = (m: TransportMode) =>
+    m === "tun_proxy" ? t.servers.modeMixed : m === "proxy_only" ? t.servers.modeProxy : t.servers.modeTun;
+
+  const sortLabel = (f: ServerSortField) =>
+    f === "added"
+      ? t.servers.sortAdded
+      : f === "name"
+        ? t.servers.sortName
+        : f === "ping"
+          ? t.servers.sortPing
+          : t.servers.sortProtocol;
 
   const sortServers = (list: ServerNode[]) => {
     const dir = sortDir === "asc" ? 1 : -1;
@@ -136,9 +157,7 @@ export function ServersView() {
       }),
     );
     const manual = sortServers(servers.filter((s) => s.subscription_id === null && matchSearch(s)));
-    if (manual.length > 0 || (subscriptions.length === 0 && servers.length === 0)) {
-      if (manual.length > 0) groups.push({ key: "manual", sub: null, items: manual });
-    }
+    if (manual.length > 0) groups.push({ key: "manual", sub: null, items: manual });
     return groups;
   }, [servers, subscriptions, q, sortField, sortDir]);
 
@@ -146,21 +165,23 @@ export function ServersView() {
     ? [...servers].filter((s) => s.ping_ms !== null).sort((a, b) => (a.ping_ms ?? 9e9) - (b.ping_ms ?? 9e9))[0] ?? servers[0]
     : servers.find((s) => s.id === settings.active_server_id) ?? servers[0];
 
-  const selectedCoreInfo = cores.find((c) => c.backend === settings.core_backend);
+  const activeUsesXhttp =
+    activeServer?.config.kind === "vless" || activeServer?.config.kind === "trojan"
+      ? activeServer.config.transport.network === "xhttp"
+      : false;
+  const effectiveCorePreview: CoreBackend =
+    settings.core_backend === "sing-box" && (activeUsesXhttp || Boolean(activeServer?.raw_json))
+      ? "xray"
+      : settings.core_backend;
+
+  const selectedCoreInfo = cores.find((c) => c.backend === effectiveCorePreview);
   const connecting = connection.status === "connecting" || isConnecting;
-  const accentColor = isConnected
-    ? "#30D158"
-    : connecting
-      ? "#FF9F0A"
-      : connection.status === "error"
-        ? "#FF453A"
-        : "#0A84FF";
 
   const handleSort = (field: ServerSortField) => {
     if (sortField === field) {
-      updateSettings({ sort_direction: sortDir === "asc" ? "desc" : "asc" });
+      updateSettings({ sort_direction: sortDir === "asc" ? "desc" : "asc" }, true);
     } else {
-      updateSettings({ sort_field: field, sort_direction: "asc" });
+      updateSettings({ sort_field: field, sort_direction: "asc" }, true);
     }
     setListMenuOpen(false);
   };
@@ -174,43 +195,42 @@ export function ServersView() {
   const allGroupIds = grouped.map((g) => g.key);
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_310px]">
-      {/* ── LEFT COLUMN: Search + Collapsible Subscription Cards & Server Rows ── */}
-      <div className="flex min-h-0 flex-col gap-3">
-        {/* Search & actions bar */}
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
+    <div className="grid h-full min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_19.5rem] lg:grid-rows-[minmax(0,1fr)]">
+      {/* ── LEFT COLUMN: Search + Scrollable Subscription Cards & Server Rows ── */}
+      <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search servers..."
-              className="content-input h-[44px] w-full pl-10 pr-3 text-[13px] placeholder:text-ink-3"
+              placeholder={t.servers.searchPlaceholder}
+              className="content-input h-11 w-full pl-10 pr-3 text-[0.8125rem] placeholder:text-ink-3"
             />
           </div>
 
           <motion.button
-            whileTap={{ scale: 0.95 }}
+            whileTap={{ scale: 0.94, transition: tokens.spatialFast }}
             disabled={isPingingAll || servers.length === 0}
             onClick={() => pingAll(null)}
-            title="Ping all servers"
-            aria-label="Ping all servers"
-            className="hit-target flex items-center justify-center rounded-[12px] border border-white/10 bg-[#1C1E27]/95 text-ink-2 hover:bg-[#242732] hover:text-[#30D158] disabled:opacity-40"
+            title={t.servers.pingAll}
+            aria-label={t.servers.pingAll}
+            className="hit-target flex h-11 w-11 shrink-0 items-center justify-center rounded-row border border-line bg-surface-row text-ink-2 transition-colors hover:bg-surface-row-hover hover:text-[var(--sem-green)] disabled:opacity-40"
           >
             {isPingingAll ? (
-              <Loader2 className="h-4 w-4 animate-spin text-[#0A84FF]" />
+              <ExpressiveLoader size={18} color="var(--accent)" />
             ) : (
               <Activity className="h-4 w-4" strokeWidth={1.85} />
             )}
           </motion.button>
 
-          <div className="relative">
+          <div className="relative shrink-0">
             <motion.button
-              whileTap={{ scale: 0.95 }}
+              whileTap={{ scale: 0.94 }}
               onClick={() => setListMenuOpen((v) => !v)}
-              title="List options"
-              aria-label="List options"
-              className="hit-target flex items-center justify-center rounded-[12px] border border-white/10 bg-[#1C1E27]/95 text-ink-2 hover:bg-[#242732] hover:text-ink"
+              title={t.servers.listOptions}
+              aria-label={t.servers.listOptions}
+              className="hit-target flex h-11 w-11 items-center justify-center rounded-row border border-line bg-surface-row text-ink-2 transition-colors hover:bg-surface-row-hover hover:text-ink"
             >
               <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
             </motion.button>
@@ -220,56 +240,74 @@ export function ServersView() {
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setListMenuOpen(false)} />
                   <motion.div
-                    initial={{ opacity: 0, y: 4, scale: 0.97 }}
+                    initial={{ opacity: 0, y: 4, scale: 0.96 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 4, scale: 0.97 }}
-                    transition={{ duration: 0.14 }}
-                    className="glass-regular absolute right-0 top-[50px] z-40 flex w-[200px] flex-col rounded-[14px] p-1.5"
+                    exit={{ opacity: 0, y: 4, scale: 0.96 }}
+                    transition={tokens.effectsFast}
+                    className="prism-surface-floating absolute right-0 top-12 z-40 flex w-52 flex-col rounded-card p-1.5"
                   >
-                    <span className="px-2.5 py-1 text-[11px] font-medium text-ink-3">Sort by</span>
-                    {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => (
-                      <button
-                        key={f}
-                        onClick={() => handleSort(f)}
-                        className="flex h-[36px] items-center justify-between rounded-[8px] px-2.5 text-[12px] capitalize text-ink hover:bg-white/[0.08]"
-                      >
-                        <span>{f}</span>
-                        {sortField === f && (
-                          <span className="text-[11px] text-[#64D2FF]">{sortDir === "asc" ? "↑" : "↓"}</span>
-                        )}
-                      </button>
-                    ))}
-                    <div className="my-1 h-px bg-white/10" />
+                    <span className="px-2.5 py-1 text-[0.6875rem] font-medium text-ink-3">
+                      {t.servers.sortBy}
+                    </span>
+                    {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => {
+                      const active = sortField === f;
+                      return (
+                        <button
+                          key={f}
+                          onClick={() => handleSort(f)}
+                          className={`relative flex h-9 items-center justify-between overflow-hidden rounded-lg px-2.5 text-[0.75rem] transition-colors ${
+                            active
+                              ? "text-[var(--accent-on-soft)]"
+                              : "text-ink hover:bg-surface-hover"
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="sort-active-pill"
+                              transition={tokens.spatialFast}
+                              className="absolute inset-0 rounded-lg bg-accent-soft"
+                            />
+                          )}
+                          <span className="relative z-10">{sortLabel(f)}</span>
+                          {active && (
+                            <span className="relative z-10 text-[0.6875rem] font-semibold">
+                              {sortDir === "asc" ? "↑" : "↓"}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <div className="my-1 h-px bg-line-subtle" />
                     <button
                       onClick={() => {
                         setAllSubsCollapsed(allGroupIds, true);
                         setListMenuOpen(false);
                       }}
-                      className="flex h-[36px] items-center rounded-[8px] px-2.5 text-[12px] text-ink hover:bg-white/[0.08]"
+                      className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
-                      Collapse all
+                      {t.servers.collapseAll}
                     </button>
                     <button
                       onClick={() => {
                         setAllSubsCollapsed(allGroupIds, false);
                         setListMenuOpen(false);
                       }}
-                      className="flex h-[36px] items-center rounded-[8px] px-2.5 text-[12px] text-ink hover:bg-white/[0.08]"
+                      className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
-                      Expand all
+                      {t.servers.expandAll}
                     </button>
                     <button
                       onClick={() => {
                         selectServer(null, !settings.smart_select);
                         setListMenuOpen(false);
                       }}
-                      className="flex h-[36px] items-center justify-between rounded-[8px] px-2.5 text-[12px] text-ink hover:bg-white/[0.08]"
+                      className="flex h-9 items-center justify-between rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
                       <span className="flex items-center gap-1.5">
-                        <Sparkles className="h-3.5 w-3.5 text-[#64D2FF]" />
-                        Smart Select
+                        <Sparkles className="h-3.5 w-3.5 text-accent-2" />
+                        {t.servers.smartSelect}
                       </span>
-                      {settings.smart_select && <Check className="h-3.5 w-3.5 text-[#64D2FF]" />}
+                      {settings.smart_select && <Check className="h-3.5 w-3.5 text-accent-2" />}
                     </button>
                   </motion.div>
                 </>
@@ -278,33 +316,31 @@ export function ServersView() {
           </div>
         </div>
 
-        {/* Scrollable Subscription & Server Cards */}
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
+        {/* CRITICAL FIX: shrink-0 on every card inside flex-col overflow-y-auto prevents clipping past #8! */}
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-2">
           {servers.length === 0 && subscriptions.length === 0 ? (
-            <div className="content-card flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#0A84FF]/15 text-[#0A84FF]">
-                <Globe className="h-6 w-6" strokeWidth={1.75} />
-              </div>
-              <p className="text-[15px] font-semibold text-ink">No configurations yet</p>
-              <p className="max-w-[360px] text-[12px] text-ink-2">
-                Add a real subscription URL, VLESS / Hysteria2 / Trojan / WireGuard link, or AmneziaWG config to get started.
-              </p>
+            <div className="content-card flex flex-1 shrink-0 flex-col items-center justify-center gap-3 p-8 text-center">
+              <ExpressiveShapeBadge shape="cookie9" size={64}>
+                <Globe className="h-7 w-7" strokeWidth={1.85} />
+              </ExpressiveShapeBadge>
+              <p className="text-[0.9375rem] font-semibold text-ink">{t.servers.emptyTitle}</p>
+              <p className="max-w-[22.5rem] text-[0.75rem] text-ink-2">{t.servers.emptyHint}</p>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                 <motion.button
                   whileTap={{ scale: 0.95 }}
                   onClick={() => setAddModalOpen(true)}
-                  className="inline-flex h-[44px] items-center gap-2 rounded-full border border-[#0A84FF]/50 bg-[#0A84FF]/25 px-5 text-[12px] font-semibold text-ink hover:bg-[#0A84FF]/35"
+                  className="inline-flex h-11 items-center gap-2 rounded-full border border-accent-border bg-accent-soft px-5 text-[0.75rem] font-semibold text-ink hover:opacity-90"
                 >
                   <Plus className="h-4 w-4" />
-                  Add Configuration
+                  {t.servers.addConfig}
                 </motion.button>
                 <motion.button
                   whileTap={{ scale: 0.95 }}
                   onClick={importFromClipboard}
-                  className="inline-flex h-[44px] items-center gap-2 rounded-full border border-white/12 bg-white/[0.06] px-5 text-[12px] font-medium text-ink hover:bg-white/[0.11]"
+                  className="inline-flex h-11 items-center gap-2 rounded-full border border-line bg-surface-subtle px-5 text-[0.75rem] font-medium text-ink hover:bg-surface-hover"
                 >
                   <ClipboardPaste className="h-4 w-4" />
-                  Paste from Clipboard
+                  {t.servers.pasteClipboard}
                 </motion.button>
               </div>
             </div>
@@ -317,37 +353,43 @@ export function ServersView() {
               const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
 
               return (
-                <div key={key} className="content-card flex flex-col overflow-hidden">
-                  {/* Subscription / Group Header */}
+                <div key={key} className="content-card flex shrink-0 flex-col overflow-hidden">
+                  {/* Subscription header */}
                   <div className="flex items-start justify-between gap-2 px-4 py-3">
                     <button
                       onClick={() => toggleSubCollapsed(key)}
                       className="flex min-w-0 flex-1 items-start gap-2 text-left"
                     >
-                      {isCollapsed ? (
-                        <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-ink-3" />
-                      ) : (
-                        <ChevronDown className="mt-1 h-4 w-4 shrink-0 text-ink-3" />
-                      )}
+                      <motion.span
+                        animate={{ rotate: isCollapsed ? -90 : 0 }}
+                        transition={{ duration: 0.18 }}
+                        className="mt-1 shrink-0 text-ink-3"
+                      >
+                        <ChevronDown className="h-4 w-4" />
+                      </motion.span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-[14px] font-semibold text-ink">
-                            {sub ? maskSensitive(sub.name, privacy, "Hidden Subscription") : "Manual Servers"}
+                          <span className="truncate text-[0.875rem] font-semibold text-ink">
+                            {sub ? maskSensitive(sub.name, privacy, t.servers.hiddenSubscription) : t.servers.manualGroup}
                           </span>
-                          <span className="rounded-[6px] bg-white/[0.07] px-1.5 py-0.5 text-[11px] font-medium text-ink-2">
+                          <span className="rounded-tag bg-surface-subtle px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-2">
                             {items.length}
                           </span>
                           {sub?.hide_settings && (
-                            <span title="Server settings locked" className="text-ink-3">
+                            <span title={t.servers.lockedHint} className="text-ink-3">
                               <Lock className="h-3.5 w-3.5" />
                             </span>
                           )}
                         </div>
                         {sub && (
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-3">
-                            <span>Updated {formatRelativeTime(sub.last_updated_at)}</span>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.6875rem] text-ink-3">
+                            <span>
+                              {t.servers.updated} {formatRelativeTime(sub.last_updated_at, t.servers.never)}
+                            </span>
                             <span>·</span>
-                            <span>Auto-update: {formatInterval(settings.auto_update_interval_minutes)}</span>
+                            <span>
+                              {t.servers.autoUpdate}: {formatInterval(settings.auto_update_interval_minutes, t.servers.off)}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -357,26 +399,28 @@ export function ServersView() {
                       <div className="relative flex shrink-0 items-center">
                         <button
                           onClick={() => handleRefreshSub(sub.id)}
-                          title="Refresh subscription"
-                          aria-label="Refresh subscription"
-                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-ink"
+                          title={t.servers.refreshSub}
+                          aria-label={t.servers.refreshSub}
+                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
                         >
-                          <RefreshCw
-                            className={`h-4 w-4 ${refreshingSubId === sub.id ? "animate-spin text-[#0A84FF]" : ""}`}
-                          />
+                          {refreshingSubId === sub.id ? (
+                            <ExpressiveLoader size={16} color="var(--accent)" />
+                          ) : (
+                            <RefreshCw className="h-4 w-4" />
+                          )}
                         </button>
                         <button
                           onClick={() => pingAll(sub.id)}
-                          title="Ping subscription servers"
-                          aria-label="Ping subscription servers"
-                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-[#30D158]"
+                          title={t.servers.pingSub}
+                          aria-label={t.servers.pingSub}
+                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-[var(--sem-green)]"
                         >
                           <Activity className="h-4 w-4" />
                         </button>
                         <button
                           onClick={() => setSubMenuId(subMenuId === sub.id ? null : sub.id)}
-                          aria-label="Subscription menu"
-                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-ink"
+                          aria-label={t.servers.subMenu}
+                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
                         >
                           <MoreHorizontal className="h-4 w-4" />
                         </button>
@@ -386,29 +430,29 @@ export function ServersView() {
                             <>
                               <div className="fixed inset-0 z-30" onClick={() => setSubMenuId(null)} />
                               <motion.div
-                                initial={{ opacity: 0, y: 4, scale: 0.97 }}
+                                initial={{ opacity: 0, y: 4, scale: 0.96 }}
                                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: 4, scale: 0.97 }}
-                                transition={{ duration: 0.14 }}
-                                className="glass-regular absolute right-0 top-[46px] z-40 flex w-[170px] flex-col rounded-[12px] p-1.5"
+                                exit={{ opacity: 0, y: 4, scale: 0.96 }}
+                                transition={tokens.effectsFast}
+                                className="prism-surface-floating absolute right-0 top-11 z-40 flex w-44 flex-col rounded-row p-1.5"
                               >
                                 <button
                                   onClick={() => {
                                     setSubMenuId(null);
                                     setActiveTab("settings", "subscriptions");
                                   }}
-                                  className="flex h-[36px] items-center rounded-[8px] px-2.5 text-[12px] text-ink hover:bg-white/[0.08]"
+                                  className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                                 >
-                                  Settings
+                                  {t.servers.subSettings}
                                 </button>
                                 <button
                                   onClick={() => {
                                     setSubMenuId(null);
                                     deleteSubscription(sub.id);
                                   }}
-                                  className="flex h-[36px] items-center rounded-[8px] px-2.5 text-[12px] text-[#FF8A80] hover:bg-[#FF453A]/15"
+                                  className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-[var(--sem-red-fg)] hover:bg-[var(--sem-red-soft)]"
                                 >
-                                  Delete
+                                  {t.servers.delete}
                                 </button>
                               </motion.div>
                             </>
@@ -418,157 +462,186 @@ export function ServersView() {
                     )}
                   </div>
 
-                  {/* Traffic bar + expiry + announce banner */}
                   {sub && (ui || sub.announce || sub.last_error) && (
-                    <div className="flex flex-col gap-2 border-t border-white/[0.05] px-4 py-2.5">
+                    <div className="flex flex-col gap-2 border-t border-line-subtle px-4 py-2.5">
                       {ui && (
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between text-[11px] text-ink-2">
-                            <span className="font-mono">
+                          <div className="flex items-center justify-between text-[0.6875rem] text-ink-2">
+                            <span className="font-mono tabular-nums">
                               {formatBytes(used)} / {total > 0 ? formatBytes(total) : "∞"}
                             </span>
-                            <span>Expires: {formatExpire(ui.expire)}</span>
+                            <span className="tabular-nums">
+                              {t.servers.expires}: {formatExpire(ui.expire)}
+                            </span>
                           </div>
                           {total > 0 && (
-                            <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.09]">
-                              <div
-                                className="h-full rounded-full transition-all"
-                                style={{
-                                  width: `${pct}%`,
-                                  backgroundColor: pct > 90 ? "#FF453A" : pct > 70 ? "#FF9F0A" : "#0A84FF",
-                                }}
-                              />
-                            </div>
+                            <WavyProgress
+                              percent={pct}
+                              theme={theme}
+                              color={
+                                pct > 90 ? "var(--sem-red)" : pct > 70 ? "var(--sem-orange)" : "var(--accent)"
+                              }
+                            />
                           )}
                         </div>
                       )}
                       {sub.announce && (
-                        <div className="rounded-[8px] border border-[#64D2FF]/20 bg-[#64D2FF]/10 px-2.5 py-1.5 text-[11px] text-[#A8E5FF]">
+                        <div className="badge-info break-words rounded-lg px-2.5 py-1.5 text-[0.6875rem] [overflow-wrap:anywhere]">
                           {sub.announce}
                         </div>
                       )}
                       {sub.last_error && (
-                        <div className="selectable rounded-[8px] border border-[#FF453A]/30 bg-[#FF453A]/10 px-2.5 py-1.5 text-[11px] text-[#FF8A80]">
-                          {sub.last_error}
+                        <div className="badge-error selectable break-words rounded-lg px-2.5 py-1.5 text-[0.6875rem] [overflow-wrap:anywhere]">
+                          {formatBackendMessage(sub.last_error, t)}
                         </div>
                       )}
                     </div>
                   )}
 
-                  {/* Server rows */}
-                  {!isCollapsed && (
-                    <div className="flex flex-col gap-1.5 border-t border-white/[0.05] p-2.5">
-                      {items.length === 0 ? (
-                        <p className="py-3 text-center text-[11px] text-ink-3">No matching servers.</p>
-                      ) : (
-                        items.map((srv, idx) => {
-                          const isSelected = !settings.smart_select && settings.active_server_id === srv.id;
-                          const isPinging = pingingIds.has(srv.id);
-                          const { flag, label } = extractFlag(srv.name);
-                          const locked = sub?.hide_settings ?? false;
-                          const tone = pingTone(srv.ping_ms, srv.ping_error);
-                          const pingColor =
-                            tone === "green"
-                              ? "#30D158"
-                              : tone === "orange"
-                                ? "#FF9F0A"
-                                : tone === "red"
-                                  ? "#FF453A"
-                                  : "rgba(235,235,245,0.45)";
+                  <AnimatePresence initial={false}>
+                    {!isCollapsed && (
+                      <motion.div
+                        key="body"
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ height: tokens.spatialDefault, opacity: tokens.effectsFast }}
+                        className="overflow-hidden border-t border-line-subtle"
+                      >
+                        <div className="m3-group-list p-2.5">
+                          {items.length === 0 ? (
+                            <p className="py-3 text-center text-[0.6875rem] text-ink-3">
+                              {t.servers.noMatching}
+                            </p>
+                          ) : (
+                            items.map((srv, idx) => {
+                              const isSelected = !settings.smart_select && settings.active_server_id === srv.id;
+                              const isPinging = pingingIds.has(srv.id);
+                              const { flag, label } = extractFlag(srv.name);
+                              const locked = sub?.hide_settings ?? false;
+                              const tone = pingTone(srv.ping_ms, srv.ping_error);
+                              const pingColor =
+                                tone === "green"
+                                  ? "var(--sem-green-fg)"
+                                  : tone === "orange"
+                                    ? "var(--sem-orange-fg)"
+                                    : tone === "red"
+                                      ? "var(--sem-red-fg)"
+                                      : "var(--text-tertiary)";
+                              const methodBadge =
+                                srv.ping_method === "proxy_get"
+                                  ? "GET"
+                                  : srv.ping_method === "proxy_head"
+                                    ? "HEAD"
+                                    : srv.ping_method === "icmp"
+                                      ? "ICMP"
+                                      : srv.ping_method === "tcp"
+                                        ? "TCP"
+                                        : null;
 
-                          return (
-                            <div
-                              key={srv.id}
-                              onClick={() => selectServer(srv.id, false)}
-                              className={`content-row group flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 ${
-                                isSelected ? "content-row-selected" : ""
-                              }`}
-                            >
-                              <div className="flex min-w-0 flex-1 items-center gap-3">
-                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.07] text-[15px]">
-                                  {privacy ? (
-                                    <Globe className="h-4 w-4 text-ink-2" />
-                                  ) : flag ? (
-                                    flag
-                                  ) : (
-                                    <Globe className="h-4 w-4 text-[#64D2FF]" strokeWidth={1.85} />
-                                  )}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                  <div className="truncate text-[13px] font-medium text-ink">
-                                    {maskSensitive(label, privacy, `Server #${idx + 1}`)}
-                                  </div>
-                                  <div className="truncate font-mono text-[11px] text-ink-3">
-                                    {protocolTag(srv)}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex shrink-0 items-center gap-1">
+                              return (
                                 <div
-                                  className="hidden items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 sm:flex"
-                                  onClick={(e) => e.stopPropagation()}
+                                  key={srv.id}
+                                  onClick={() => selectServer(srv.id, false)}
+                                  className={`m3-group-item group flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 active:scale-[0.99] ${
+                                    isSelected ? "m3-group-item-selected" : ""
+                                  }`}
                                 >
-                                  <button
-                                    onClick={() => pingServer(srv.id)}
-                                    title="Ping"
-                                    className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-[#30D158]"
-                                  >
-                                    <Activity className="h-3.5 w-3.5" />
-                                  </button>
-                                  {!locked && (
-                                    <>
-                                      <button
-                                        onClick={() => openConfigPreview(srv.id)}
-                                        title="Inspect config"
-                                        className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-ink"
-                                      >
-                                        <FileCode2 className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        onClick={async () => {
-                                          await writeText(srv.raw_uri);
-                                          pushToast("success", "URI copied");
-                                        }}
-                                        title="Copy URI"
-                                        className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-ink"
-                                      >
-                                        <Copy className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        onClick={() => deleteServer(srv.id)}
-                                        title="Delete"
-                                        className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-[#FF453A]/15 hover:text-[#FF453A]"
-                                      >
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
+                                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-subtle text-[0.9375rem]">
+                                      {privacy ? (
+                                        <Globe className="h-4 w-4 text-ink-2" />
+                                      ) : flag ? (
+                                        flag
+                                      ) : (
+                                        <Globe className="h-4 w-4 text-accent-2" strokeWidth={1.85} />
+                                      )}
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="truncate text-[0.8125rem] font-medium text-ink">
+                                        {maskSensitive(label, privacy, `${t.servers.serverMask} #${idx + 1}`)}
+                                      </div>
+                                      <div className="truncate font-mono text-[0.6875rem] text-ink-3">
+                                        {protocolTag(srv)}
+                                      </div>
+                                    </div>
+                                  </div>
 
-                                <span
-                                  title={srv.ping_error ?? undefined}
-                                  className="inline-flex min-w-[54px] items-center justify-end font-mono text-[11px] font-medium"
-                                  style={{ color: pingColor }}
-                                >
-                                  {isPinging ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0A84FF]" />
-                                  ) : pingDisplay === "icon" ? (
-                                    <Wifi className="h-4 w-4" />
-                                  ) : srv.ping_ms !== null ? (
-                                    `${srv.ping_ms}ms`
-                                  ) : (
-                                    "n/a"
-                                  )}
-                                </span>
-                                <ChevronRight className="h-4 w-4 text-ink-3" />
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  )}
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    <div
+                                      className="hidden items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 sm:flex"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        onClick={() => pingServer(srv.id)}
+                                        title={t.servers.ping}
+                                        className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-[var(--sem-green)]"
+                                      >
+                                        <Activity className="h-3.5 w-3.5" />
+                                      </button>
+                                      {!locked && (
+                                        <>
+                                          <button
+                                            onClick={() => openConfigPreview(srv.id)}
+                                            title={t.servers.inspectConfig}
+                                            className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
+                                          >
+                                            <FileCode2 className="h-3.5 w-3.5" />
+                                          </button>
+                                          <button
+                                            onClick={async () => {
+                                              await writeText(srv.raw_uri);
+                                              pushToast("success", t.servers.uriCopied);
+                                            }}
+                                            title={t.servers.copyUri}
+                                            className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
+                                          >
+                                            <Copy className="h-3.5 w-3.5" />
+                                          </button>
+                                          <button
+                                            onClick={() => deleteServer(srv.id)}
+                                            title={t.servers.delete}
+                                            className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-[var(--sem-red-soft)] hover:text-[var(--sem-red-fg)]"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+
+                                    <span
+                                      title={
+                                        srv.ping_error ??
+                                        (methodBadge ? `${srv.ping_ms ?? "—"} ms (${methodBadge})` : undefined)
+                                      }
+                                      className="inline-flex min-w-[3.5rem] flex-col items-end justify-center font-mono text-[0.6875rem] font-medium leading-tight tabular-nums"
+                                      style={{ color: pingColor }}
+                                    >
+                                      {isPinging ? (
+                                        <ExpressiveLoader size={14} color="var(--accent)" />
+                                      ) : pingDisplay === "icon" ? (
+                                        <Wifi className="h-4 w-4" />
+                                      ) : srv.ping_ms !== null ? (
+                                        <>
+                                          <span>{srv.ping_ms}ms</span>
+                                          {methodBadge && methodBadge !== "TCP" && (
+                                            <span className="text-[0.625rem] opacity-75">{methodBadge}</span>
+                                          )}
+                                        </>
+                                      ) : (
+                                        "n/a"
+                                      )}
+                                    </span>
+                                    <ChevronRight className="h-4 w-4 text-ink-3" />
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
               );
             })
@@ -576,21 +649,22 @@ export function ServersView() {
         </div>
       </div>
 
-      {/* ── RIGHT COLUMN: Mode Dropdown + Hero Liquid Glass Connect Orb + Active Node + Ping Test ── */}
-      <aside className="content-card flex flex-col items-center justify-between gap-5 p-5">
-        {/* Top: Glass Mode Selector Dropdown */}
-        <div className="relative w-full">
+      {/* ── RIGHT COLUMN: Mode Dropdown + Single-Geometry Connect Hero + Effective Core + Ping Test ── */}
+      <aside className="flex h-full min-h-0 min-w-0 flex-col items-center justify-between gap-4 overflow-y-auto rounded-panel border border-line-subtle bg-surface-card p-5">
+        <div className="relative w-full shrink-0">
           <button
             onClick={() => setModeMenuOpen((v) => !v)}
-            className="glass-regular flex h-[48px] w-full items-center justify-between rounded-[14px] px-4 text-left"
+            className="prism-surface-floating flex h-12 w-full items-center justify-between rounded-row px-4 text-left"
           >
-            <div className="flex flex-col">
-              <span className="text-[12px] font-semibold text-ink">
-                {transportLabel(settings.transport_mode)} · {settings.core_backend}
-              </span>
-              <span className="text-[11px] text-ink-3">Transport & Core Backend</span>
+            <div className="min-w-0 flex-1 pr-2">
+              <div className="truncate text-[0.75rem] font-semibold text-ink">
+                {modeLabel(settings.transport_mode)} · {settings.core_backend}
+              </div>
+              <div className="truncate text-[0.6875rem] text-ink-3">{t.servers.transportAndCore}</div>
             </div>
-            <ChevronDown className="h-4 w-4 text-ink-2" />
+            <motion.span animate={{ rotate: modeMenuOpen ? 180 : 0 }} transition={tokens.effectsFast}>
+              <ChevronDown className="h-4 w-4 text-ink-2" />
+            </motion.span>
           </button>
 
           <AnimatePresence>
@@ -598,50 +672,54 @@ export function ServersView() {
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setModeMenuOpen(false)} />
                 <motion.div
-                  initial={{ opacity: 0, y: 6, scale: 0.97 }}
+                  initial={{ opacity: 0, y: 6, scale: 0.96 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 6, scale: 0.97 }}
-                  transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                  className="glass-regular absolute left-0 right-0 top-[54px] z-40 flex flex-col gap-1 rounded-[16px] p-2"
+                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                  transition={tokens.spatialDefault}
+                  className="prism-surface-floating absolute left-0 right-0 top-14 z-40 flex flex-col gap-1 rounded-card p-2"
                 >
-                  <span className="px-2.5 pt-1 text-[11px] font-medium text-ink-3">Mode</span>
-                  {MODES.map((m) => (
+                  <span className="px-2.5 pt-1 text-[0.6875rem] font-medium text-ink-3">
+                    {t.servers.mode}
+                  </span>
+                  {modes.map((m) => (
                     <button
                       key={m.id}
                       onClick={() => {
-                        updateSettings({ transport_mode: m.id });
+                        updateSettings({ transport_mode: m.id }, true);
                         setModeMenuOpen(false);
                       }}
-                      className="flex h-[40px] items-center justify-between rounded-[10px] px-2.5 text-left hover:bg-white/[0.08]"
+                      className="flex h-10 items-center justify-between rounded-field px-2.5 text-left hover:bg-surface-hover"
                     >
                       <div className="flex flex-col">
-                        <span className="text-[12px] font-medium text-ink">{m.label}</span>
-                        <span className="text-[11px] text-ink-3">{m.desc}</span>
+                        <span className="text-[0.75rem] font-medium text-ink">{m.label}</span>
+                        <span className="text-[0.6875rem] text-ink-3">{m.desc}</span>
                       </div>
-                      {settings.transport_mode === m.id && <Check className="h-4 w-4 text-[#0A84FF]" />}
+                      {settings.transport_mode === m.id && <Check className="h-4 w-4 text-accent" />}
                     </button>
                   ))}
-                  <div className="my-1 h-px bg-white/10" />
-                  <span className="px-2.5 text-[11px] font-medium text-ink-3">Core Backend</span>
+                  <div className="my-1 h-px bg-line-subtle" />
+                  <span className="px-2.5 text-[0.6875rem] font-medium text-ink-3">
+                    {t.servers.coreBackend}
+                  </span>
                   {CORES.map((c) => {
                     const info = cores.find((x) => x.backend === c.id);
                     return (
                       <button
                         key={c.id}
                         onClick={() => {
-                          updateSettings({ core_backend: c.id });
+                          updateSettings({ core_backend: c.id }, true);
                           setModeMenuOpen(false);
                         }}
-                        className="flex h-[38px] items-center justify-between rounded-[10px] px-2.5 hover:bg-white/[0.08]"
+                        className="flex h-9 items-center justify-between rounded-field px-2.5 hover:bg-surface-hover"
                       >
-                        <span className="flex items-center gap-2 text-[12px] font-medium text-ink">
+                        <span className="flex items-center gap-2 text-[0.75rem] font-medium text-ink">
                           <span
                             className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: info?.available ? "#30D158" : "#FF453A" }}
+                            style={{ backgroundColor: info?.available ? "var(--sem-green)" : "var(--sem-red)" }}
                           />
                           {c.label}
                         </span>
-                        {settings.core_backend === c.id && <Check className="h-4 w-4 text-[#64D2FF]" />}
+                        {settings.core_backend === c.id && <Check className="h-4 w-4 text-accent-2" />}
                       </button>
                     );
                   })}
@@ -650,9 +728,9 @@ export function ServersView() {
                       setModeMenuOpen(false);
                       setActiveTab("settings", "cores");
                     }}
-                    className="mt-1 flex h-[34px] items-center justify-center rounded-[10px] bg-white/[0.06] text-[11px] font-medium text-ink-2 hover:bg-white/[0.12] hover:text-ink"
+                    className="mt-1 flex h-9 items-center justify-center rounded-field bg-surface-subtle text-[0.6875rem] font-medium text-ink-2 hover:bg-surface-hover hover:text-ink"
                   >
-                    Local / Manage Cores…
+                    {t.servers.manageCores}
                   </button>
                 </motion.div>
               </>
@@ -660,122 +738,144 @@ export function ServersView() {
           </AnimatePresence>
         </div>
 
-        {/* Center: Hero Liquid Glass Connect Orb */}
-        <div className="flex flex-col items-center gap-4">
-          <div className="relative flex items-center justify-center">
-            {(isConnected || connecting) && (
-              <motion.span
-                aria-hidden="true"
-                initial={{ opacity: 0.25, scale: 0.96 }}
-                animate={{ opacity: 0.72, scale: 1.09 }}
-                transition={{ duration: 1.0, repeat: Infinity, repeatType: "reverse", ease: "easeInOut" }}
-                className="pointer-events-none absolute h-[148px] w-[148px] rounded-full border-2"
-                style={{ borderColor: `${accentColor}55` }}
-              />
-            )}
-            <motion.button
-              onClick={toggleConnect}
-              disabled={connecting}
-              whileTap={{ scale: 0.95 }}
-              transition={{ type: "spring", stiffness: 420, damping: 24 }}
-              aria-label={isConnected ? "Disconnect VPN" : "Connect VPN"}
-              className="glass-clear glass-refraction-rim flex h-[132px] w-[132px] flex-col items-center justify-center gap-2 rounded-full disabled:opacity-75"
-              style={{
-                backgroundColor: isConnected
-                  ? "rgba(48,209,88,0.18)"
-                  : connecting
-                    ? "rgba(255,159,10,0.18)"
-                    : connection.status === "error"
-                      ? "rgba(255,69,58,0.16)"
-                      : "rgba(10,132,255,0.20)",
-                borderColor: `${accentColor}66`,
-              }}
-            >
-              {connecting ? (
-                <Loader2 className="h-10 w-10 animate-spin" style={{ color: accentColor }} strokeWidth={1.75} />
-              ) : (
-                <Power className="h-10 w-10" style={{ color: accentColor }} strokeWidth={1.75} />
-              )}
-              <span className="text-[12px] font-semibold text-ink">
-                {isConnected ? "Connected" : connecting ? "Connecting" : "Connect"}
-              </span>
-            </motion.button>
+        {/* Center: Single-Source-of-Truth Parametric Connect Hero */}
+        <div className="flex w-full shrink-0 flex-col items-center gap-3 py-2">
+          <ConnectHeroButton
+            status={connection.status}
+            isBusy={isConnecting}
+            label={isConnected ? t.servers.connected : connecting ? t.servers.connecting : t.servers.connect}
+            onClick={toggleConnect}
+          />
+
+          <div className="flex w-full max-w-[10.5rem] flex-col items-center gap-1">
+            <span className="font-mono text-[1.25rem] font-semibold tracking-wider tabular-nums text-ink">
+              {isConnected ? formatUptime(connectedAt, now) : "00:00:00"}
+            </span>
+            {connecting && <WavyProgress indeterminate color="var(--sem-orange)" theme={theme} />}
           </div>
 
-          <span className="font-mono text-[20px] font-semibold tracking-wider text-ink">
-            {isConnected ? formatUptime(connectedAt, now) : "00:00:00"}
-          </span>
-
-          {/* Active server badge */}
-          <div className="flex max-w-full flex-col items-center gap-1 text-center">
-            <div className="flex max-w-full items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-3 py-1">
+          <div className="flex w-full flex-col items-center gap-1.5 text-center">
+            <div className="flex max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 py-1">
               {settings.smart_select ? (
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#64D2FF]" />
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-2" />
               ) : (
-                <Globe className="h-3.5 w-3.5 shrink-0 text-[#64D2FF]" />
+                <Globe className="h-3.5 w-3.5 shrink-0 text-accent-2" />
               )}
-              <span className="truncate text-[12px] font-medium text-ink">
+              <span className="truncate text-[0.75rem] font-medium text-ink">
                 {settings.smart_select
-                  ? "Smart Select"
+                  ? t.servers.smartSelect
                   : activeServer
                     ? maskSensitive(activeServer.name, privacy)
-                    : "No server selected"}
+                    : t.servers.noServerSelected}
               </span>
             </div>
             {activeServer && (
-              <span className="font-mono text-[11px] text-ink-3">{protocolTag(activeServer)}</span>
+              <span className="font-mono text-[0.6875rem] text-ink-3">{protocolTag(activeServer)}</span>
+            )}
+            {effectiveCorePreview !== settings.core_backend && (
+              <span className="badge-info inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium">
+                <Info className="h-3 w-3 shrink-0" />
+                {t.servers.effectiveCore}: {effectiveCorePreview}
+              </span>
             )}
           </div>
         </div>
 
-        {/* Bottom: Primary Ping Test + Live Speed + Missing Core Banner */}
-        <div className="flex w-full flex-col gap-3">
+        {/* Bottom: Ping Test + Live Speed + Actionable Errors */}
+        <div className="flex w-full min-w-0 shrink-0 flex-col gap-2.5">
           <motion.button
-            whileTap={{ scale: 0.95 }}
+            whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
             disabled={isPingingAll || servers.length === 0}
             onClick={() => pingAll(null)}
-            className="flex h-[44px] w-full items-center justify-center gap-2 rounded-full border border-[#0A84FF]/45 bg-[#0A84FF]/20 text-[13px] font-semibold text-ink transition-colors hover:bg-[#0A84FF]/30 disabled:opacity-40"
+            className={`flex h-11 w-full items-center justify-center gap-2 rounded-full text-[0.8125rem] font-semibold transition-opacity hover:opacity-90 disabled:opacity-40 ${
+              theme === "material3"
+                ? "bg-[var(--primary-container)] text-[var(--on-primary-container)]"
+                : "border border-accent-border bg-accent-soft text-ink"
+            }`}
           >
             {isPingingAll ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <ExpressiveLoader size={16} />
             ) : (
               <Activity className="h-4 w-4" strokeWidth={2} />
             )}
-            <span>Ping Test</span>
+            <span>{t.servers.pingTest}</span>
           </motion.button>
 
-          <div className="flex items-center justify-between rounded-[12px] border border-white/[0.06] bg-black/25 px-3 py-2 font-mono text-[11px]">
-            <span className="flex items-center gap-1 text-[#0A84FF]">
+          <div className="flex items-center justify-between rounded-row border border-line-subtle bg-surface-pane px-3 py-2 font-mono text-[0.6875rem] tabular-nums">
+            <span className="flex items-center gap-1 text-accent">
               <ArrowDown className="h-3.5 w-3.5" />
               {formatSpeed(currentTraffic.down_bps)}
             </span>
-            <span className="flex items-center gap-1 text-[#64D2FF]">
+            <span className="flex items-center gap-1 text-accent-2">
               <ArrowUp className="h-3.5 w-3.5" />
               {formatSpeed(currentTraffic.up_bps)}
             </span>
           </div>
 
           {selectedCoreInfo && !selectedCoreInfo.available && (
-            <div className="flex flex-col gap-2 rounded-[12px] border border-[#FF9F0A]/35 bg-[#FF9F0A]/12 p-3 text-[11px] text-[#FFD08A]">
+            <div className="badge-warn flex min-w-0 flex-col gap-2 rounded-row p-3 text-[0.6875rem]">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>`{settings.core_backend}` binary is missing. Download it now.</span>
+                <span className="break-words [overflow-wrap:anywhere]">
+                  {effectiveCorePreview} {t.servers.missingBinary}
+                </span>
               </div>
               <button
-                onClick={() => downloadCore(settings.core_backend)}
-                className="inline-flex h-[36px] items-center justify-center gap-1.5 rounded-full bg-[#FF9F0A]/25 font-semibold text-ink hover:bg-[#FF9F0A]/35"
+                onClick={() => downloadCore(effectiveCorePreview)}
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-current/30 bg-surface-subtle font-semibold text-ink hover:bg-surface-hover"
               >
                 <Download className="h-3.5 w-3.5" />
-                Download {settings.core_backend}
+                {t.servers.download} {effectiveCorePreview}
               </button>
             </div>
           )}
 
           {connection.error && (
-            <div className="selectable rounded-[12px] border border-[#FF453A]/35 bg-[#FF453A]/12 p-2.5 text-[11px] text-[#FF8A80]">
-              {connection.error}
+            <div className="badge-error flex max-h-32 min-w-0 w-full flex-col gap-2 overflow-y-auto rounded-row p-2.5 text-[0.6875rem]">
+              <p className="selectable break-words leading-relaxed [overflow-wrap:anywhere]">
+                {connection.error}
+              </p>
+              {connection.needs_tun_privilege && platform === "linux" && (
+                <button
+                  disabled={isSettingUpPrivileges}
+                  onClick={() => setupLinuxPrivileges()}
+                  className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-current/40 bg-surface-subtle px-3 font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
+                >
+                  {isSettingUpPrivileges ? (
+                    <ExpressiveLoader size={14} />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5" />
+                  )}
+                  {t.servers.setupLinuxPrivileges}
+                </button>
+              )}
             </div>
           )}
+
+          {!connection.error &&
+            platform === "linux" &&
+            settings.transport_mode !== "proxy_only" &&
+            effectiveCorePreview === "xray" &&
+            !snapshot.linux_privileges.is_root &&
+            !snapshot.linux_privileges.polkit_rule_installed && (
+              <div className="badge-info flex min-w-0 w-full flex-col gap-2 rounded-row p-2.5 text-[0.6875rem]">
+                <p className="break-words leading-relaxed [overflow-wrap:anywhere]">
+                  {t.servers.xrayDnsHint}
+                </p>
+                <button
+                  disabled={isSettingUpPrivileges}
+                  onClick={() => setupLinuxPrivileges()}
+                  className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-current/30 bg-surface-subtle px-3 font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
+                >
+                  {isSettingUpPrivileges ? (
+                    <ExpressiveLoader size={14} />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5" />
+                  )}
+                  {t.servers.setupLinuxPrivileges}
+                </button>
+              </div>
+            )}
         </div>
       </aside>
     </div>

@@ -27,9 +27,11 @@ pub fn parse(line: &str) -> Result<ServerNode, String> {
         address: u.host,
         port,
         raw_uri: line.trim().to_string(),
+        raw_json: None,
         config: ProtocolConfig::Vless(cfg),
         ping_ms: None,
         ping_error: None,
+        ping_method: None,
         last_pinged_at: None,
         added_at: 0,
     })

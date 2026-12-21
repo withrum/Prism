@@ -53,6 +53,7 @@ pub async fn build_snapshot(app: &AppHandle) -> AppStateSnapshot {
     let st = app.state::<AppState>();
     let persisted = st.persisted.read().await.clone();
     let cores = st.cores.read().await.clone();
+    let linux_privileges = cores::detect_linux_privilege_status(&cores);
     let connection = st.runtime.lock().await.connection.clone();
     AppStateSnapshot {
         servers: persisted.servers,
@@ -61,6 +62,7 @@ pub async fn build_snapshot(app: &AppHandle) -> AppStateSnapshot {
         settings: persisted.settings,
         connection,
         cores,
+        linux_privileges,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
     }
@@ -107,16 +109,71 @@ fn resolve_target_server(state: &PersistedState) -> Result<ServerNode, String> {
 
 // ───────────────────────────── shared internal ops (tray + IPC) ─────────────────────────────
 
-pub async fn connect_internal(app: &AppHandle) -> Result<(), String> {
+pub async fn connect_internal_with_options(
+    app: &AppHandle,
+    allow_hot_switch: bool,
+) -> Result<(), String> {
     let st = app.state::<AppState>();
-    let (server, settings, routing_opt) = {
+    let (server, all_servers, settings, routing_opt) = {
         let p = st.persisted.read().await;
         let server = resolve_target_server(&p)?;
+        let all_servers = p.servers.clone();
         let settings = p.settings.clone();
         let routing_opt = active_routing(&p).cloned();
-        (server, settings, routing_opt)
+        (server, all_servers, settings, routing_opt)
     };
 
+    if allow_hot_switch {
+        let hot_outcome = {
+            let mut rt = st.runtime.lock().await;
+            if rt.connection.status == ConnectionStatus::Connected {
+                if rt.connection.server_id.as_deref() == Some(server.id.as_str())
+                    && rt.connection.mode == settings.transport_mode
+                    && rt.connection.backend == settings.core_backend
+                {
+                    rt.connection.smart_select = settings.smart_select;
+                    Some(Ok(true))
+                } else {
+                    Some(
+                        core_manager::try_hot_switch_server(
+                            app,
+                            &st.data_dir,
+                            &server,
+                            &settings,
+                            routing_opt.as_ref(),
+                            &mut rt,
+                        )
+                        .await,
+                    )
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(outcome) = hot_outcome {
+            match outcome {
+                Ok(true) => {
+                    persist_emit_and_tray(app).await;
+                    return Ok(());
+                }
+                Ok(false) => {
+                    // Fall through to full reconnect.
+                }
+                Err(msg) => {
+                    {
+                        let mut rt = st.runtime.lock().await;
+                        rt.connection.status = ConnectionStatus::Error;
+                        rt.connection.error = Some(msg.clone());
+                        core_manager::push_log(app, &rt.logs, "error", "prism", msg.clone());
+                    }
+                    persist_emit_and_tray(app).await;
+                    return Err(msg);
+                }
+            }
+        }
+    }
+
+    let (effective, fallback_reason) = config_gen::resolve_effective_backend(&server, &settings);
     {
         let mut rt = st.runtime.lock().await;
         rt.connection = ConnectionInfo {
@@ -127,6 +184,9 @@ pub async fn connect_internal(app: &AppHandle) -> Result<(), String> {
             smart_select: settings.smart_select,
             mode: settings.transport_mode,
             backend: settings.core_backend,
+            effective_backend: effective,
+            auto_fallback_reason: fallback_reason.clone(),
+            needs_tun_privilege: false,
             error: None,
             connected_at: None,
         };
@@ -137,25 +197,36 @@ pub async fn connect_internal(app: &AppHandle) -> Result<(), String> {
 
     let result = {
         let mut rt = st.runtime.lock().await;
-        let res = core_manager::start_connection(
+        match core_manager::start_connection(
             app,
             &st.data_dir,
             &server,
+            &all_servers,
             &settings,
             routing_opt.as_ref(),
             &mut rt,
         )
-        .await;
-        if let Err(ref e) = res {
-            rt.connection.status = ConnectionStatus::Error;
-            rt.connection.error = Some(e.clone());
-            core_manager::push_log(app, &rt.logs, "error", "prism", e.clone());
+        .await
+        {
+            Ok((_eff, _reason)) => Ok(()),
+            Err((msg, needs_priv, eff, reason)) => {
+                rt.connection.status = ConnectionStatus::Error;
+                rt.connection.error = Some(msg.clone());
+                rt.connection.needs_tun_privilege = needs_priv;
+                rt.connection.effective_backend = eff;
+                rt.connection.auto_fallback_reason = reason;
+                core_manager::push_log(app, &rt.logs, "error", "prism", msg.clone());
+                Err(msg)
+            }
         }
-        res
     };
 
     persist_emit_and_tray(app).await;
     result
+}
+
+pub async fn connect_internal(app: &AppHandle) -> Result<(), String> {
+    connect_internal_with_options(app, false).await
 }
 
 pub async fn disconnect_internal(app: &AppHandle) {
@@ -237,7 +308,9 @@ pub async fn select_server_internal(
     };
     persist_emit_and_tray(app).await;
     if was_connected {
-        let _ = connect_internal(app).await;
+        if let Err(e) = connect_internal_with_options(app, true).await {
+            emit_toast(app, "error", &e);
+        }
     }
     Ok(())
 }
@@ -331,9 +404,23 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
             reconnect = true;
         }
         if let Some(iface) = patch.interface {
+            let lang = if iface.language == "ru" { "ru" } else { "en" };
+            let theme = match iface.theme.as_str() {
+                "material3" | "liquid-fluid" => iface.theme,
+                _ => "material3".into(),
+            };
+            let theme_mode = if iface.theme_mode == "light" { "light" } else { "dark" };
             s.interface = InterfaceSettings {
-                ui_scale: iface.ui_scale.clamp(100, 150),
-                ..iface
+                language: lang.into(),
+                theme,
+                theme_mode: theme_mode.into(),
+                accent_color: if iface.accent_color.trim().is_empty() {
+                    "#7c6cf7".into()
+                } else {
+                    iface.accent_color
+                },
+                ui_scale: iface.ui_scale.clamp(85, 150),
+                graphics_backend: iface.graphics_backend,
             };
         }
         if let Some(mut tun) = patch.tunnel {
@@ -409,10 +496,24 @@ async fn apply_fetched_subscription(
     p.servers.retain(|s| s.subscription_id.as_deref() != Some(sub_id));
 
     let dedup = p.settings.disallow_duplicate_servers;
+    let sub_allow_insecure = p
+        .subscriptions
+        .iter()
+        .find(|s| s.id == sub_id)
+        .map(|s| s.allow_insecure)
+        .unwrap_or(false);
     let mut existing_keys: HashSet<String> = p.servers.iter().map(|s| s.duplicate_key()).collect();
 
     let mut added = 0usize;
     for mut s in fetched.payload.servers {
+        if sub_allow_insecure {
+            match &mut s.config {
+                ProtocolConfig::Vless(v) => v.tls.insecure = true,
+                ProtocolConfig::Trojan(t) => t.tls.insecure = true,
+                ProtocolConfig::Hysteria2(h) => h.insecure = true,
+                ProtocolConfig::WireGuard(_) => {}
+            }
+        }
         if dedup && !existing_keys.insert(s.duplicate_key()) {
             continue;
         }
@@ -541,12 +642,14 @@ pub async fn import_text_internal(app: &AppHandle, input: String) -> Result<Impo
         return add_subscription_internal(app, trimmed.to_string(), None, false, false, false).await;
     }
 
+    let is_happ_routing_json = trimmed.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(trimmed)
+            .ok()
+            .and_then(|v| v.as_object().map(parser::json_config::is_happ_routing_object))
+            .unwrap_or(false);
+
     if (!trimmed.contains('\n') && trimmed.to_lowercase().starts_with("happ://routing"))
-        || (trimmed.starts_with('{')
-            && (trimmed.contains("DirectSites")
-                || trimmed.contains("GlobalProxy")
-                || trimmed.contains("RouteOrder")
-                || trimmed.contains("BlockSites")))
+        || is_happ_routing_json
     {
         let mut profile = routing::parse_routing_value(trimmed)?;
         profile.id = format!("user-{}", uuid::Uuid::new_v4().simple());
@@ -603,11 +706,11 @@ pub async fn import_text_internal(app: &AppHandle, input: String) -> Result<Impo
     }
 
     if added == 0 && !routing_imported {
-        let err = payload
-            .errors
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "No new valid servers or routing rules found".into());
+        let err = match payload.errors.first() {
+            Some(first) if first.starts_with("[sub:") => first.clone(),
+            Some(first) => format!("[sub:no_servers] {}", parser::truncate_snippet(first, 120)),
+            None => "[sub:empty] No new valid servers or routing rules found".into(),
+        };
         return Err(err);
     }
 
@@ -854,6 +957,7 @@ pub async fn ping_server(app: AppHandle, id: String) -> Result<PingResult, Strin
         if let Some(s) = p.servers.iter_mut().find(|n| n.id == id) {
             s.ping_ms = res.ping_ms;
             s.ping_error = res.ping_error.clone();
+            s.ping_method = res.ping_method.clone();
             s.last_pinged_at = Some(now_ms());
         }
     }
@@ -921,6 +1025,7 @@ pub async fn ping_all_servers(
             if let Some(s) = p.servers.iter_mut().find(|n| n.id == r.id) {
                 s.ping_ms = r.ping_ms;
                 s.ping_error = r.ping_error.clone();
+                s.ping_method = r.ping_method.clone();
                 s.last_pinged_at = Some(ts);
             }
         }
@@ -1035,7 +1140,19 @@ pub async fn preview_core_config(
         resolve_target_server(&p)?
     };
     let routing_opt = active_routing(&p);
-    config_gen::generate_config(&server, &p.settings, routing_opt, "<generated-at-connect>")
+    let xray_bin = core_manager::resolve_binary_path(
+        CoreBackend::Xray,
+        &st.data_dir,
+        &p.settings.custom_core_paths,
+    );
+    let asset_dir = config_gen::find_xray_asset_dir(&st.data_dir, xray_bin.as_deref());
+    config_gen::generate_config(
+        &server,
+        &p.settings,
+        routing_opt,
+        "<generated-at-connect>",
+        asset_dir.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -1079,6 +1196,43 @@ pub async fn grant_tun_privilege(app: AppHandle, backend: CoreBackend) -> Result
     *st.cores.write().await = detected;
     persist_emit_and_tray(&app).await;
     emit_toast(&app, "success", &msg);
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn setup_linux_privileges(app: AppHandle) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let data_dir = st.data_dir.clone();
+    let current = core_manager::detect_core_binaries(&data_dir, &custom);
+    let bins: Vec<PathBuf> = current
+        .iter()
+        .filter(|c| c.available && !c.has_tun_privilege)
+        .filter_map(|c| c.path.as_ref().map(PathBuf::from))
+        .collect();
+    let need_polkit = !cores::check_dns_polkit_rule_installed();
+    let msg = tokio::task::spawn_blocking(move || cores::install_linux_privileges_once(&bins, need_polkit))
+        .await
+        .map_err(|e| e.to_string())??;
+    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
+    *st.cores.write().await = detected;
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "success", &msg);
+    Ok(msg)
+}
+
+#[tauri::command]
+pub async fn remove_linux_polkit_rule(app: AppHandle) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let data_dir = st.data_dir.clone();
+    let msg = tokio::task::spawn_blocking(cores::remove_linux_polkit_rule)
+        .await
+        .map_err(|e| e.to_string())??;
+    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
+    *st.cores.write().await = detected;
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "info", &msg);
     Ok(msg)
 }
 

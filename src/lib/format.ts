@@ -16,8 +16,8 @@ export function formatSpeed(bps: number): string {
   return `${formatBytes(bps)}/s`;
 }
 
-export function formatRelativeTime(tsMs: number | null): string {
-  if (!tsMs) return "Never";
+export function formatRelativeTime(tsMs: number | null, neverLabel = "Never"): string {
+  if (!tsMs) return neverLabel;
   const deltaSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
   if (deltaSec < 60) return `${deltaSec}s ago`;
   const min = Math.floor(deltaSec / 60);
@@ -35,8 +35,8 @@ export function formatExpire(unixSec: number | null): string {
   return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
-export function formatInterval(minutes: number): string {
-  if (minutes === 0) return "Off";
+export function formatInterval(minutes: number, offLabel = "Off"): string {
+  if (minutes === 0) return offLabel;
   if (minutes < 60) return `${minutes}m`;
   const hrs = minutes / 60;
   return Number.isInteger(hrs) ? `${hrs}h` : `${minutes}m`;
@@ -66,6 +66,7 @@ export function extractFlag(name: string): { flag: string | null; label: string 
 
 export function protocolTag(node: ServerNode): string {
   const c = node.config;
+  let base: string;
   if (c.kind === "vless") {
     const parts = ["VLESS"];
     if (c.transport.network && c.transport.network !== "tcp") {
@@ -73,22 +74,23 @@ export function protocolTag(node: ServerNode): string {
     }
     if (c.tls.security === "reality") parts.push("REALITY");
     else if (c.tls.security === "tls") parts.push("TLS");
-    return parts.join(" / ");
-  }
-  if (c.kind === "trojan") {
+    base = parts.join(" / ");
+  } else if (c.kind === "trojan") {
     const parts = ["TROJAN"];
     if (c.transport.network && c.transport.network !== "tcp") {
       parts.push(c.transport.network.toUpperCase());
     }
     if (c.tls.security === "reality") parts.push("REALITY");
     else if (c.tls.security === "tls") parts.push("TLS");
-    return parts.join(" / ");
+    base = parts.join(" / ");
+  } else if (c.kind === "hysteria2") {
+    base = "HYSTERIA2 / TLS";
+  } else if (c.kind === "wireguard") {
+    base = node.protocol === "amneziawg" ? "AMNEZIAWG" : "WIREGUARD";
+  } else {
+    base = node.protocol.toUpperCase();
   }
-  if (c.kind === "hysteria2") return "HYSTERIA2 / TLS";
-  if (c.kind === "wireguard") {
-    return node.protocol === "amneziawg" ? "AMNEZIAWG" : "WIREGUARD";
-  }
-  return node.protocol.toUpperCase();
+  return node.raw_json ? `${base} / JSON` : base;
 }
 
 export function transportLabel(mode: TransportMode): string {

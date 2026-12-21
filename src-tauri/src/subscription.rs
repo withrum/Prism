@@ -114,8 +114,11 @@ pub fn process_response(
     };
 
     if payload.servers.is_empty() {
-        let detail = payload.errors.first().cloned().unwrap_or_else(|| "no server entries found".into());
-        return Err(format!("No valid servers in subscription ({})", detail));
+        return Err(match payload.errors.first() {
+            Some(first) if first.starts_with("[sub:") => first.clone(),
+            Some(first) => format!("[sub:no_servers] {}", parser::truncate_snippet(first, 120)),
+            None => "[sub:empty] Subscription response contains no server entries".into(),
+        });
     }
     Ok(FetchedSubscription {
         payload,
@@ -246,6 +249,114 @@ mod tests {
 
     #[test]
     fn empty_is_error() {
-        assert!(process_response(&HashMap::new(), "# nothing\n", "s").is_err());
+        let err = process_response(&HashMap::new(), "# nothing\n", "s").unwrap_err();
+        assert!(err.starts_with("[sub:empty]"), "unexpected error: {}", err);
+    }
+
+    fn sample_xray_json_array() -> String {
+        r#"[{
+            "remarks": "Test #1",
+            "dns": {
+                "tag": "dns_q",
+                "servers": ["https://94.140.14.14/dns-query"]
+            },
+            "inbounds": [
+                { "tag": "socks", "protocol": "socks", "listen": "127.0.0.1", "port": 1080 }
+            ],
+            "outbounds": [
+                {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.42",
+                            "port": 443,
+                            "users": [{
+                                "id": "11111111-1111-1111-1111-111111111111",
+                                "encryption": "none"
+                            }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.com",
+                            "fingerprint": "chrome",
+                            "publicKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "shortId": "ab12",
+                            "spiderX": "/"
+                        },
+                        "xhttpSettings": {
+                            "path": "/xhttp",
+                            "host": "example.com",
+                            "mode": "auto",
+                            "extra": { "xPaddingBytes": "100-1000" }
+                        }
+                    }
+                },
+                { "protocol": "freedom", "tag": "direct" }
+            ]
+        }]"#.to_string()
+    }
+
+    #[test]
+    fn xray_json_array_subscription_plain_and_base64() {
+        let json_body = format!("\u{feff}\n{}", sample_xray_json_array());
+        let b64_body = base64::engine::general_purpose::STANDARD.encode(sample_xray_json_array());
+
+        for (label, body) in [("plain", json_body), ("base64", b64_body)] {
+            let fetched = process_response(&HashMap::new(), &body, "sub-json")
+                .unwrap_or_else(|e| panic!("{} failed: {}", label, e));
+            assert_eq!(fetched.payload.servers.len(), 1, "{}", label);
+            let srv = &fetched.payload.servers[0];
+            assert_eq!(srv.name, "Test #1");
+            assert_eq!(srv.protocol, ProtocolKind::Vless);
+            assert_eq!(srv.address, "198.51.100.42");
+            assert_eq!(srv.port, 443);
+            assert_eq!(srv.protocol_tag(), "VLESS / XHTTP / REALITY / JSON");
+            assert!(srv.raw_json.is_some());
+            match &srv.config {
+                ProtocolConfig::Vless(v) => {
+                    assert_eq!(v.transport.network, "xhttp");
+                    assert_eq!(v.tls.security, "reality");
+                    assert_eq!(v.tls.sni.as_deref(), Some("example.com"));
+                    assert_eq!(v.tls.fingerprint.as_deref(), Some("chrome"));
+                    assert!(v.transport.extra.as_deref().unwrap_or("").contains("xPaddingBytes"));
+                }
+                _ => panic!("expected VLESS"),
+            }
+        }
+    }
+
+    #[test]
+    fn html_response_returns_clean_error() {
+        let html = "<!DOCTYPE html><html><body><a href=\"https://cloudflare.com\">Challenge</a></body></html>";
+        let err = process_response(&HashMap::new(), html, "s").unwrap_err();
+        assert!(err.starts_with("[sub:html]"), "unexpected error: {}", err);
+        assert!(!err.contains("unsupported scheme"), "leaked scheme error: {}", err);
+    }
+
+    #[test]
+    fn malformed_json_returns_concise_error() {
+        let broken = format!("[{{\"dns\":{{\"servers\":[\"https://example.com/{}\"", "x".repeat(400));
+        let err = process_response(&HashMap::new(), &broken, "s").unwrap_err();
+        assert!(err.starts_with("[sub:invalid_json]"), "unexpected error: {}", err);
+        assert!(err.len() < 160, "error too verbose ({}): {}", err.len(), err);
+    }
+
+    #[test]
+    fn mixed_json_and_uri_lines_parse() {
+        let single_json = r#"{"remarks":"JSON Node","outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"198.51.100.55","port":443,"users":[{"id":"22222222-2222-2222-2222-222222222222"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"ws.example.com"},"wsSettings":{"path":"/ws"}}}]}"#;
+        let body = format!(
+            "{}\nvless://11111111-1111-1111-1111-111111111111@a.example.com:443?security=reality&pbk=PUB&sid=ab&sni=a.com&type=tcp#URI-Node\n",
+            single_json
+        );
+        let fetched = process_response(&HashMap::new(), &body, "mixed").unwrap();
+        assert_eq!(fetched.payload.servers.len(), 2, "errors: {:?}", fetched.payload.errors);
+        assert_eq!(fetched.payload.servers[0].name, "JSON Node");
+        assert!(fetched.payload.servers[0].raw_json.is_some());
+        assert_eq!(fetched.payload.servers[1].name, "URI-Node");
+        assert!(fetched.payload.servers[1].raw_json.is_none());
     }
 }

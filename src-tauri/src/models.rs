@@ -328,11 +328,15 @@ pub struct ServerNode {
     pub address: String,
     pub port: u16,
     pub raw_uri: String,
+    #[serde(default)]
+    pub raw_json: Option<String>,
     pub config: ProtocolConfig,
     #[serde(default)]
     pub ping_ms: Option<u32>,
     #[serde(default)]
     pub ping_error: Option<String>,
+    #[serde(default)]
+    pub ping_method: Option<String>,
     #[serde(default)]
     pub last_pinged_at: Option<i64>,
     pub added_at: i64,
@@ -340,7 +344,7 @@ pub struct ServerNode {
 
 impl ServerNode {
     pub fn protocol_tag(&self) -> String {
-        match &self.config {
+        let mut s = match &self.config {
             ProtocolConfig::Vless(v) => {
                 let mut s = String::from("VLESS");
                 if !v.transport.network.is_empty() && v.transport.network != "tcp" {
@@ -373,7 +377,11 @@ impl ServerNode {
                     "WIREGUARD".into()
                 }
             }
+        };
+        if self.raw_json.is_some() {
+            s.push_str(" / JSON");
         }
+        s
     }
 
     /// Signature used when `disallow_duplicate_servers` is enabled.
@@ -455,12 +463,94 @@ fn de_bool_flexible<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
         Bool(bool),
         Str(String),
         Num(i64),
+        Null,
     }
     Ok(match B::deserialize(d)? {
         B::Bool(b) => b,
         B::Num(n) => n != 0,
         B::Str(s) => matches!(s.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on"),
+        B::Null => true,
     })
+}
+
+fn de_string_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let opt = Option::<String>::deserialize(d)?;
+    Ok(opt.unwrap_or_default())
+}
+
+fn de_route_order<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Order {
+        List(Vec<String>),
+        Str(String),
+        Null,
+    }
+    let raw = match Order::deserialize(d)? {
+        Order::List(v) => v,
+        Order::Str(s) => s
+            .split(|c: char| matches!(c, '-' | ',' | ';' | '>' | '|') || c.is_whitespace())
+            .map(|x| x.to_string())
+            .collect(),
+        Order::Null => Vec::new(),
+    };
+    let cleaned: Vec<String> = raw
+        .into_iter()
+        .map(|x| x.trim().to_lowercase())
+        .filter(|x| !x.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        Ok(default_route_order())
+    } else {
+        Ok(cleaned)
+    }
+}
+
+fn de_string_list_flexible<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum L {
+        List(Vec<Option<String>>),
+        Str(String),
+        Null,
+    }
+    Ok(match L::deserialize(d)? {
+        L::List(v) => v
+            .into_iter()
+            .flatten()
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect(),
+        L::Str(s) => s
+            .split(|c: char| matches!(c, ',' | ';' | '\n' | '\r'))
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect(),
+        L::Null => Vec::new(),
+    })
+}
+
+fn de_dns_hosts_flexible<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    let opt = Option::<BTreeMap<String, serde_json::Value>>::deserialize(d)?;
+    let mut out = BTreeMap::new();
+    if let Some(map) = opt {
+        for (k, v) in map {
+            match v {
+                serde_json::Value::String(s) if !s.trim().is_empty() => {
+                    out.insert(k, s.trim().to_string());
+                }
+                serde_json::Value::Array(arr) => {
+                    if let Some(first) = arr.iter().find_map(|x| x.as_str()) {
+                        out.insert(k, first.trim().to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn ser_bool_string<S: serde::Serializer>(b: &bool, s: S) -> Result<S::Ok, S::Error> {
@@ -479,11 +569,11 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RoutingProfile {
-    #[serde(default, rename = "id")]
+    #[serde(default, rename = "id", deserialize_with = "de_string_or_null")]
     pub id: String,
     #[serde(default, rename = "source")]
     pub source: RoutingSource,
-    #[serde(default, rename = "Name")]
+    #[serde(default, rename = "Name", deserialize_with = "de_string_or_null")]
     pub name: String,
     #[serde(
         default = "default_true",
@@ -492,39 +582,39 @@ pub struct RoutingProfile {
         serialize_with = "ser_bool_string"
     )]
     pub global_proxy: bool,
-    #[serde(default = "default_route_order", rename = "RouteOrder")]
+    #[serde(default = "default_route_order", rename = "RouteOrder", deserialize_with = "de_route_order")]
     pub route_order: Vec<String>,
-    #[serde(default = "default_domain_strategy", rename = "DomainStrategy")]
+    #[serde(default = "default_domain_strategy", rename = "DomainStrategy", deserialize_with = "de_string_or_null")]
     pub domain_strategy: String,
-    #[serde(default, rename = "RemoteDNSType")]
+    #[serde(default, rename = "RemoteDNSType", deserialize_with = "de_string_or_null")]
     pub remote_dns_type: String,
-    #[serde(default, rename = "RemoteDNSDomain")]
+    #[serde(default, rename = "RemoteDNSDomain", deserialize_with = "de_string_or_null")]
     pub remote_dns_domain: String,
-    #[serde(default, rename = "RemoteDNSIP")]
+    #[serde(default, rename = "RemoteDNSIP", deserialize_with = "de_string_or_null")]
     pub remote_dns_ip: String,
-    #[serde(default, rename = "DomesticDNSType")]
+    #[serde(default, rename = "DomesticDNSType", deserialize_with = "de_string_or_null")]
     pub domestic_dns_type: String,
-    #[serde(default, rename = "DomesticDNSDomain")]
+    #[serde(default, rename = "DomesticDNSDomain", deserialize_with = "de_string_or_null")]
     pub domestic_dns_domain: String,
-    #[serde(default, rename = "DomesticDNSIP")]
+    #[serde(default, rename = "DomesticDNSIP", deserialize_with = "de_string_or_null")]
     pub domestic_dns_ip: String,
-    #[serde(default, rename = "Geoipurl")]
+    #[serde(default, rename = "Geoipurl", deserialize_with = "de_string_or_null")]
     pub geoip_url: String,
-    #[serde(default, rename = "Geositeurl")]
+    #[serde(default, rename = "Geositeurl", deserialize_with = "de_string_or_null")]
     pub geosite_url: String,
-    #[serde(default, rename = "DnsHosts")]
+    #[serde(default, rename = "DnsHosts", deserialize_with = "de_dns_hosts_flexible")]
     pub dns_hosts: BTreeMap<String, String>,
-    #[serde(default, rename = "DirectSites")]
+    #[serde(default, rename = "DirectSites", deserialize_with = "de_string_list_flexible")]
     pub direct_sites: Vec<String>,
-    #[serde(default, rename = "DirectIp")]
+    #[serde(default, rename = "DirectIp", deserialize_with = "de_string_list_flexible")]
     pub direct_ip: Vec<String>,
-    #[serde(default, rename = "ProxySites")]
+    #[serde(default, rename = "ProxySites", deserialize_with = "de_string_list_flexible")]
     pub proxy_sites: Vec<String>,
-    #[serde(default, rename = "ProxyIp")]
+    #[serde(default, rename = "ProxyIp", deserialize_with = "de_string_list_flexible")]
     pub proxy_ip: Vec<String>,
-    #[serde(default, rename = "BlockSites")]
+    #[serde(default, rename = "BlockSites", deserialize_with = "de_string_list_flexible")]
     pub block_sites: Vec<String>,
-    #[serde(default, rename = "BlockIp")]
+    #[serde(default, rename = "BlockIp", deserialize_with = "de_string_list_flexible")]
     pub block_ip: Vec<String>,
 }
 
@@ -540,9 +630,9 @@ impl RoutingProfile {
             remote_dns_type: "DoH".into(),
             remote_dns_domain: String::new(),
             remote_dns_ip: "1.1.1.1".into(),
-            domestic_dns_type: "DoU".into(),
+            domestic_dns_type: "Local".into(),
             domestic_dns_domain: String::new(),
-            domestic_dns_ip: "223.5.5.5".into(),
+            domestic_dns_ip: String::new(),
             geoip_url: String::new(),
             geosite_url: String::new(),
             dns_hosts: BTreeMap::new(),
@@ -579,8 +669,15 @@ impl Default for PerAppConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InterfaceSettings {
+    /// `en` | `ru`
     pub language: String,
+    /// `material3` | `liquid-fluid`
     pub theme: String,
+    /// `dark` | `light`
+    pub theme_mode: String,
+    /// Hex seed color for Material 3 dynamic tonal palette (e.g. `#7c6cf7`)
+    pub accent_color: String,
+    /// 85..=150
     pub ui_scale: u16,
     pub graphics_backend: String,
 }
@@ -589,7 +686,9 @@ impl Default for InterfaceSettings {
     fn default() -> Self {
         InterfaceSettings {
             language: "en".into(),
-            theme: "dark".into(),
+            theme: "material3".into(),
+            theme_mode: "dark".into(),
+            accent_color: "#7c6cf7".into(),
             ui_scale: 100,
             graphics_backend: "auto".into(),
         }
@@ -846,6 +945,9 @@ pub struct ConnectionInfo {
     pub smart_select: bool,
     pub mode: TransportMode,
     pub backend: CoreBackend,
+    pub effective_backend: CoreBackend,
+    pub auto_fallback_reason: Option<String>,
+    pub needs_tun_privilege: bool,
     pub error: Option<String>,
     pub connected_at: Option<i64>,
 }
@@ -860,6 +962,9 @@ impl Default for ConnectionInfo {
             smart_select: false,
             mode: TransportMode::TunProxy,
             backend: CoreBackend::SingBox,
+            effective_backend: CoreBackend::SingBox,
+            auto_fallback_reason: None,
+            needs_tun_privilege: false,
             error: None,
             connected_at: None,
         }
@@ -920,6 +1025,8 @@ pub struct SystemAboutInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneratedConfigPreview {
     pub backend: CoreBackend,
+    pub effective_backend: CoreBackend,
+    pub auto_fallback_reason: Option<String>,
     pub mode: TransportMode,
     pub primary_name: String,
     pub primary_config: String,
@@ -935,6 +1042,17 @@ pub struct InstalledApp {
     pub process: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LinuxPrivilegeStatus {
+    pub is_linux: bool,
+    pub is_root: bool,
+    pub polkit_rule_installed: bool,
+    pub polkit_rule_path: String,
+    pub all_cores_have_caps: bool,
+    pub cores_missing_caps: Vec<CoreBackend>,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AppStateSnapshot {
     pub servers: Vec<ServerNode>,
@@ -943,6 +1061,7 @@ pub struct AppStateSnapshot {
     pub settings: AppSettings,
     pub connection: ConnectionInfo,
     pub cores: Vec<CoreBinaryInfo>,
+    pub linux_privileges: LinuxPrivilegeStatus,
     pub app_version: String,
     pub platform: String,
 }
@@ -952,6 +1071,7 @@ pub struct PingResult {
     pub id: String,
     pub ping_ms: Option<u32>,
     pub ping_error: Option<String>,
+    pub ping_method: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

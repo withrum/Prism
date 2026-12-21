@@ -8,7 +8,10 @@
 | `[Interface]/[Peer]` INI text (WireGuard / AmneziaWG) | one `ServerNode` |
 | `http(s)://…` subscription URL | fetched for real, body parsed as below |
 | Multi-line URI list | each line parsed, invalid lines reported |
-| Base64 body (std/url-safe, padded/unpadded) | decoded then parsed as list |
+| Base64 body (std/url-safe, padded/unpadded) | decoded then re-detected (URI list, JSON array/object, INI, HTML) |
+| Xray / sing-box JSON-array or single config object | parsed into `ServerNode` (preserves `raw_json` for native Xray configs) |
+| Mixed NDJSON / JSON-lines + URIs | each line parsed as JSON config object or URI |
+| HTML response (`<!DOCTYPE`, `<html`, `<…>`) | rejected cleanly with `[sub:html]` before URI parsing |
 | `happ://routing/add/<base64>` / routing JSON | stored as `RoutingProfile` |
 
 Fragment (`#name`) is percent-decoded **without** treating `+` as space.
@@ -48,7 +51,11 @@ INI form: standard `[Interface]` (`PrivateKey, Address, DNS, MTU, Jc, Jmin, Jmax
 A server with any AWG parameter is classified `AmneziaWG`.
 
 ## 3. Subscription Format
-* Body: Base64 or plain list. Lines beginning with `#` are directives: `#profile-title:`, `#subscription-userinfo:`,
+* Body: UTF-8 BOM stripped, Base64 or plain list, Happ/Xray JSON array (`[{...}]`), single JSON config object (`{"outbounds":[...]}`), wrapper objects (`servers`/`configs`/`proxies`), or mixed JSON-lines + URIs. JSON detection runs **before** Base64/`://` URI splitting so embedded DoH URLs (`https://...`) never trigger URI errors.
+* HTML error/challenge pages are detected early and fail with concise localized `[sub:html]` errors; malformed JSON fails with truncated `[sub:invalid_json]` messages.
+* Xray JSON entries display `remarks` (falling back to non-generic outbound `tag` or `host:port`), append ` / JSON` to `protocol_tag()`, and persist `raw_json` on `ServerNode` (`#[serde(default)]`).
+* When launching `xray` for a node with `raw_json`, Prism strips non-Xray metadata (`remarks`), preserves provider outbounds (including `xhttpSettings.extra`, `finalmask`, `sockopt`) and provider `dns`, overwrites `inbounds`, `log.loglevel`, `stats`/`policy.system`, and compiles Prism's routing rules targeting the provider's primary proxy outbound tag (sanitizing missing `geoip:*`/`geosite:*` assets). Nodes with `raw_json` auto-route away from `sing-box` to `xray` (and pair with `xray` in `tun2proxy` mode).
+* Lines beginning with `#` are directives: `#profile-title:`, `#subscription-userinfo:`,
   `#profile-update-interval:`, `#routing:`, `#profile-web-page-url:`, `#support-url:`.
 * Headers (case-insensitive) take precedence over body directives: `profile-title` (supports `base64:` prefix),
   `subscription-userinfo: upload=;download=;total=;expire=`, `profile-update-interval` (hours),

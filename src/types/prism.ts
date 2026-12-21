@@ -71,9 +71,11 @@ export interface ServerNode {
   address: string;
   port: number;
   raw_uri: string;
+  raw_json?: string | null;
   config: ProtocolConfig;
   ping_ms: number | null;
   ping_error: string | null;
+  ping_method: string | null;
   last_pinged_at: number | null;
   added_at: number;
 }
@@ -141,8 +143,10 @@ export interface PerAppConfig {
 }
 
 export interface InterfaceSettings {
-  language: string;
-  theme: string;
+  language: "en" | "ru" | string;
+  theme: "material3" | "liquid-fluid" | string;
+  theme_mode: "dark" | "light" | string;
+  accent_color: string;
   ui_scale: number;
   graphics_backend: string;
 }
@@ -232,6 +236,9 @@ export interface ConnectionInfo {
   smart_select: boolean;
   mode: TransportMode;
   backend: CoreBackend;
+  effective_backend: CoreBackend;
+  auto_fallback_reason: string | null;
+  needs_tun_privilege: boolean;
   error: string | null;
   connected_at: number | null;
 }
@@ -282,6 +289,8 @@ export interface SystemAboutInfo {
 
 export interface GeneratedConfigPreview {
   backend: CoreBackend;
+  effective_backend: CoreBackend;
+  auto_fallback_reason: string | null;
   mode: TransportMode;
   primary_name: string;
   primary_config: string;
@@ -300,6 +309,7 @@ export interface PingResult {
   id: string;
   ping_ms: number | null;
   ping_error: string | null;
+  ping_method: string | null;
 }
 
 export interface ImportReport {
@@ -311,6 +321,16 @@ export interface ImportReport {
   summary: string;
 }
 
+export interface LinuxPrivilegeStatus {
+  is_linux: boolean;
+  is_root: boolean;
+  polkit_rule_installed: boolean;
+  polkit_rule_path: string;
+  all_cores_have_caps: boolean;
+  cores_missing_caps: CoreBackend[];
+  summary: string;
+}
+
 export interface AppStateSnapshot {
   servers: ServerNode[];
   subscriptions: Subscription[];
@@ -318,6 +338,7 @@ export interface AppStateSnapshot {
   settings: AppSettings;
   connection: ConnectionInfo;
   cores: CoreBinaryInfo[];
+  linux_privileges: LinuxPrivilegeStatus;
   app_version: string;
   platform: string;
 }
@@ -326,6 +347,7 @@ export interface ToastMessage {
   id: string;
   level: "info" | "success" | "warn" | "error";
   message: string;
+  count: number;
 }
 
 export type AppTab = "servers" | "settings" | "statistics" | "logs" | "about";

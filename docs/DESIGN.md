@@ -1,162 +1,89 @@
-# DESIGN.md — Liquid Glass Design System (Tauri 2.0 / React + Tailwind)
+# Prism Design System (`docs/DESIGN.md`)
 
-Adapted from Apple HIG Liquid Glass principles for cross-platform desktop (Windows + Linux) using CSS, SVG filters, and Framer Motion.
+## 1. Philosophy & Active Theme Families (4 Themes Total)
+**Liquid Glass is REMOVED completely.** Do NOT ship or reference `liquid-glass`, `#liquid-refraction` SVG displacement filters, `.glass-sidebar`, `.glass-clear`, or `.glass-regular`.
 
-## 1. The Three-Layer Model (Strict Rule)
+Prism ships **exactly 2 cohesive theme families**, each in **Dark** and **Light** mode (`data-theme` × `data-mode`):
 
-```text
-┌─────────────────────────────────────────┐
-│     GLASS LAYER (Navigation/Controls)   │  ← Liquid Glass lives here ONLY
-├─────────────────────────────────────────┤
-│                                         │
-│         CONTENT LAYER (Your App)        │  ← Never apply heavy glass here
-│                                         │
-└─────────────────────────────────────────┘
-```
+1. **`material3` — Material 3 Expressive (`Dark` & `Light`, DEFAULT)**
+   - Playful, tactile, expressive geometry built on **tonal surface layering** (no frosted window blur needed), bold display typography, grouped containers, **parametric morphable shapes**, and **spring physics**.
+   - Driven by a dynamic **Color Seed Picker** (`src/theme/material3.ts`: preset swatches + custom `<input type="color">` + hex input) generating accessible tonal roles: `--primary`, `--on-primary`, `--primary-container`, `--on-primary-container`, `--secondary`, `--on-secondary`, `--secondary-container`, `--on-secondary-container`, `--tertiary`, `--on-tertiary`, `--tertiary-container`, `--on-tertiary-container`, `--surface`, `--surface-container-lowest/low/default/high/highest`, `--outline`, `--outline-variant`, plus semantic `--success` / `--warning` / `--error` tokens harmonized for WCAG contrast in both Dark and Light modes.
+   - Expressive default window base: clean solid/near-solid `--surface` (`1.0` opacity so it feels crisp and intentional like a native M3 Expressive desktop app).
 
-- **Glass Layer:** Navigation chrome, floating action pills, connection toggle, transport mode switcher, modal sheets.
-- **Content Layer:** Server lists, logs, speed graphs, settings forms. Keep these clean, semi-solid or subtle tinted rows so readability never suffers.
-- **Rule of No Stacking:** Never nest glass-on-glass without a grouping container. Never apply glass to full-screen backgrounds.
+2. **`liquid-fluid` — Liquid Fluid (`Dark` & `Light`)**
+   - Organic, silky ambient aesthetic powered by GPU-only drifting mesh/aurora gradient blobs (`transform` / `opacity` keyframes only, paused under `prefers-reduced-motion`, disabled when `Solid Fallback` is on) behind smooth translucent dark/light frosted surfaces.
+   - **Dark:** Deep obsidian/midnight base with softly drifting electric cyan, indigo, and soft violet currents.
+   - **Light:** Clean porcelain/ice base with gently drifting pastel sky, lavender, and mint currents and sharp dark slate text.
+   - Smooth capsule geometry, subtle luminous border sheen, and a soft morphing aura around the active Connect button.
+   - Content cards (logs, JSON editors, server rows, settings rows) stay high-contrast (`0.84`–`0.94` opacity) so background currents never hurt legibility.
 
----
+## 2. Material 3 Expressive Shape System (`src/components/ui/ExpressiveShape.tsx`)
+Never fake M3 Expressive with plain `rounded-xl` boxes everywhere. Prism uses a **single deterministic parametric SVG shape library** normalized to `viewBox="0 0 100 100"` centered at `(50, 50)`:
 
-## 2. Core Principles
-1. **Clarity:** Legible, precise, zero legacy VPN dashboard bloat. Minimum text size `11px`, avoid Ultralight/Thin/Light weights.
-2. **Deference:** Controls float above content without distracting from status, ping, and speed data.
-3. **Depth Through Light:** Use lensing/refraction and directional rim highlights rather than heavy opacity.
-4. **Semantic Emphasis:** Tint only **primary actions** and **active states** (`Connect`, selected server, active mode pill). Secondary actions stay neutral glass.
-5. **Accessibility & Fallback:** Respect `prefers-reduced-transparency` and `prefers-reduced-motion`. Always fall back to a clean semi-opaque dark surface (`rgba(18, 18, 22, 0.90)`) when OS/compositor blur-behind is unavailable.
+### Parametric Generation Contract (Smooth Morphing)
+Every shape outputs a closed SVG path string with the **exact same vertex count `K = 144`** (divisible by `2, 3, 4, 6, 8, 9, 12` so radial lobes align cleanly across morphs) and the **exact same command format** (`M x0 y0 L x1 y1 ... L x143 y143 Z`). Verified automatically via `npm run verify:shapes` (`scripts/verify-shapes.mjs`), enforcing `K === 144`, coordinates strictly in `[5, 95]`, and polar radius within `[29, 44]`.
 
----
+Every shape stays within radius `<= 44` (`6px` safe padding inside `0..100`) and inscribed minimum radius `>= 29`.
 
-## 3. Optical Glass Tokens (CSS / SVG)
+Shapes (`ShapeName`):
+- `circle`: constant radius `r(θ) = 42`
+- `squircle`: superellipse (`n = 4.5`, `a = 36`) scaled so corners stay inside `[8, 92]` (`r_max <= 44`)
+- `cookie4`: `r(φ) = 38.5 + 4.5 * cos(4φ)`
+- `cookie6`: `r(φ) = 39.5 + 3.8 * cos(6φ)`
+- `cookie9`: `r(φ) = 40.0 + 3.6 * cos(9φ)` (signature M3 Expressive badge/button silhouette)
+- `cookie12`: `r(φ) = 39.2 + 4.2 * cos(12φ)` (soft scalloped burst)
+- `clover4`: `r(φ) = 36.5 + 7.2 * cos(4φ)`
+- `sunny`: `r(φ) = 38.5 + 5.2 * Math.cos(4φ)^2 - 2.6` (smooth 8-point rounded sunburst)
+- `arch`: upper semicircle dome + rounded bottom edge (uniformly sampled by angle via ray binary search)
+- `pill`: rounded stadium capsule (`width ~ 87`, `height ~ 59`, corner radius `29.5`) uniformly sampled radially from `(50, 50)`
 
-### Regular Glass (Floating Panels, Toolbars, Status Badges)
-```css
-.glass-regular {
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(24px) saturate(180%) brightness(1.05);
-  -webkit-backdrop-filter: blur(24px) saturate(180%) brightness(1.05);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
-    inset 0 -1px 0 0 rgba(255, 255, 255, 0.05),
-    0 12px 32px -8px rgba(0, 0, 0, 0.45);
-}
-```
+### Usage Map
+- **Connect Hero Button (`ConnectHeroButton.tsx`):**
+  - `idle`: `cookie9` (`material3`) / `circle` (`liquid-fluid`)
+  - `hover`: morphs gently toward `cookie12` (`material3`) / `squircle` (`liquid-fluid`) + `scale(1.04)`
+  - `pressed`: `scale(0.94)` with `spatialFast` spring
+  - `connecting`: slow continuous rotation morphing `cookie9` ↔ `cookie12` (`material3`) / `circle` ↔ `cookie12` (`liquid-fluid`)
+  - `connected`: settles into `squircle` (hover `clover4`) in `material3` / `circle` in `liquid-fluid`, with calm breathing halo matching the **exact same `d` path**
+  - `error`: brief horizontal shake + error container tint + `cookie6`
+- **Loading / Refreshing Indicator (`<ExpressiveLoader />`):** morphs through `cookie4` → `cookie9` → `clover4` → `circle` while rotating slowly (subscription fetch, core download, Ping All).
+- **Wavy Progress / Traffic Indicator (`<WavyProgress />`):** SVG sine-wave track in `material3`; sleek capsule bar in `liquid-fluid`.
+- **Sidebar Active Indicator & Icon Badges:** tonal pill in `material3`, luminous capsule in `liquid-fluid`; subtle `cookie9`/`squircle` badges behind About logo, Settings category icons, and empty-state hero icon.
 
-### Clear Glass (Hero Pill, Floating Interactive Buttons)
-```css
-.glass-clear {
-  background: rgba(255, 255, 255, 0.03);
-  backdrop-filter: blur(12px) saturate(200%) brightness(1.12);
-  -webkit-backdrop-filter: blur(12px) saturate(200%) brightness(1.12);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-}
-```
+## 3. Connect Button Single-Source-of-Truth Geometry
+1. Locked **1:1 square box**: `relative aspect-square w-[11.5rem] shrink-0` across every state (`idle`, `connecting`, `connected`, `error`).
+2. ALL visual layers — **fill shape**, **outline stroke**, **inner sheen**, **press ripple**, and **breathing pulse halo** — render the **exact same `d` path string** inside centered `viewBox="0 0 100 100"` SVGs (`overflow: visible` on the halo SVG).
+3. Zero CSS `border-radius: 9999px` rings mixed with morphing inner shapes.
+4. Text label and Power icon sit in a centered `absolute inset-0 flex flex-col items-center justify-center pointer-events-none` overlay above the SVG stack with `whitespace-nowrap`.
+5. Connection timer (`00:00:00`) sits **below** the button in `tabular-nums`, never shifting the button vertically.
 
-### Refraction Overlay (SVG Displacement Filter — Hero Controls Only)
-Keep `scale` subtle (`4`–`8`) and apply to background/rim pseudo-elements so inner text stays sharp:
-```html
-<svg class="hidden" aria-hidden="true">
-  <defs>
-    <filter id="liquid-refraction" x="-10%" y="-10%" width="120%" height="120%">
-      <feTurbulence type="fractalNoise" baseFrequency="0.015" numOctaves="2" result="noise" />
-      <feDisplacementMap in="SourceGraphic" in2="noise" scale="6" xChannelSelector="R" yChannelSelector="G" />
-    </filter>
-  </defs>
-</svg>
-```
+## 4. Motion & Spring Tokens (`src/lib/motion.ts`)
+Motion splits into **Spatial** (position, size, scale, rotation, shape morph) and **Effects** (color, opacity, background — critically damped, zero overshoot):
 
----
+| Token | Use Case | `material3` | `liquid-fluid` |
+| --- | --- | --- | --- |
+| `spatialFast` | Presses, toggles, chips, icon swaps | `{ type: "spring", stiffness: 900, damping: 36, mass: 1 }` | `{ type: "spring", stiffness: 520, damping: 38, mass: 1 }` |
+| `spatialDefault` | Shape morphs, sidebar width, accordions, dropdowns | `{ type: "spring", stiffness: 460, damping: 28, mass: 1 }` | `{ type: "spring", stiffness: 300, damping: 30, mass: 1 }` |
+| `spatialSlow` | Connect hero morph, modals, page switches | `{ type: "spring", stiffness: 280, damping: 24, mass: 1 }` | `{ type: "spring", stiffness: 190, damping: 26, mass: 1 }` |
+| `effectsFast` | Hover/active color, opacity fades | `{ duration: 0.16, ease: [0.2, 0, 0, 1] }` | `{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }` |
+| `effectsDefault` | Route content opacity, toast fade | `{ duration: 0.24, ease: [0.2, 0, 0, 1] }` | `{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }` |
 
-## 4. Geometry, Spacing & 8pt Grid
-- **Border Radii (Smooth/Continuous Feel):**
-  - Outer Window / Main Sheet: `24px`
-  - Large Containers / Cards: `16px`
-  - Medium Elements (rows, inputs): `12px` / `10px`
-  - Small Badges / Tags: `8px` / `6px`
-  - Pills, Mode Switchers, Action Buttons: `9999px` (capsule)
-- **8pt Spacing Grid:** `4px` (fine), `8px` (min), `12px` (tight), `16px` (standard), `20px` (comfortable), `24px` (section), `32px` (large gap).
-- **Internal ≤ External Rule:** Gap between cards/sections must be equal to or larger than internal card padding (e.g. `gap: 24px`, `padding: 20px`).
-- **Minimum Hit Target:** `44px × 44px` for all interactive icon buttons and controls.
+- Root wrapped in `<MotionConfig reducedMotion="user">`.
+- Animate only GPU-friendly properties (`transform`, `opacity`, SVG `d` on small single-path icons/buttons). Never animate `backdrop-filter` blur radius.
+- Framer Motion `layoutId` powers sliding active indicators (sidebar nav pill, Dark/Light switch, segmented controls).
 
----
+## 5. Grouped Containers & Connected Controls (M3 Expressive Lists)
+- **Segmented List Grouping (`.m3-group-list` / `.m3-group-item`):**
+  - Tight `3px` gap in `material3` (`6px` in `liquid-fluid`).
+  - First item: top corners `20px`, bottom `6px`. Middle: `6px`. Last: top `6px`, bottom `20px`.
+  - Hover smoothly rounds corners to `16px`; selected row morphs to `20px` with tonal `--secondary-container` / `--on-secondary-container` fill.
+- **Connected Button Groups (`.m3-connected-group` / `.m3-connected-btn`):**
+  - Tight `2px` inner gap, `6px` inner radii, `9999px` outer caps; active button morphs to a full pill (`9999px`) with tonal `--primary-container` fill.
+- **Right Control Panel (`ServersView`):** Clean tonal separation (`rounded-panel`: `28px` in `material3`, `24px` in `liquid-fluid`).
 
-## 5. Semantic Colors & Iconography
-- **Primary Text:** `#F5F5F7`
-- **Secondary Text:** `rgba(235, 235, 245, 0.60)`
-- **Tertiary Text (timestamps, counts):** `rgba(235, 235, 245, 0.36)`
-- **Subtle Surfaces (rows/dividers):** `rgba(255, 255, 255, 0.04)` (`hover: rgba(255, 255, 255, 0.07)`)
-- **Semantic Accents (use at 15% opacity for icon circle backgrounds):**
-  - Primary / Selection: `#0A84FF` (`blue`)
-  - Connected / Success: `#30D158` (`green`)
-  - Connecting / Warning: `#FF9F0A` (`orange`)
-  - Error / Disconnect: `#FF453A` (`red`)
-  - Security / Privacy / Routing: `#64D2FF` (`cyan`)
-- **Icons:** Lucide Icons (`strokeWidth: 1.75`–`2`), matched to adjacent text weight. Never mix heavy multicolor raster images on glass surfaces.
-
----
-
-## 6. Motion & Micro-Interactions (Framer Motion)
-- **Hover Transitions:** `duration: 0.15`, `ease: "easeInOut"` (e.g. revealing row actions on hover).
-- **Spring Physics (Mode Switches, Morphing Pills, Expanding Controls):**
-  - Default: `type: "spring", stiffness: 380, damping: 30`
-  - Bouncy (morphing connect button / expanding toolbar): `type: "spring", stiffness: 420, damping: 24`
-- **Active Connection Pulse:** Subtle ambient pulse (`duration: 1.0`, `repeat: Infinity`, `repeatType: "reverse"`).
-- **Press Feedback:** `whileTap={{ scale: 0.95 }}`.
-
----
-
-## 7. Do's and Don'ts for UI Agents
-**DO:**
-- Use `glass-regular` for floating toolbars, mode switchers, and modal sheets.
-- Use `44×44px` minimum hit targets and `11px` minimum font size.
-- Reveal secondary row actions (copy, delete, ping) smoothly on hover.
-- Combine color with icons/text for all statuses (never rely on color alone).
-
-**DON'T:**
-- Apply glass blur to server lists, logs, or dense data tables.
-- Stack two blurred glass layers directly on top of each other.
-- Tint every button or badge — keep accents strictly semantic.
-- Use sharp corners (`border-radius: 0` or `2px`).
-
----
-
-## 8. Window Vibrancy, High-Contrast Opacity & Happ-Style Layout
-
-### Window
-`transparent: true`, `decorations: false`, `shadow: false`, `1080×720` (min `880×600`). The app root draws an outer
-rounded sheet (`24px`, `1px solid rgba(255,255,255,0.12)`).
-
-### Opacity & High-Contrast Surfaces (Wallpaper Legibility Fix)
-To prevent desktop wallpaper bleed-through on server lists, logs, JSON editors, and settings forms:
-- **Window Base Canvas (`.prism-sheet`):** `rgba(14, 15, 20, 0.86)` with OS blur-behind; `rgba(14, 15, 20, 0.96)` when Solid Fallback or `prefers-reduced-transparency` is active.
-- **Content Layer (Opaque/Near-Opaque, NO blur):**
-  - Cards (`.content-card`): `rgba(22, 23, 30, 0.94)`, border `rgba(255, 255, 255, 0.08)`, radius `16px`.
-  - Rows (`.content-row`): `rgba(28, 30, 39, 0.92)` (`hover: rgba(36, 39, 50, 0.96)`), selected `rgba(10, 132, 255, 0.18)` + border `rgba(10, 132, 255, 0.45)`, radius `12px`.
-  - Inputs / JSON editors / Log panes (`.content-input`): `rgba(16, 17, 23, 0.96)`, border `rgba(255, 255, 255, 0.10)`, radius `10px`.
-- **Glass Layer (Floating Chrome ONLY):**
-  - Collapsible Left Sidebar (`.glass-sidebar`): `rgba(24, 26, 35, 0.74)`, `backdrop-filter: blur(20px) saturate(180%)`, right specular border `1px solid rgba(255, 255, 255, 0.10)`.
-  - Mode Selector Dropdown, Hero Connect Orb (`.glass-clear` + `#liquid-refraction` rim), Modal Sheets (`.glass-regular`), Status Badges, Toasts.
-
-### Platform blur
-- **Windows:** `window-vibrancy` — `apply_mica(&window, Some(true))` (Win11), on failure `apply_acrylic(&window, Some((14,15,20,215)))` (Win10).
-- **Linux:** WebKitGTK transparent window; blur-behind is provided by the compositor (KWin, Hyprland, Mutter + blur extensions). Settings → Interface exposes **Solid Fallback** (`rgba(14,15,20,0.96)` sheet). `prefers-reduced-transparency` forces the same fallback automatically.
-
-### Happ-Style Layout Architecture
-- **Collapsible Left Sidebar:** Collapsed icon rail (`64px`) ↔ expanded (`212px`) with toggle arrow at top.
-  - Items: **Add** (`+` modal), **Servers** (default two-column view), **Settings** (breadcrumb hub), **Statistics**, **Logs**.
-  - Bottom pinned: **About**.
-- **Servers (Two-Column View):**
-  - Left column: Search bar, Ping All button, `...` menu (sort / collapse-expand all / Smart Select), collapsible Subscription cards (title, updated time, auto-update badge, traffic bar, expiry, announcement banner, server rows with flag/globe + protocol + ping/icon + chevron).
-  - Right column: Glass Mode Selector dropdown (`Mixed`, `Proxy`, `TUN` + Core backend), centered Liquid Glass Connect orb with live `HH:MM:SS` timer, active server badge, primary `Ping Test` button.
-- **Settings Breadcrumbs (`Settings > Subsection`):** Interface, Tunnel (Routing, Per-App Proxy + Blocklist, Inbounds), Advanced (DNS, Sniffing, Startup, System Proxy, TUN), Subscriptions, Ping, Cores (bundled + one-click updater), Logs, Reset, About.
-
-### Layer mapping
-| Component | Layer |
-|---|---|
-| Left Sidebar, Mode Selector Dropdown, Hero Connect Orb, Add/Config/Confirm Modals, Toasts | **Glass** (`glass-sidebar` / `glass-regular` / `glass-clear`) |
-| Servers list, Subscription cards, Statistics, Settings hierarchy, JSON Editor, Logs pane | **Content** (high-contrast opaque/near-opaque, no blur) |
-
-Glass is never nested in glass: modals sit above a flat dimmer, and the right Control Panel sits on the base canvas hosting glass chrome controls.
+## 6. Typography, Readability, UI Scale, Localization & Solid Fallback
+- **Tabular numerals (`tabular-nums`)** on connection timer, ping values (`44ms`), speed stats, download percentages, log timestamps, and traffic quotas.
+- **Logs & JSON editors:** Monospace stack, crisp contrast in both Dark and Light modes, zero animated background interference.
+- **Window & Floating Surfaces:** Frameless transparent window (`1080×720`, min `880×600`). `.prism-sidebar` and `.prism-surface-floating` use tonal surfaces in `material3` (no blur) and smooth translucent frosted layers in `liquid-fluid`.
+- **Solid Fallback:** Disables animated `.fluid-blob` backdrop and `backdrop-filter` blur in `liquid-fluid`, raising surface opacity for low-GPU / X11 systems or `prefers-reduced-transparency`.
+- **Real `UI Scale` (`85%`–`150%`):** Scales `document.documentElement.style.fontSize = (16 * uiScale) / 100 + "px"` with `rem`-based sizing + `Ctrl + = / - / 0` and `Ctrl + Wheel`.
+- **EN / RU Localization:** Strictly typed `src/i18n/{en,ru}.ts` sharing `TranslationDict`, live `document.documentElement.lang` sync, and dynamic Rust system tray menu rebuild.

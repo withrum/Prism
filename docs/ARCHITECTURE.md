@@ -27,16 +27,16 @@ real server links/subscriptions, generates real configs and supervises third‑p
 | Module | Responsibility |
 |---|---|
 | `models` | Serde data model (servers, subscriptions, routing profile, settings, telemetry, snapshot). |
-| `storage` | Atomic `state.json` persistence (write tmp → rename), `core.pid` helpers. |
+| `storage` | Mutex-serialized atomic `state.json` persistence (`create_dir_all`, unique `state.json.<pid>.<seq>.tmp`, `flush` + `sync_all`, `rename`), legacy theme migration, `ui_scale` clamp (`85..=150`), `core.pid` helpers. |
 | `parser/{vless,hysteria2,trojan,wireguard}` | URI / INI parsers → `ServerNode`. `parser::parse_text_payload` handles Base64, URI lists, INI, `#` directives, `happ://routing` lines. |
 | `subscription` | Real HTTP fetcher (reqwest/rustls), header + body-directive extraction, embedded routing. |
-| `pinger` | Real concurrent TCP connect latency probe. |
-| `routing` | Happ routing JSON parsing/validation, installed-app discovery. |
-| `config_gen/{singbox,xray,tun2proxy}` | Pure functions: `(server, settings, routing) → config JSON / CLI args`. |
-| `core_manager` | Binary discovery (bundled sidecars + downloaded updates + custom + PATH), privilege detection, spawn/stop, log capture, orphan cleanup, traffic polling, HWID/About info. |
-| `cores` | Optional in-app GitHub release downloader/updater (`.tar.gz` / `.zip` extraction, `chmod +x`, progress events) + Linux `pkexec setcap` helper. |
+| `pinger` | Real concurrent latency probe (`TCP`, `ICMP`, `via Proxy GET`, `via Proxy HEAD`) with honest `ping_method` reporting and visible TCP fallback when no tunnel is active. |
+| `routing` | Happ routing JSON parsing/validation with flexible serde deserializers (`RouteOrder` array or `"block-proxy-direct"` string, delimited lists, bool strings, nulls), installed-app discovery. |
+| `config_gen/{singbox,xray,tun2proxy}` | Pure config/CLI generators plus `resolve_effective_backend` (auto-routes `XHTTP` away from `sing-box` to `xray`) and `find_xray_asset_dir` (`geoip.dat`/`geosite.dat` discovery). |
+| `core_manager` | Binary discovery (custom + downloaded + dev/prod sidecars + PATH), exact-path Linux `CAP_NET_ADMIN` pre-flight check, TCP port conflict check, ordered paired startup (`xray` TCP-ready before `tun2proxy`), ANSI stripping, immediate `stdout`+`stderr` capture, bidirectional cleanup, orphan cleanup, traffic polling, HWID/About info. |
+| `cores` | Optional in-app GitHub release downloader/updater (`.tar.gz` / `.zip` extraction, `geoip.dat`/`geosite.dat` extraction alongside Xray, `chmod +x`, progress events) + Linux `pkexec setcap` helper targeting the exact resolved executable path. |
 | `scheduler` | Subscription auto-update loop (Off / 15 min … 24 h). |
-| `tray` | Happ-style native tray menu, rebuilt on every state change. |
+| `tray` | Happ-style native tray menu in EN/RU, rebuilt live on state or language change. |
 | `commands` | IPC surface. |
 
 ## 3. IPC Contract
@@ -46,7 +46,7 @@ real server links/subscriptions, generates real configs and supervises third‑p
 `delete_subscription`, `refresh_subscription`, `refresh_all_subscriptions`, `delete_server`, `select_server`,
 `ping_server`, `ping_all_servers`, `connect_vpn`, `disconnect_vpn`, `update_settings`, `save_routing_profile`,
 `delete_routing_profile`, `select_routing_profile`, `validate_routing_json`, `discover_installed_apps`,
-`preview_core_config`, `detect_cores`, `download_core`, `grant_tun_privilege`, `get_about_info`,
+`preview_core_config`, `detect_cores`, `download_core`, `grant_tun_privilege`, `setup_linux_privileges`, `remove_linux_polkit_rule`, `get_about_info`,
 `reset_user_data`, `reset_settings`, `reset_tun_config`, `restart_background_service`,
 `regenerate_inbound_credentials`, `get_core_logs`, `clear_core_logs`, `quit_app`.
 
@@ -54,7 +54,7 @@ real server links/subscriptions, generates real configs and supervises third‑p
 | Event | Payload |
 |---|---|
 | `state-changed` | `AppStateSnapshot` |
-| `ping-result` | `{ id, ping_ms, ping_error }` (live, one per server as it finishes) |
+| `ping-result` | `{ id, ping_ms, ping_error, ping_method }` (live, one per server as it finishes) |
 | `traffic-tick` | `TrafficTick { up_bps, down_bps, total_up, total_down, timestamp_ms }` |
 | `core-log` | `LogEntry` |
 | `core-download-progress` | `CoreDownloadProgress { backend, stage, downloaded_bytes, total_bytes, percent, version, message }` |
@@ -68,48 +68,72 @@ Prism ships **ready to run out of the box** with real core binaries pre-bundled 
 * `xray-x86_64-unknown-linux-gnu` / `xray-x86_64-pc-windows-msvc.exe`
 * `tun2proxy-x86_64-unknown-linux-gnu` / `tun2proxy-x86_64-pc-windows-msvc.exe`
 * `wintun.dll` (Windows x64)
+* `geoip.dat` and `geosite.dat` (Xray geo-assets, extracted from `Xray-*.zip` and listed in `bundle.resources`)
 
-Binaries are excluded from Git (`.gitignore`); fetch or refresh them reproducibly with:
+Binaries and `.dat` assets are excluded from Git (`.gitignore`: `src-tauri/binaries/*`); fetch or refresh them reproducibly with:
 * Linux / macOS: `./scripts/fetch-cores.sh --target linux|windows|all`
 * Windows PowerShell: `./scripts/fetch-cores.ps1`
 
-`src-tauri/tauri.conf.json` declares `"externalBin": ["binaries/sing-box", "binaries/xray", "binaries/tun2proxy"]`.
+`src-tauri/tauri.conf.json` declares `"externalBin": ["binaries/sing-box", "binaries/xray", "binaries/tun2proxy"]` and `"resources": ["binaries/geoip.dat", "binaries/geosite.dat"]`.
 
-1. **Discovery** (`detect_core_binaries` with `source` tag):
+### Core Schema & Asset Notes
+* **`sing-box 1.14`:** Always emits `route.default_domain_resolver: "local"`, neutral `{"tag":"local","type":"local"}` (legacy `223.5.5.5` default ignored), and `dns.servers[].type: "hosts"` instead of removed `"predefined"`. No `ENABLE_DEPRECATED_*` environment overrides are used.
+* **`VLESS XHTTP` auto-routing:** `resolve_effective_backend()` never spawns upstream `sing-box` on `XHTTP` nodes; it transparently routes to `xray` and reports `effective_backend` + `auto_fallback_reason` in both `ConnectionInfo` and `GeneratedConfigPreview`.
+* **`xray 26.11`:** Uses `streamSettings.finalmask.tcp` for fragmentation. `find_xray_asset_dir()` searches `<app_data>/cores`, `<xray_bin parent>`, `<exe_dir>/binaries`, `<exe_dir>`, and `<CARGO_MANIFEST_DIR>/binaries`, passing `XRAY_LOCATION_ASSET` when found. If `geoip.dat`/`geosite.dat` are absent, `xray.rs` expands `geoip:private` to literal private CIDRs and omits non-private `geoip:*`/`geosite:*` tags with a warning rather than crashing with exit code `23`.
+* **`tun2proxy 0.8`:** Passes `--verbosity`, `--exit-on-fatal-error`, `--ipv6-enabled` (when not `ipv4`), and percent-encoded SOCKS5 auth credentials.
+
+1. **Discovery** (`resolve_binary_with_source` with `source` tag):
    1. Custom path override from settings → `"custom"`
    2. `<app_data>/cores/<bin>[.exe]` (in-app updated binary) → `"downloaded"`
-   3. `<exe_dir>/<bin>-<target_triple>[.exe]` (Tauri dev sidecar) → `"bundled"`
-   4. `<exe_dir>/<bin>[.exe]` (Tauri production bundle) → `"bundled"`
-   5. `<exe_dir>/cores/<bin>[.exe]` → `"bundled"`
-   6. `<CARGO_MANIFEST_DIR>/binaries/<bin>-<target_triple>[.exe]` (direct cargo run/test fallback) → `"bundled"`
-   7. `$PATH` (`which`) → `"system"`
+   3. **Debug builds (`cfg(debug_assertions)`):** `<CARGO_MANIFEST_DIR>/binaries/<bin>-<target_triple>[.exe]` FIRST so `setcap` extended attributes persist across `cargo build` / `tauri dev` rebuilds instead of getting wiped in `target/debug/` → `"bundled"`
+   4. `<exe_dir>/<bin>[.exe]` / `<exe_dir>/<bin>-<target_triple>[.exe]` / `<exe_dir>/cores/<bin>[.exe]` (production bundle & dev fallback) → `"bundled"`
+   5. **Release builds (`cfg(not(debug_assertions))`):** `<CARGO_MANIFEST_DIR>/binaries/` fallback if missing next to exe → `"bundled"`
+   6. `$PATH` (`which`) → `"system"`
    The in-app downloader (`cores.rs`) in *Settings → Cores* installs/updates into `<app_data>/cores/` without replacing read-only bundle files.
 2. **Orphan cleanup**: PIDs of children are written to `<app_data>/core.pid` (`pid:exe_name` lines). On
    startup `cleanup_orphaned_processes` kills those PIDs if `/proc/<pid>/exe` (Linux) or the process name
    still matches a core binary, then deletes the file.
-3. **Start**: generate configs into `<app_data>/runtime/`, validate, spawn with piped stdout/stderr. Linux
-   children get `PR_SET_PDEATHSIG(SIGTERM)` so they die with Prism. `tun2proxy` mode spawns two children (local
-   proxy core + tun2proxy).
-4. **Logs**: each line is pushed to a 500-line ring buffer and emitted as `core-log`.
-5. **Supervision**: a task `wait()`s on each child; unexpected exit ⇒ status `Error`, other children are stopped.
-6. **Stats**: `sing-box` → Clash API `GET /traffic` stream (secret bearer). Other backends on Linux →
-   `/proc/net/dev` delta of `prism0` once per second; Proxy-only xray → xray stats are not exposed without the API
-   port so only `/proc` of the TUN is available (documented limitation: no graph in xray Proxy Only).
-7. **Stop**: `SIGTERM` (Linux) / `taskkill`-equivalent (Windows) → wait 3 s → `SIGKILL`. PID file cleared, traffic reset.
-8. **Quit**: tray `Quit` / `quit_app` stops cores first. `CloseRequested` hides to tray while connected.
+3. **Start**:
+   - Check Linux `CAP_NET_ADMIN` (or euid 0) on the **exact resolved executable path** before spawning any TUN-mode binary (`needs_tun_privilege` surfaces a `Grant TUN Access` action).
+   - Check for local SOCKS/HTTP port conflicts before spawning.
+   - Generate configs into `<app_data>/runtime/` for the effective backend, attach ANSI-stripping `stdout` **and** `stderr` readers immediately (keeping a startup tail buffer for exit error messages), and spawn with `PR_SET_PDEATHSIG(SIGTERM)` on Linux.
+   - In `tun2proxy` mode, spawn the paired local proxy core first (`xray` or `sing-box`) and run `wait_for_port_or_exit()` polling both process liveness and TCP readiness on `127.0.0.1:<socks_port>`; abort immediately with captured logs if the proxy exits early instead of launching `tun2proxy`.
+4. **Logs**: ANSI CSI/OSC sequences are stripped in Rust before pushing each line to the 500-line ring buffer and emitting `core-log`. The frontend uses StrictMode-safe listener lifecycle (`initGeneration` + `activeUnlisteners`) and log deduplication to prevent duplicate lines.
+5. **Hot Server Switching (Zero TUN/DNS Teardown):**
+   - **`tun2proxy` + paired proxy (`sing-box`/`xray`):** On initial TUN connect Prism pre-bypasses resolved server IPs (active first, up to 96 non-private entries). When switching servers with identical TUN/proxy settings and an already-bypassed IP, Prism kills and respawns **only** the unprivileged `PairedProxy` process on `127.0.0.1:<socks_port>`, keeping `tun2proxy` (`prism0`, routes, virtual DNS) and the `/proc/net/dev` traffic poller alive with zero polkit prompts. If the target resolves to a brand-new IP not yet bypassed, it falls back cleanly to a full reconnect.
+   - **Standalone `sing-box`:** Bundles up to 100 poolable non-XHTTP nodes into a `"type": "selector", "tag": "proxy"` outbound (`interrupt_exist_connections: true`) and hot-switches via `clash_api` `PUT /proxies/proxy` + best-effort `DELETE /connections`, keeping the same `sing-box` PID and `prism0` interface alive.
+6. **Supervision**: a task `wait()`s on each child; unexpected exit of either process in a paired session stops the sibling process cleanly (`kill_spawned`) and transitions status to `Error`.
+7. **Stats**: standalone `sing-box` (and `tun2proxy` Proxy Only with `sing-box`) → Clash API `GET /traffic` stream (secret bearer). `tun2proxy` TUN mode on Linux always polls `/proc/net/dev` of `prism0` so metrics survive paired proxy hot-swaps between `sing-box` and `xray`.
+8. **Stop**: `SIGTERM` (Linux) / `taskkill`-equivalent (Windows) → wait 2–3 s → `SIGKILL`. PID file cleared, traffic reset.
+9. **Quit**: tray `Quit` / `quit_app` stops cores first. `CloseRequested` hides to tray while connected.
 
 ## 5. Privilege Escalation
 
 TUN creation needs `CAP_NET_ADMIN`.
 
 ### Linux
-* Preferred: grant the capability once to the core binary
-  `sudo setcap cap_net_admin,cap_net_bind_service,cap_net_raw+ep /path/to/sing-box` (Prism shows this exact command
-  with the resolved path in *Settings → Cores*; it can also run it through `pkexec` on user request).
-* Alternative: run Prism as root (`geteuid()==0`) — detected automatically.
+* **Two separate privilege mechanisms:**
+  1. `CAP_NET_ADMIN` / `CAP_NET_BIND_SERVICE` / `CAP_NET_RAW` via `setcap` for creating `prism0` and editing netlink routes.
+  2. `systemd-resolved` D-Bus polkit authorization for **both** TUN engines:
+     - **Xray TUN** (`proxy/tun/tun_system_dns.go`) calls `resolvectl dns`, `resolvectl domain`, `resolvectl default-route`, and `resolvectl revert`.
+     - **`sing-box 1.14` TUN** (`sing-tun` `NativeTun.setSearchDomainForSystemdResolved`) calls `resolvectl dnsovertls <iface> no` whenever `auto_route: true` and `strict_route: true` (to prevent `systemd-resolved` from bypassing `hijack-dns` on port 853). Selecting the `Minimal` TUN preset sets `strict_route: false`, skipping that call. Prism's own code and generated configs **never** toggle system DNS-over-TLS (`org.freedesktop.resolve1.set-dns-over-tls`), and neither `xray` nor `tun2proxy` emits `dnsovertls`.
+     - Each command hits a distinct `auth_admin_keep` action ID that `CAP_NET_ADMIN` does **not** bypass.
+  *(Note: `tun2proxy` uses `rtnetlink` + `tproxy_config::linux::setup_resolv_conf`, not `resolvectl`.)*
+* **One-Time Batched Setup (`cores.rs`):** *Settings → Cores & Updates* provides a single **Run One-Time Setup** button (`setup_linux_privileges`) serialized behind `PKEXEC_LOCK`. It checks `getcap` on every binary first (skipping cores that already have `CAP_NET_ADMIN` and skipping `pkexec` altogether if everything is ready), then runs **one** `pkexec sh -c` script that:
+  - Applies `setcap cap_net_admin,cap_net_bind_service,cap_net_raw+ep` to missing core binaries (in dev mode pointing directly at `src-tauri/binaries/*` so caps survive rebuilds).
+  - Atomically installs a narrowly scoped polkit rule (v2) at `/etc/polkit-1/rules.d/49-prism-vpn.rules` granting **only** these 6 `org.freedesktop.resolve1.*` actions to `subject.local && subject.active && subject.user === "<current_user>"`:
+    - `org.freedesktop.resolve1.set-dns-servers`
+    - `org.freedesktop.resolve1.set-domains`
+    - `org.freedesktop.resolve1.set-default-route`
+    - `org.freedesktop.resolve1.set-dns-over-tls`
+    - `org.freedesktop.resolve1.revert`
+    - `org.freedesktop.resolve1.flush-caches`
+    plus a world-readable marker `/etc/polkit-1/prism-vpn.meta` (`version=2`, `0644` inside `0755` `/etc/polkit-1/`) since `rules.d/` is `0750` on Arch/Fedora.
+  - Cross-checks both `set-dns-servers` and `set-dns-over-tls` non-interactively via `pkcheck` (without `--allow-user-interaction`). A **Remove DNS Rule** button (`remove_linux_polkit_rule`) reverts the rule cleanly.
+* `xray.rs` also sets `tun-in.settings.autoSystemDnsToGateway` from `advanced.enable_dns_for_tun`, so turning off "Enable DNS for TUN" stops Xray from invoking `resolvectl` altogether.
+* `grant_tun_capability` also checks `getcap` before and after acquiring `PKEXEC_LOCK` so `pkexec` is never invoked twice or concurrently.
 * `Proxy Only` mode never needs privileges.
-* `tun2proxy --setup` modifies routing tables ⇒ needs `CAP_NET_ADMIN` as well; same `setcap` flow.
-* Detection: `getcap <path>` output contains `cap_net_admin`, or euid 0.
+* Alternative: run Prism as root (`geteuid()==0`) — detected automatically.
 
 ### Windows
 * `wintun.dll` must sit next to `sing-box.exe`/`xray.exe`/`tun2proxy.exe` (Prism checks presence).
@@ -118,9 +142,11 @@ TUN creation needs `CAP_NET_ADMIN`.
 * `Proxy Only` runs unprivileged.
 
 ## 6. Persistence
-`<app_data_dir>/state.json` (servers, subscriptions, routing profiles, settings). Atomic write: serialize to
-`state.json.tmp`, `fsync`, `rename`. Runtime state (connection, traffic, logs) is memory only.
+`<app_data_dir>/state.json` (servers, subscriptions, routing profiles, settings). Mutex-serialized (`STATE_WRITE_LOCK`) atomic write: `create_dir_all`, write to unique `state.json.<pid>.<seq>.tmp`, `flush` + `sync_all`, `rename`. The frontend applies `UI Scale`, theme, mode, accent, and language optimistically and debounces `update_settings` IPC writes (`250ms`) with coalescing; identical active error toasts deduplicate with a count badge. Runtime state (connection, traffic, logs) is memory only.
 
-## 7. Window / Glass
-See `DESIGN.md` §8. Frameless transparent window; Windows Mica/Acrylic via `window-vibrancy`; Linux relies on
-compositor transparency with a solid fallback.
+## 7. Window & Theme System
+See `DESIGN.md`. Frameless transparent window; Windows Mica/Acrylic via `window-vibrancy`; Linux relies on
+compositor transparency with a solid fallback. Two active theme families ship across Dark & Light modes:
+`material3` (Material 3 Expressive, default, solid tonal layering + dynamic seed palette + parametric morphable SVG shapes)
+and `liquid-fluid` (GPU-only drifting aurora backdrop behind high-contrast translucent surfaces). Legacy `"dark"` and
+`"liquid-glass"` persisted themes migrate automatically to `"material3"` in `storage.rs`.

@@ -1,0 +1,386 @@
+//! Deterministic parametric SVG shape library for Material 3 Expressive.
+//! Every shape shares identical topology: `K = 144` vertices, `M x0 y0 L x1 y1 ... L x143 y143 Z`
+//! centered at `(50, 50)` inside `viewBox="0 0 100 100"`, bounded by `r_max <= 44` and `r_min >= 29`.
+
+import { useEffect, useState, type ReactNode } from "react";
+import { motion, useReducedMotion, type Transition } from "framer-motion";
+import { useAppTheme, useMotionTokens, type AppTheme } from "../../lib/motion";
+
+export const SHAPE_VERTEX_COUNT = 144;
+
+export type ShapeName =
+  | "circle"
+  | "squircle"
+  | "cookie4"
+  | "cookie6"
+  | "cookie9"
+  | "cookie12"
+  | "clover4"
+  | "sunny"
+  | "arch"
+  | "pill";
+
+function binarySearchRadius(theta: number, inside: (x: number, y: number) => boolean): number {
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  let lo = 0;
+  let hi = 44;
+  for (let iter = 0; iter < 24; iter++) {
+    const mid = (lo + hi) * 0.5;
+    if (inside(mid * cos, mid * sin)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function sampleShapeRadius(name: ShapeName, theta: number, phi: number): number {
+  switch (name) {
+    case "circle":
+      return 42;
+    case "squircle": {
+      const n = 4.5;
+      const a = 36;
+      const denom = Math.pow(
+        Math.pow(Math.abs(Math.cos(theta)), n) + Math.pow(Math.abs(Math.sin(theta)), n),
+        1 / n,
+      );
+      return a / denom;
+    }
+    case "cookie4":
+      return 38.5 + 4.5 * Math.cos(4 * phi);
+    case "cookie6":
+      return 39.5 + 3.8 * Math.cos(6 * phi);
+    case "cookie9":
+      return 40.0 + 3.6 * Math.cos(9 * phi);
+    case "cookie12":
+      return 39.2 + 4.2 * Math.cos(12 * phi);
+    case "clover4":
+      return 36.5 + 7.2 * Math.cos(4 * phi);
+    case "sunny":
+      return 38.5 + 5.2 * Math.pow(Math.cos((8 * phi) / 2), 2) - 2.6;
+    case "arch":
+      return binarySearchRadius(theta, (x, y) => {
+        if (y <= -5) return x * x + (y + 5) * (y + 5) <= 35 * 35;
+        if (y <= 21) return Math.abs(x) <= 35;
+        if (y <= 34) {
+          const ax = Math.abs(x);
+          if (ax <= 22) return true;
+          const dx = ax - 22;
+          const dy = y - 21;
+          return dx * dx + dy * dy <= 13 * 13;
+        }
+        return false;
+      });
+    case "pill":
+      return binarySearchRadius(theta, (x, y) => {
+        const ax = Math.max(0, Math.abs(x) - 14);
+        return ax * ax + y * y <= 29.5 * 29.5;
+      });
+  }
+}
+
+function buildShapePath(name: ShapeName): string {
+  const parts: string[] = [];
+  for (let i = 0; i < SHAPE_VERTEX_COUNT; i++) {
+    const phi = (2 * Math.PI * i) / SHAPE_VERTEX_COUNT;
+    const theta = phi - Math.PI / 2;
+    const r = sampleShapeRadius(name, theta, phi);
+    const x = 50 + r * Math.cos(theta);
+    const y = 50 + r * Math.sin(theta);
+    parts.push(`${i === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`);
+  }
+  parts.push("Z");
+  return parts.join(" ");
+}
+
+export const SHAPE_PATHS: Record<ShapeName, string> = {
+  circle: buildShapePath("circle"),
+  squircle: buildShapePath("squircle"),
+  cookie4: buildShapePath("cookie4"),
+  cookie6: buildShapePath("cookie6"),
+  cookie9: buildShapePath("cookie9"),
+  cookie12: buildShapePath("cookie12"),
+  clover4: buildShapePath("clover4"),
+  sunny: buildShapePath("sunny"),
+  arch: buildShapePath("arch"),
+  pill: buildShapePath("pill"),
+};
+
+export const ALL_SHAPE_NAMES: readonly ShapeName[] = [
+  "circle",
+  "squircle",
+  "cookie4",
+  "cookie6",
+  "cookie9",
+  "cookie12",
+  "clover4",
+  "sunny",
+  "arch",
+  "pill",
+] as const;
+
+export function getShapePath(name: ShapeName): string {
+  return SHAPE_PATHS[name];
+}
+
+export function verifyExpressiveShapes() {
+  const expectedCmds = ["M", ...Array(SHAPE_VERTEX_COUNT - 1).fill("L"), "Z"].join("");
+  const details = ALL_SHAPE_NAMES.map((name) => {
+    const tokens = SHAPE_PATHS[name].trim().split(/\s+/);
+    const cmds = tokens.filter((t) => /^[MLZ]$/.test(t));
+    const xs: number[] = [];
+    const ys: number[] = [];
+    const rs: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i] === "M" || tokens[i] === "L") {
+        const x = parseFloat(tokens[i + 1]);
+        const y = parseFloat(tokens[i + 2]);
+        xs.push(x);
+        ys.push(y);
+        rs.push(Math.hypot(x - 50, y - 50));
+      }
+    }
+    const minCoord = Math.min(...xs, ...ys);
+    const maxCoord = Math.max(...xs, ...ys);
+    const rMin = Math.min(...rs);
+    const rMax = Math.max(...rs);
+    const ok =
+      cmds.join("") === expectedCmds &&
+      xs.length === SHAPE_VERTEX_COUNT &&
+      minCoord >= 5 &&
+      maxCoord <= 95 &&
+      rMin >= 29 &&
+      rMax <= 44;
+    return { name, vertices: xs.length, minCoord, maxCoord, rMin, rMax, ok };
+  });
+  return { ok: details.every((d) => d.ok), details };
+}
+
+export function ExpressiveShape({
+  shape,
+  className = "",
+  fill = "currentColor",
+  stroke,
+  strokeWidth = 0,
+  transition,
+}: {
+  shape: ShapeName;
+  className?: string;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  transition?: Transition;
+}) {
+  const tokens = useMotionTokens();
+  return (
+    <svg
+      viewBox="0 0 100 100"
+      overflow="visible"
+      className={className}
+      aria-hidden="true"
+    >
+      <motion.path
+        d={SHAPE_PATHS[shape]}
+        animate={{ d: SHAPE_PATHS[shape] }}
+        transition={transition ?? tokens.spatialDefault}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function ExpressiveShapeBadge({
+  shape = "cookie9",
+  size = 44,
+  fill = "var(--primary-container)",
+  color = "var(--on-primary-container)",
+  stroke,
+  strokeWidth = 0,
+  className = "",
+  children,
+}: {
+  shape?: ShapeName;
+  size?: number;
+  fill?: string;
+  color?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  const theme = useAppTheme();
+  const effectiveShape: ShapeName =
+    theme === "liquid-fluid" ? (shape === "cookie9" || shape === "clover4" ? "squircle" : "circle") : shape;
+
+  return (
+    <span
+      className={`relative inline-flex shrink-0 items-center justify-center ${className}`}
+      style={{ width: `${size / 16}rem`, height: `${size / 16}rem`, color }}
+    >
+      <ExpressiveShape
+        shape={effectiveShape}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      />
+      <span className="pointer-events-none relative z-10 flex items-center justify-center">
+        {children}
+      </span>
+    </span>
+  );
+}
+
+const LOADER_SEQUENCE: ShapeName[] = ["cookie4", "cookie9", "clover4", "circle"];
+
+export function ExpressiveLoader({
+  size = 18,
+  color = "currentColor",
+  className = "",
+}: {
+  size?: number;
+  color?: string;
+  className?: string;
+}) {
+  const reduced = useReducedMotion();
+  const tokens = useMotionTokens();
+  const [step, setStep] = useState(0);
+
+  useEffect(() => {
+    if (reduced) return;
+    const timer = setInterval(() => {
+      setStep((s) => (s + 1) % LOADER_SEQUENCE.length);
+    }, 650);
+    return () => clearInterval(timer);
+  }, [reduced]);
+
+  const shape = reduced ? "cookie9" : LOADER_SEQUENCE[step];
+
+  return (
+    <motion.span
+      className={`inline-flex shrink-0 items-center justify-center ${className}`}
+      style={{ width: `${size / 16}rem`, height: `${size / 16}rem`, color }}
+      animate={reduced ? undefined : { rotate: 360 }}
+      transition={reduced ? undefined : { duration: 3.2, repeat: Infinity, ease: "linear" }}
+      aria-label="Loading"
+    >
+      <ExpressiveShape
+        shape={shape}
+        fill="currentColor"
+        transition={tokens.spatialDefault}
+        className="h-full w-full"
+      />
+    </motion.span>
+  );
+}
+
+function buildSineWavePath(width: number, height: number, cycles: number, amplitude: number): string {
+  const mid = height / 2;
+  const steps = 80;
+  const segs: string[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const x = (i / steps) * width;
+    const y = mid + amplitude * Math.sin((i / steps) * cycles * Math.PI * 2);
+    segs.push(`${i === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`);
+  }
+  return segs.join(" ");
+}
+
+const WAVE_PATH = buildSineWavePath(400, 12, 16, 3.1);
+
+export function WavyProgress({
+  percent = 0,
+  indeterminate = false,
+  color = "var(--accent)",
+  trackColor = "var(--surface-active)",
+  theme: themeOverride,
+  className = "",
+}: {
+  percent?: number;
+  indeterminate?: boolean;
+  color?: string;
+  trackColor?: string;
+  theme?: AppTheme;
+  className?: string;
+}) {
+  const ctxTheme = useAppTheme();
+  const theme = themeOverride ?? ctxTheme;
+  const reduced = useReducedMotion();
+  const clamped = Math.max(0, Math.min(100, percent));
+
+  if (theme === "liquid-fluid") {
+    return (
+      <div
+        className={`relative h-1.5 w-full overflow-hidden rounded-full ${className}`}
+        style={{ backgroundColor: trackColor }}
+      >
+        {indeterminate ? (
+          <motion.div
+            className="h-full w-2/5 rounded-full"
+            style={{ backgroundColor: color }}
+            animate={reduced ? undefined : { x: ["-100%", "260%"] }}
+            transition={reduced ? undefined : { duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+          />
+        ) : (
+          <div
+            className="h-full rounded-full transition-all duration-300"
+            style={{ width: `${clamped}%`, backgroundColor: color }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className={`relative h-3 w-full overflow-hidden ${className}`} aria-hidden="true">
+      {/* Subtle flat background track */}
+      <div
+        className="absolute left-0 right-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full opacity-45"
+        style={{ backgroundColor: trackColor }}
+      />
+      {/* Active wavy track clipped to percentage or animated segment */}
+      {indeterminate ? (
+        <div className="absolute inset-0 overflow-hidden">
+          <svg
+            viewBox="0 0 200 12"
+            preserveAspectRatio="none"
+            className="h-full w-full"
+          >
+            <motion.path
+              d={WAVE_PATH}
+              fill="none"
+              stroke={color}
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              animate={reduced ? undefined : { x: [0, -50] }}
+              transition={reduced ? undefined : { duration: 1.25, repeat: Infinity, ease: "linear" }}
+            />
+          </svg>
+        </div>
+      ) : (
+        <div
+          className="absolute bottom-0 left-0 top-0 overflow-hidden transition-[width] duration-300"
+          style={{ width: `${clamped}%` }}
+        >
+          <svg
+            viewBox="0 0 200 12"
+            preserveAspectRatio="none"
+            className="h-full"
+            style={{ width: clamped > 0 ? `${(100 / Math.max(clamped, 1)) * 100}%` : "100%" }}
+          >
+            <path
+              d={WAVE_PATH}
+              fill="none"
+              stroke={color}
+              strokeWidth="2.8"
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -4,13 +4,14 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronRight,
   Copy,
   Cpu,
   Download,
   Info,
-  Loader2,
+  Moon,
   Palette,
   RefreshCw,
   RotateCcw,
@@ -18,13 +19,17 @@ import {
   Shield,
   ShieldAlert,
   Sliders,
+  Sun,
   Terminal,
   Trash2,
   Waypoints,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { formatBytes, formatInterval } from "../lib/format";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
+import { isValidHex, M3_PRESETS } from "../theme/material3";
+import { useAppTheme, useMotionTokens } from "../lib/motion";
 import type {
   CoreBackend,
   InboundAuthMode,
@@ -35,46 +40,41 @@ import type {
 } from "../types/prism";
 import { AboutView } from "./AboutView";
 import { RoutingPanel } from "./RoutingPanel";
-
-const HUB_ITEMS: { id: SettingsSection; label: string; desc: string; icon: typeof Palette }[] = [
-  { id: "interface", label: "Interface Settings", desc: "Language, theme, UI scale, graphics & privacy", icon: Palette },
-  { id: "tunnel", label: "Tunnel Settings", desc: "Routing JSON, User-Agent, Per-App & Blocklist, SOCKS5/HTTP inbounds", icon: Waypoints },
-  { id: "advanced", label: "Advanced Settings", desc: "DNS, sniffing, autostart, system proxy & TUN config", icon: Sliders },
-  { id: "subscriptions", label: "Subscriptions", desc: "Duplicate prevention & auto-update interval", icon: Rss },
-  { id: "ping", label: "Ping", desc: "Ping type, test URL, concurrency & display mode", icon: Activity },
-  { id: "cores", label: "Cores & Updates", desc: "Bundled sing-box / xray / tun2proxy, updater & TUN privileges", icon: Cpu },
-  { id: "logs", label: "Logs", desc: "Core verbosity level", icon: Terminal },
-  { id: "reset", label: "Reset", desc: "Reset data, settings, TUN or restart service", icon: RotateCcw },
-  { id: "about", label: "About", desc: "App version, core versions, HWID & licenses", icon: Info },
-];
+import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/ExpressiveShape";
 
 const INTERVAL_PRESETS = [0, 15, 30, 60, 120, 360, 720, 1440];
 const LOG_LEVELS = ["none", "error", "warn", "info", "debug"];
-const UA_PRESETS = [
-  { id: "default", label: "Default (Prism/0.1.0)" },
-  { id: "chrome", label: "Chrome" },
-  { id: "happ", label: "Happ" },
-  { id: "incy", label: "INCY" },
-  { id: "custom", label: "Custom" },
-];
 
 export function SettingsView() {
   const section = usePrismStore((s) => s.settingsSection);
   const setSection = usePrismStore((s) => s.setSettingsSection);
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
 
-  const sectionLabel = HUB_ITEMS.find((i) => i.id === section)?.label;
+  const hubItems: { id: SettingsSection; label: string; desc: string; icon: typeof Palette }[] = [
+    { id: "interface", ...t.settings.sections.interface, icon: Palette },
+    { id: "tunnel", ...t.settings.sections.tunnel, icon: Waypoints },
+    { id: "advanced", ...t.settings.sections.advanced, icon: Sliders },
+    { id: "subscriptions", ...t.settings.sections.subscriptions, icon: Rss },
+    { id: "ping", ...t.settings.sections.ping, icon: Activity },
+    { id: "cores", ...t.settings.sections.cores, icon: Cpu },
+    { id: "logs", ...t.settings.sections.logs, icon: Terminal },
+    { id: "reset", ...t.settings.sections.reset, icon: RotateCcw },
+    { id: "about", ...t.settings.sections.about, icon: Info },
+  ];
+
+  const sectionLabel = hubItems.find((i) => i.id === section)?.label;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {/* Breadcrumb bar */}
-      <div className="flex items-center gap-2 text-[14px]">
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-3">
+      <div className="flex shrink-0 items-center gap-2 text-[0.875rem]">
         <button
           onClick={() => setSection(null)}
           className={`font-semibold transition-colors ${
             section ? "text-ink-2 hover:text-ink" : "text-ink"
           }`}
         >
-          Settings
+          {t.settings.title}
         </button>
         {section && (
           <>
@@ -84,41 +84,57 @@ export function SettingsView() {
         )}
       </div>
 
-      {/* Content */}
-      {!section ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
-          {HUB_ITEMS.map(({ id, label, desc, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => setSection(id)}
-              className="content-row flex items-center justify-between gap-4 px-4 py-3.5 text-left"
-            >
-              <div className="flex items-center gap-3.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-white/[0.07] text-[#64D2FF]">
-                  <Icon className="h-4 w-4" strokeWidth={1.85} />
-                </span>
-                <div className="flex flex-col">
-                  <span className="text-[13px] font-semibold text-ink">{label}</span>
-                  <span className="text-[11px] text-ink-2">{desc}</span>
+      <AnimatePresence mode="wait">
+        {!section ? (
+          <motion.div
+            key="hub"
+            initial={{ opacity: 0, x: -8 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 8 }}
+            transition={tokens.effectsFast}
+            className="m3-group-list min-h-0 flex-1 overflow-y-auto pr-1 pb-2"
+          >
+            {hubItems.map(({ id, label, desc, icon: Icon }) => (
+              <motion.button
+                key={id}
+                whileTap={{ scale: 0.985, transition: tokens.spatialFast }}
+                onClick={() => setSection(id)}
+                className="m3-group-item flex shrink-0 items-center justify-between gap-4 px-4 py-3.5 text-left"
+              >
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <ExpressiveShapeBadge shape="squircle" size={40}>
+                    <Icon className="h-4 w-4" strokeWidth={1.85} />
+                  </ExpressiveShapeBadge>
+                  <div className="flex min-w-0 flex-col">
+                    <span className="truncate text-[0.8125rem] font-semibold text-ink">{label}</span>
+                    <span className="truncate text-[0.6875rem] text-ink-2">{desc}</span>
+                  </div>
                 </div>
-              </div>
-              <ChevronRight className="h-4 w-4 text-ink-3" />
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-1">
-          {section === "interface" && <InterfaceSection />}
-          {section === "tunnel" && <TunnelSection />}
-          {section === "advanced" && <AdvancedSection />}
-          {section === "subscriptions" && <SubscriptionsSection />}
-          {section === "ping" && <PingSection />}
-          {section === "cores" && <CoresSection />}
-          {section === "logs" && <LogsSection />}
-          {section === "reset" && <ResetSection />}
-          {section === "about" && <AboutView />}
-        </div>
-      )}
+                <ChevronRight className="h-4 w-4 shrink-0 text-ink-3" />
+              </motion.button>
+            ))}
+          </motion.div>
+        ) : (
+          <motion.div
+            key={section}
+            initial={{ opacity: 0, x: 10 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -8 }}
+            transition={tokens.effectsFast}
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto pr-1 pb-2"
+          >
+            {section === "interface" && <InterfaceSection />}
+            {section === "tunnel" && <TunnelSection />}
+            {section === "advanced" && <AdvancedSection />}
+            {section === "subscriptions" && <SubscriptionsSection />}
+            {section === "ping" && <PingSection />}
+            {section === "cores" && <CoresSection />}
+            {section === "logs" && <LogsSection />}
+            {section === "reset" && <ResetSection />}
+            {section === "about" && <AboutView />}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -140,20 +156,24 @@ function SwitchRow({
     <button
       type="button"
       onClick={() => onChange(!checked)}
-      className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-[10px] px-2 py-1.5 text-left hover:bg-white/[0.04]"
+      className="flex min-h-11 w-full items-center justify-between gap-3 rounded-field px-2 py-1.5 text-left hover:bg-surface-hover"
     >
-      <div className="flex flex-col">
-        <span className="text-[13px] font-medium text-ink">{label}</span>
-        {hint && <span className="text-[11px] text-ink-3">{hint}</span>}
+      <div className="flex min-w-0 flex-col">
+        <span className="text-[0.8125rem] font-medium text-ink">{label}</span>
+        {hint && <span className="text-[0.6875rem] text-ink-3">{hint}</span>}
       </div>
       <span
-        className={`flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-          checked ? "bg-[#0A84FF]" : "bg-white/[0.16]"
+        className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
+          checked
+            ? "border-transparent bg-accent"
+            : "border-[var(--switch-thumb-off)] bg-[var(--switch-track-off)]"
         }`}
       >
         <span
-          className={`h-5 w-5 rounded-full bg-white transition-transform ${
-            checked ? "translate-x-5" : "translate-x-0"
+          className={`h-4 w-4 rounded-full shadow transition-transform ${
+            checked
+              ? "translate-x-5 bg-[var(--on-accent)]"
+              : "translate-x-0.5 bg-[var(--switch-thumb-off)]"
           }`}
         />
       </span>
@@ -165,11 +185,15 @@ function ListEditor({
   title,
   items,
   placeholder,
+  addLabel,
+  emptyLabel,
   onChange,
 }: {
   title: string;
   items: string[];
   placeholder: string;
+  addLabel: string;
+  emptyLabel: string;
   onChange: (next: string[]) => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -181,37 +205,37 @@ function ListEditor({
   };
   return (
     <div className="flex flex-col gap-2">
-      <span className="text-[12px] font-medium text-ink-2">{title}</span>
+      <span className="text-[0.75rem] font-medium text-ink-2">{title}</span>
       <div className="flex gap-2">
         <input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())}
           placeholder={placeholder}
-          className="content-input h-[38px] flex-1 px-3 font-mono text-[12px] placeholder:text-ink-3"
+          className="content-input h-10 flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3"
         />
         <button
           type="button"
           onClick={add}
-          className="h-[38px] rounded-full border border-white/12 bg-white/[0.07] px-4 text-[11px] font-medium text-ink hover:bg-white/[0.12]"
+          className="h-10 shrink-0 rounded-full border border-line bg-surface-subtle px-4 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover"
         >
-          + Add...
+          {addLabel}
         </button>
       </div>
       <div className="flex flex-wrap gap-1.5">
         {items.length === 0 ? (
-          <span className="text-[11px] text-ink-3">Empty</span>
+          <span className="text-[0.6875rem] text-ink-3">{emptyLabel}</span>
         ) : (
           items.map((item) => (
             <span
               key={item}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-2.5 py-1 font-mono text-[11px] text-ink"
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-2.5 py-1 font-mono text-[0.6875rem] text-ink"
             >
               {item}
               <button
                 type="button"
                 onClick={() => onChange(items.filter((x) => x !== item))}
-                className="text-ink-3 hover:text-[#FF453A]"
+                className="text-ink-3 hover:text-[var(--sem-red-fg)]"
               >
                 ×
               </button>
@@ -228,73 +252,254 @@ function ListEditor({
 function InterfaceSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
-  if (!snapshot) return null;
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
+  const [hexDraft, setHexDraft] = useState("");
+
+  const iface = snapshot?.settings.interface;
+  useEffect(() => {
+    if (iface?.accent_color) setHexDraft(iface.accent_color);
+  }, [iface?.accent_color]);
+
+  if (!snapshot || !iface) return null;
   const { settings } = snapshot;
-  const iface = settings.interface;
+  const isDark = iface.theme_mode !== "light";
+
+  const themes = [
+    {
+      id: "material3" as const,
+      title: t.settings.iface.themeMaterial3,
+      desc: t.settings.iface.themeMaterial3Desc,
+      bg: isDark
+        ? `linear-gradient(135deg, #121218, ${iface.accent_color}55)`
+        : `linear-gradient(135deg, #f7f6fc, ${iface.accent_color}33)`,
+      pill: iface.accent_color,
+      shape: "cookie9" as const,
+    },
+    {
+      id: "liquid-fluid" as const,
+      title: t.settings.iface.themeLiquidFluid,
+      desc: t.settings.iface.themeLiquidFluidDesc,
+      bg: isDark
+        ? "linear-gradient(135deg, #090b14, #0ea5e955 50%, #8b5cf655)"
+        : "linear-gradient(135deg, #eef4ff, #bae6fd 50%, #ddd6fe)",
+      pill: isDark ? "#38bdf8" : "#0284c7",
+      shape: "circle" as const,
+    },
+  ];
+
+  const setAccent = (hex: string, immediate = false) => {
+    setHexDraft(hex);
+    if (isValidHex(hex)) {
+      void updateSettings({ interface: { ...iface, accent_color: hex } }, immediate);
+    }
+  };
 
   return (
-    <div className="content-card flex flex-col gap-4 p-5">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-medium text-ink-2">Language</span>
-          <select
-            value={iface.language}
-            onChange={(e) => updateSettings({ interface: { ...iface, language: e.target.value } })}
-            className="content-input h-[42px] px-3 text-[13px]"
-          >
-            <option value="en">English</option>
-            <option value="ru">Русский</option>
-          </select>
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-medium text-ink-2">Theme</span>
-          <select
-            value={iface.theme}
-            onChange={(e) => updateSettings({ interface: { ...iface, theme: e.target.value } })}
-            className="content-input h-[42px] px-3 text-[13px]"
-          >
-            <option value="dark">Dark (Liquid Glass)</option>
-          </select>
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-medium text-ink-2">UI Scale ({iface.ui_scale}%)</span>
+    <div className="flex shrink-0 flex-col gap-4">
+      {/* Visual 4-Theme Picker (2 families × Dark/Light) */}
+      <section className="content-card flex shrink-0 flex-col gap-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.iface.themeTitle}</h3>
+            <p className="text-[0.6875rem] text-ink-2">{t.settings.iface.themeHint}</p>
+          </div>
+          <div className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-pane p-1">
+            <button
+              onClick={() => updateSettings({ interface: { ...iface, theme_mode: "dark" } }, true)}
+              className={`relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-medium transition-colors ${
+                isDark ? "text-[var(--accent-on-soft)]" : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              {isDark && (
+                <motion.span
+                  layoutId="mode-polarity"
+                  transition={tokens.spatialFast}
+                  className="absolute inset-0 rounded-full bg-accent-soft"
+                />
+              )}
+              <Moon className="relative z-10 h-3.5 w-3.5" />
+              <span className="relative z-10">{t.settings.iface.dark}</span>
+            </button>
+            <button
+              onClick={() => updateSettings({ interface: { ...iface, theme_mode: "light" } }, true)}
+              className={`relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-medium transition-colors ${
+                !isDark ? "text-[var(--accent-on-soft)]" : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              {!isDark && (
+                <motion.span
+                  layoutId="mode-polarity"
+                  transition={tokens.spatialFast}
+                  className="absolute inset-0 rounded-full bg-accent-soft"
+                />
+              )}
+              <Sun className="relative z-10 h-3.5 w-3.5" />
+              <span className="relative z-10">{t.settings.iface.light}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {themes.map((th) => {
+            const active = iface.theme === th.id;
+            return (
+              <motion.button
+                key={th.id}
+                whileTap={{ scale: 0.97, transition: tokens.spatialFast }}
+                onClick={() => updateSettings({ interface: { ...iface, theme: th.id } }, true)}
+                className={`flex flex-col gap-2.5 rounded-card border p-3 text-left transition-colors ${
+                  active
+                    ? "border-accent bg-accent-soft text-[var(--accent-on-soft)]"
+                    : "border-line bg-surface-row hover:bg-surface-row-hover"
+                }`}
+              >
+                <div
+                  className={`relative flex h-16 w-full items-center justify-between overflow-hidden rounded-field border p-2.5 ${
+                    isDark ? "border-white/15" : "border-slate-900/10"
+                  }`}
+                  style={{ background: th.bg }}
+                >
+                  <div className="flex flex-col gap-1">
+                    <span
+                      className={`h-1.5 w-10 rounded-full ${isDark ? "bg-white/55" : "bg-slate-900/25"}`}
+                    />
+                    <span
+                      className={`h-1.5 w-7 rounded-full ${isDark ? "bg-white/30" : "bg-slate-900/15"}`}
+                    />
+                  </div>
+                  <ExpressiveShapeBadge shape={th.shape} size={36} fill={th.pill} color="#ffffff">
+                    {active ? <Check className="h-4 w-4" strokeWidth={2.5} /> : null}
+                  </ExpressiveShapeBadge>
+                </div>
+                <div>
+                  <p className={`text-[0.8125rem] font-semibold ${active ? "text-[var(--accent-on-soft)]" : "text-ink"}`}>
+                    {th.title}
+                  </p>
+                  <p className={`text-[0.6875rem] ${active ? "opacity-85" : "text-ink-2"}`}>{th.desc}</p>
+                </div>
+              </motion.button>
+            );
+          })}
+        </div>
+
+        {/* Material 3 Color Picker */}
+        <div className="flex flex-col gap-2.5 border-t border-line-subtle pt-3">
+          <div>
+            <p className="text-[0.8125rem] font-semibold text-ink">{t.settings.iface.accentTitle}</p>
+            <p className="text-[0.6875rem] text-ink-3">{t.settings.iface.accentHint}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {M3_PRESETS.map((p) => {
+              const active = iface.accent_color.toLowerCase() === p.hex.toLowerCase();
+              return (
+                <button
+                  key={p.hex}
+                  title={p.name}
+                  onClick={() => setAccent(p.hex, true)}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full border-2 transition-transform hover:scale-105 ${
+                    active ? "border-ink scale-105" : "border-transparent"
+                  }`}
+                  style={{ backgroundColor: p.hex }}
+                >
+                  {active && <Check className="h-4 w-4 text-white drop-shadow" strokeWidth={2.5} />}
+                </button>
+              );
+            })}
+            <label className="ml-auto flex items-center gap-2 rounded-full border border-line bg-surface-pane px-2.5 py-1">
+              <span className="text-[0.6875rem] text-ink-2">{t.settings.iface.customColor}</span>
+              <input
+                type="color"
+                value={isValidHex(hexDraft) ? hexDraft : "#7c6cf7"}
+                onChange={(e) => setAccent(e.target.value, false)}
+                className="h-6 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+              />
+              <input
+                value={hexDraft}
+                onChange={(e) => setAccent(e.target.value, false)}
+                className="w-[4.5rem] bg-transparent font-mono text-[0.75rem] text-ink outline-none"
+                placeholder="#7c6cf7"
+              />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      {/* Language, UI Scale, Graphics, Privacy */}
+      <section className="content-card flex shrink-0 flex-col gap-4 p-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[0.75rem] font-medium text-ink-2">{t.settings.iface.language}</span>
+            <select
+              value={iface.language}
+              onChange={(e) =>
+                updateSettings({ interface: { ...iface, language: e.target.value } }, true)
+              }
+              className="content-input h-11 px-3 text-[0.8125rem]"
+            >
+              <option value="en">English</option>
+              <option value="ru">Русский</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[0.75rem] font-medium text-ink-2">{t.settings.iface.graphicsBackend}</span>
+            <select
+              value={iface.graphics_backend}
+              onChange={(e) =>
+                updateSettings({ interface: { ...iface, graphics_backend: e.target.value } }, true)
+              }
+              className="content-input h-11 px-3 text-[0.8125rem]"
+            >
+              <option value="auto">{t.settings.iface.graphicsAuto}</option>
+              <option value="hardware">{t.settings.iface.graphicsHw}</option>
+              <option value="software">{t.settings.iface.graphicsSw}</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <span className="text-[0.8125rem] font-medium text-ink">
+                {t.settings.iface.uiScale} ({iface.ui_scale}%)
+              </span>
+              <p className="text-[0.6875rem] text-ink-3">{t.settings.iface.uiScaleHint}</p>
+            </div>
+            <button
+              onClick={() => updateSettings({ interface: { ...iface, ui_scale: 100 } }, true)}
+              className="h-8 rounded-full border border-line bg-surface-subtle px-3 text-[0.6875rem] font-medium text-ink-2 hover:bg-surface-hover hover:text-ink"
+            >
+              {t.settings.iface.resetScale}
+            </button>
+          </div>
           <input
             type="range"
-            min={100}
+            min={85}
             max={150}
             step={5}
             value={iface.ui_scale}
-            onChange={(e) => updateSettings({ interface: { ...iface, ui_scale: Number(e.target.value) } })}
-            className="mt-2 accent-[#0A84FF]"
+            onChange={(e) =>
+              updateSettings({ interface: { ...iface, ui_scale: Number(e.target.value) } }, false)
+            }
+            className="mt-1 accent-[var(--accent)]"
           />
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-medium text-ink-2">Graphics Backend</span>
-          <select
-            value={iface.graphics_backend}
-            onChange={(e) => updateSettings({ interface: { ...iface, graphics_backend: e.target.value } })}
-            className="content-input h-[42px] px-3 text-[13px]"
-          >
-            <option value="auto">Auto (OS default)</option>
-            <option value="hardware">Hardware Accelerated</option>
-            <option value="software">Software</option>
-          </select>
-        </label>
-      </div>
-      <div className="border-t border-white/[0.06] pt-2">
-        <SwitchRow
-          label="Platform Plugin / Solid Glass Fallback"
-          hint="Use higher-opacity solid canvas when Wayland/X11 compositor blur-behind is unavailable"
-          checked={settings.solid_glass_fallback}
-          onChange={(v) => updateSettings({ solid_glass_fallback: v })}
-        />
-        <SwitchRow
-          label="Privacy Mode"
-          hint="Mask server names, endpoints, and subscription URLs across UI and tray"
-          checked={settings.privacy_mode}
-          onChange={(v) => updateSettings({ privacy_mode: v })}
-        />
-      </div>
+        </div>
+
+        <div className="border-t border-line-subtle pt-2">
+          <SwitchRow
+            label={t.settings.iface.solidFallback}
+            hint={t.settings.iface.solidFallbackHint}
+            checked={settings.solid_glass_fallback}
+            onChange={(v) => updateSettings({ solid_glass_fallback: v }, true)}
+          />
+          <SwitchRow
+            label={t.settings.iface.privacyMode}
+            hint={t.settings.iface.privacyModeHint}
+            checked={settings.privacy_mode}
+            onChange={(v) => updateSettings({ privacy_mode: v }, true)}
+          />
+        </div>
+      </section>
     </div>
   );
 }
@@ -303,6 +508,7 @@ function TunnelSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const pushToast = usePrismStore((s) => s.pushToast);
+  const { t } = useI18n();
   if (!snapshot) return null;
   const { settings } = snapshot;
   const tun = settings.tunnel;
@@ -310,37 +516,36 @@ function TunnelSection() {
 
   const copyText = async (txt: string, label: string) => {
     await writeText(txt);
-    pushToast("success", `${label} copied`);
+    pushToast("success", `${label} ${t.common.copied}`);
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* User-Agent + Flags */}
-      <section className="content-card flex flex-col gap-3 p-5">
-        <h3 className="text-[14px] font-semibold text-ink">Tunnel & Subscription Headers</h3>
+    <div className="flex shrink-0 flex-col gap-4">
+      <section className="content-card flex shrink-0 flex-col gap-3 p-5">
+        <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.tunnel.title}</h3>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium text-ink-2">User-Agent Preset</span>
+            <span className="text-[0.75rem] font-medium text-ink-2">{t.settings.tunnel.userAgent}</span>
             <select
               value={tun.user_agent_preset}
-              onChange={(e) => updateSettings({ tunnel: { ...tun, user_agent_preset: e.target.value } })}
-              className="content-input h-[42px] px-3 text-[13px]"
+              onChange={(e) => updateSettings({ tunnel: { ...tun, user_agent_preset: e.target.value } }, true)}
+              className="content-input h-11 px-3 text-[0.8125rem]"
             >
-              {UA_PRESETS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
+              <option value="default">{t.settings.tunnel.uaDefault}</option>
+              <option value="chrome">Chrome</option>
+              <option value="happ">Happ</option>
+              <option value="incy">INCY</option>
+              <option value="custom">{t.settings.tunnel.uaCustom}</option>
             </select>
           </label>
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium text-ink-2">Preferred IP Type</span>
+            <span className="text-[0.75rem] font-medium text-ink-2">{t.settings.tunnel.preferredIp}</span>
             <select
               value={tun.preferred_ip_type}
-              onChange={(e) => updateSettings({ tunnel: { ...tun, preferred_ip_type: e.target.value } })}
-              className="content-input h-[42px] px-3 text-[13px]"
+              onChange={(e) => updateSettings({ tunnel: { ...tun, preferred_ip_type: e.target.value } }, true)}
+              className="content-input h-11 px-3 text-[0.8125rem]"
             >
-              <option value="auto">Auto</option>
+              <option value="auto">{t.settings.tunnel.ipAuto}</option>
               <option value="ipv4">IPv4</option>
               <option value="ipv6">IPv6</option>
             </select>
@@ -349,44 +554,41 @@ function TunnelSection() {
         {tun.user_agent_preset === "custom" && (
           <input
             value={tun.custom_user_agent}
-            onChange={(e) => updateSettings({ tunnel: { ...tun, custom_user_agent: e.target.value } })}
-            placeholder="Custom User-Agent header"
-            className="content-input h-[40px] px-3 font-mono text-[12px]"
+            onChange={(e) => updateSettings({ tunnel: { ...tun, custom_user_agent: e.target.value } }, false)}
+            placeholder={t.settings.tunnel.uaPlaceholder}
+            className="content-input h-10 px-3 font-mono text-[0.75rem]"
           />
         )}
-        <div className="border-t border-white/[0.06] pt-2">
+        <div className="border-t border-line-subtle pt-2">
           <SwitchRow
-            label="Enable Fragmentation"
-            hint="Fragment TLS ClientHello packets (xray dialerProxy)"
+            label={t.settings.tunnel.fragmentation}
+            hint={t.settings.tunnel.fragmentationHint}
             checked={tun.enable_fragmentation}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_fragmentation: v } })}
+            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_fragmentation: v } }, true)}
           />
           <SwitchRow
-            label="Enable Multiplexer"
-            hint="Multiplex connections (sing-box h2mux / xray mux)"
+            label={t.settings.tunnel.multiplexer}
+            hint={t.settings.tunnel.multiplexerHint}
             checked={tun.enable_multiplexer}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_multiplexer: v } })}
+            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_multiplexer: v } }, true)}
           />
           <SwitchRow
-            label="Allow LAN Connections"
-            hint="Bind local SOCKS5/HTTP inbounds to 0.0.0.0 instead of 127.0.0.1"
+            label={t.settings.tunnel.allowLan}
+            hint={t.settings.tunnel.allowLanHint}
             checked={tun.allow_lan}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, allow_lan: v } })}
+            onChange={(v) => updateSettings({ tunnel: { ...tun, allow_lan: v } }, true)}
           />
         </div>
       </section>
 
-      {/* Inbounds */}
-      <section className="content-card flex flex-col gap-4 p-5">
-        <h3 className="text-[14px] font-semibold text-ink">Inbounds</h3>
-
+      <section className="content-card flex shrink-0 flex-col gap-4 p-5">
+        <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.tunnel.inboundsTitle}</h3>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {/* SOCKS5 */}
-          <div className="flex flex-col gap-2.5 rounded-[12px] border border-white/[0.08] bg-black/25 p-3.5">
-            <span className="text-[13px] font-semibold text-ink">SOCKS5 Inbound</span>
+          <div className="content-pane flex flex-col gap-2.5 p-3.5">
+            <span className="text-[0.8125rem] font-semibold text-ink">{t.settings.tunnel.socksInbound}</span>
             <div className="grid grid-cols-2 gap-2">
-              <label className="flex flex-col gap-1 text-[11px] text-ink-2">
-                Port
+              <label className="flex flex-col gap-1 text-[0.6875rem] text-ink-2">
+                {t.settings.tunnel.port}
                 <input
                   type="number"
                   min={1024}
@@ -397,26 +599,26 @@ function TunnelSection() {
                       tunnel: { ...tun, socks: { ...tun.socks, port: Number(e.target.value) || 10808 } },
                     })
                   }
-                  className="content-input h-[38px] px-2.5 font-mono text-[12px]"
+                  className="content-input h-9 px-2.5 font-mono text-[0.75rem]"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-[11px] text-ink-2">
-                Auth Mode
+              <label className="flex flex-col gap-1 text-[0.6875rem] text-ink-2">
+                {t.settings.tunnel.authMode}
                 <select
                   value={tun.socks.auth_mode}
                   onChange={(e) =>
-                    updateSettings({
-                      tunnel: {
-                        ...tun,
-                        socks: { ...tun.socks, auth_mode: e.target.value as InboundAuthMode },
+                    updateSettings(
+                      {
+                        tunnel: { ...tun, socks: { ...tun.socks, auth_mode: e.target.value as InboundAuthMode } },
                       },
-                    })
+                      true,
+                    )
                   }
-                  className="content-input h-[38px] px-2 text-[12px]"
+                  className="content-input h-9 px-2 text-[0.75rem]"
                 >
-                  <option value="none">None</option>
-                  <option value="auto">Auto</option>
-                  <option value="custom">Custom</option>
+                  <option value="none">{t.settings.tunnel.authNone}</option>
+                  <option value="auto">{t.settings.tunnel.authAuto}</option>
+                  <option value="custom">{t.settings.tunnel.authCustom}</option>
                 </select>
               </label>
             </div>
@@ -431,12 +633,12 @@ function TunnelSection() {
                         tunnel: { ...tun, socks: { ...tun.socks, username: e.target.value } },
                       })
                     }
-                    placeholder="Username"
-                    className="content-input h-[36px] flex-1 px-2.5 font-mono text-[11px]"
+                    placeholder={t.settings.tunnel.username}
+                    className="content-input h-9 flex-1 px-2.5 font-mono text-[0.6875rem]"
                   />
                   <button
-                    onClick={() => copyText(tun.socks.username, "Username")}
-                    className="hit-target flex items-center justify-center rounded-[10px] bg-white/[0.06] text-ink-2 hover:text-ink"
+                    onClick={() => copyText(tun.socks.username, t.settings.tunnel.username)}
+                    className="hit-target flex items-center justify-center rounded-field bg-surface-subtle text-ink-2 hover:text-ink"
                   >
                     <Copy className="h-3.5 w-3.5" />
                   </button>
@@ -450,20 +652,19 @@ function TunnelSection() {
                         tunnel: { ...tun, socks: { ...tun.socks, password: e.target.value } },
                       })
                     }
-                    placeholder="Password"
-                    className="content-input h-[36px] flex-1 px-2.5 font-mono text-[11px]"
+                    placeholder={t.settings.tunnel.password}
+                    className="content-input h-9 flex-1 px-2.5 font-mono text-[0.6875rem]"
                   />
                   <button
-                    onClick={() => copyText(tun.socks.password, "Password")}
-                    className="hit-target flex items-center justify-center rounded-[10px] bg-white/[0.06] text-ink-2 hover:text-ink"
+                    onClick={() => copyText(tun.socks.password, t.settings.tunnel.password)}
+                    className="hit-target flex items-center justify-center rounded-field bg-surface-subtle text-ink-2 hover:text-ink"
                   >
                     <Copy className="h-3.5 w-3.5" />
                   </button>
                   {tun.socks.auth_mode === "auto" && (
                     <button
                       onClick={() => api.regenerateInboundCredentials("socks")}
-                      className="hit-target flex items-center justify-center rounded-[10px] bg-white/[0.06] text-ink-2 hover:text-ink"
-                      title="Regenerate"
+                      className="hit-target flex items-center justify-center rounded-field bg-surface-subtle text-ink-2 hover:text-ink"
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                     </button>
@@ -473,26 +674,26 @@ function TunnelSection() {
             )}
           </div>
 
-          {/* HTTP */}
-          <div className="flex flex-col gap-2.5 rounded-[12px] border border-white/[0.08] bg-black/25 p-3.5">
+          <div className="content-pane flex flex-col gap-2.5 p-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-semibold text-ink">HTTP Inbound</span>
+              <span className="text-[0.8125rem] font-semibold text-ink">{t.settings.tunnel.httpInbound}</span>
               <button
                 onClick={() =>
-                  updateSettings({
-                    tunnel: { ...tun, http: { ...tun.http, enabled: !tun.http.enabled } },
-                  })
+                  updateSettings(
+                    { tunnel: { ...tun, http: { ...tun.http, enabled: !tun.http.enabled } } },
+                    true,
+                  )
                 }
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                  tun.http.enabled ? "bg-[#30D158]/20 text-[#7DE89A]" : "bg-white/[0.08] text-ink-3"
+                className={`rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium ${
+                  tun.http.enabled ? "badge-ok" : "bg-surface-subtle text-ink-3"
                 }`}
               >
-                {tun.http.enabled ? "Enabled" : "Disabled"}
+                {tun.http.enabled ? t.settings.tunnel.enabled : t.settings.tunnel.disabled}
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <label className="flex flex-col gap-1 text-[11px] text-ink-2">
-                Port
+              <label className="flex flex-col gap-1 text-[0.6875rem] text-ink-2">
+                {t.settings.tunnel.port}
                 <input
                   type="number"
                   min={1024}
@@ -503,26 +704,26 @@ function TunnelSection() {
                       tunnel: { ...tun, http: { ...tun.http, port: Number(e.target.value) || 10809 } },
                     })
                   }
-                  className="content-input h-[38px] px-2.5 font-mono text-[12px]"
+                  className="content-input h-9 px-2.5 font-mono text-[0.75rem]"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-[11px] text-ink-2">
-                Auth Mode
+              <label className="flex flex-col gap-1 text-[0.6875rem] text-ink-2">
+                {t.settings.tunnel.authMode}
                 <select
                   value={tun.http.auth_mode}
                   onChange={(e) =>
-                    updateSettings({
-                      tunnel: {
-                        ...tun,
-                        http: { ...tun.http, auth_mode: e.target.value as InboundAuthMode },
+                    updateSettings(
+                      {
+                        tunnel: { ...tun, http: { ...tun.http, auth_mode: e.target.value as InboundAuthMode } },
                       },
-                    })
+                      true,
+                    )
                   }
-                  className="content-input h-[38px] px-2 text-[12px]"
+                  className="content-input h-9 px-2 text-[0.75rem]"
                 >
-                  <option value="none">None</option>
-                  <option value="auto">Auto</option>
-                  <option value="custom">Custom</option>
+                  <option value="none">{t.settings.tunnel.authNone}</option>
+                  <option value="auto">{t.settings.tunnel.authAuto}</option>
+                  <option value="custom">{t.settings.tunnel.authCustom}</option>
                 </select>
               </label>
             </div>
@@ -536,20 +737,19 @@ function TunnelSection() {
                       tunnel: { ...tun, http: { ...tun.http, password: e.target.value } },
                     })
                   }
-                  placeholder="Password"
-                  className="content-input h-[36px] flex-1 px-2.5 font-mono text-[11px]"
+                  placeholder={t.settings.tunnel.password}
+                  className="content-input h-9 flex-1 px-2.5 font-mono text-[0.6875rem]"
                 />
                 <button
-                  onClick={() => copyText(tun.http.password, "HTTP password")}
-                  className="hit-target flex items-center justify-center rounded-[10px] bg-white/[0.06] text-ink-2 hover:text-ink"
+                  onClick={() => copyText(tun.http.password, t.settings.tunnel.password)}
+                  className="hit-target flex items-center justify-center rounded-field bg-surface-subtle text-ink-2 hover:text-ink"
                 >
                   <Copy className="h-3.5 w-3.5" />
                 </button>
                 {tun.http.auth_mode === "auto" && (
                   <button
                     onClick={() => api.regenerateInboundCredentials("http")}
-                    className="hit-target flex items-center justify-center rounded-[10px] bg-white/[0.06] text-ink-2 hover:text-ink"
-                    title="Regenerate"
+                    className="hit-target flex items-center justify-center rounded-field bg-surface-subtle text-ink-2 hover:text-ink"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                   </button>
@@ -560,18 +760,18 @@ function TunnelSection() {
         </div>
       </section>
 
-      {/* Blocklist */}
-      <section className="content-card flex flex-col gap-3 p-5">
-        <h3 className="text-[14px] font-semibold text-ink">Per-App Blocklist</h3>
+      <section className="content-card flex shrink-0 flex-col gap-3 p-5">
+        <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.tunnel.blocklistTitle}</h3>
         <ListEditor
-          title="Blocked Apps (Traffic dropped in sing-box TUN mode)"
+          title={t.settings.tunnel.blocklistHint}
           items={perApp.blocked_apps}
-          placeholder="e.g. telemetry-app or /usr/bin/tracker"
-          onChange={(blocked_apps) => updateSettings({ per_app: { ...perApp, blocked_apps } })}
+          placeholder={t.settings.tunnel.blocklistPlaceholder}
+          addLabel={t.settings.tunnel.addBtn}
+          emptyLabel={t.settings.tunnel.empty}
+          onChange={(blocked_apps) => updateSettings({ per_app: { ...perApp, blocked_apps } }, true)}
         />
       </section>
 
-      {/* Full Happ Routing JSON Editor + Per-App Proxy Modes */}
       <RoutingPanel />
     </div>
   );
@@ -580,80 +780,85 @@ function TunnelSection() {
 function AdvancedSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
+  const { t } = useI18n();
   if (!snapshot) return null;
   const { settings } = snapshot;
   const adv = settings.advanced;
   const patch = (partial: Partial<typeof adv>) =>
-    updateSettings({ advanced: { ...adv, ...partial } });
+    updateSettings({ advanced: { ...adv, ...partial } }, true);
 
   return (
-    <div className="flex flex-col gap-4">
-      <section className="content-card flex flex-col gap-1 p-5">
-        <h3 className="mb-1 text-[14px] font-semibold text-ink">DNS, Sniffing & System</h3>
-        <SwitchRow label="Use Local DNS" checked={adv.use_local_dns} onChange={(v) => patch({ use_local_dns: v })} />
-        <SwitchRow label="Use DNS from JSON" checked={adv.use_dns_from_json} onChange={(v) => patch({ use_dns_from_json: v })} />
-        <SwitchRow label="Enable Server Resolving" checked={adv.enable_server_resolving} onChange={(v) => patch({ enable_server_resolving: v })} />
-        <SwitchRow label="Packet Sniffing" checked={adv.packet_sniffing} onChange={(v) => patch({ packet_sniffing: v })} />
-        <SwitchRow label="Launch at Startup" checked={adv.launch_at_startup} onChange={(v) => patch({ launch_at_startup: v })} />
-        <SwitchRow label="System Proxy" checked={adv.system_proxy} onChange={(v) => patch({ system_proxy: v })} />
-        <SwitchRow label="Bypass Local Addresses" checked={adv.bypass_local_addresses} onChange={(v) => patch({ bypass_local_addresses: v })} />
+    <div className="flex shrink-0 flex-col gap-4">
+      <section className="content-card flex shrink-0 flex-col gap-1 p-5">
+        <h3 className="mb-1 text-[0.875rem] font-semibold text-ink">{t.settings.advanced.dnsTitle}</h3>
+        <SwitchRow label={t.settings.advanced.localDns} checked={adv.use_local_dns} onChange={(v) => patch({ use_local_dns: v })} />
+        <SwitchRow label={t.settings.advanced.dnsFromJson} checked={adv.use_dns_from_json} onChange={(v) => patch({ use_dns_from_json: v })} />
+        <SwitchRow label={t.settings.advanced.serverResolving} checked={adv.enable_server_resolving} onChange={(v) => patch({ enable_server_resolving: v })} />
+        <SwitchRow label={t.settings.advanced.packetSniffing} checked={adv.packet_sniffing} onChange={(v) => patch({ packet_sniffing: v })} />
+        <SwitchRow label={t.settings.advanced.launchStartup} checked={adv.launch_at_startup} onChange={(v) => patch({ launch_at_startup: v })} />
+        <SwitchRow label={t.settings.advanced.systemProxy} checked={adv.system_proxy} onChange={(v) => patch({ system_proxy: v })} />
+        <SwitchRow label={t.settings.advanced.bypassLocal} checked={adv.bypass_local_addresses} onChange={(v) => patch({ bypass_local_addresses: v })} />
       </section>
 
-      <section className="content-card flex flex-col gap-4 p-5">
-        <h3 className="text-[14px] font-semibold text-ink">Exclusions & Routes</h3>
+      <section className="content-card flex shrink-0 flex-col gap-4 p-5">
+        <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.advanced.exclusionsTitle}</h3>
         <ListEditor
-          title="System Proxy Exclusions"
+          title={t.settings.advanced.proxyExclusions}
           items={adv.system_proxy_exclusions}
           placeholder="localhost, 127.*, *.local"
+          addLabel={t.settings.tunnel.addBtn}
+          emptyLabel={t.settings.tunnel.empty}
           onChange={(system_proxy_exclusions) => patch({ system_proxy_exclusions })}
         />
         <ListEditor
-          title="Excluded Routes (CIDR)"
+          title={t.settings.advanced.excludedRoutes}
           items={adv.excluded_routes}
-          placeholder="e.g. 10.0.0.0/8"
+          placeholder="10.0.0.0/8"
+          addLabel={t.settings.tunnel.addBtn}
+          emptyLabel={t.settings.tunnel.empty}
           onChange={(excluded_routes) => patch({ excluded_routes })}
         />
       </section>
 
-      <section className="content-card flex flex-col gap-3 p-5">
-        <h3 className="text-[14px] font-semibold text-ink">TUN Configuration</h3>
-        <SwitchRow label="TUN Enabled" checked={adv.tun_enabled} onChange={(v) => patch({ tun_enabled: v })} />
-        <SwitchRow label="Enable DNS for TUN" checked={adv.enable_dns_for_tun} onChange={(v) => patch({ enable_dns_for_tun: v })} />
+      <section className="content-card flex shrink-0 flex-col gap-3 p-5">
+        <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.advanced.tunTitle}</h3>
+        <SwitchRow label={t.settings.advanced.tunEnabled} checked={adv.tun_enabled} onChange={(v) => patch({ tun_enabled: v })} />
+        <SwitchRow label={t.settings.advanced.tunDns} checked={adv.enable_dns_for_tun} onChange={(v) => patch({ enable_dns_for_tun: v })} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <label className="flex flex-col gap-1.5 text-[11px] text-ink-2">
-            TUN Provider
+          <label className="flex flex-col gap-1.5 text-[0.6875rem] text-ink-2">
+            {t.settings.advanced.tunProvider}
             <select
               value={settings.core_backend}
-              onChange={(e) => updateSettings({ core_backend: e.target.value as CoreBackend })}
-              className="content-input h-[40px] px-3 text-[12px]"
+              onChange={(e) => updateSettings({ core_backend: e.target.value as CoreBackend }, true)}
+              className="content-input h-10 px-3 text-[0.75rem]"
             >
               <option value="sing-box">Sing-box</option>
               <option value="xray">Xray TUN</option>
               <option value="tun2proxy">tun2proxy</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1.5 text-[11px] text-ink-2">
-            TUN Stack
+          <label className="flex flex-col gap-1.5 text-[0.6875rem] text-ink-2">
+            {t.settings.advanced.tunStack}
             <select
               value={adv.tun_stack}
               onChange={(e) => patch({ tun_stack: e.target.value })}
-              className="content-input h-[40px] px-3 text-[12px]"
+              className="content-input h-10 px-3 text-[0.75rem]"
             >
               <option value="mixed">Mixed</option>
               <option value="system">System</option>
               <option value="gvisor">gVisor</option>
             </select>
           </label>
-          <label className="flex flex-col gap-1.5 text-[11px] text-ink-2">
-            TUN Config Preset
+          <label className="flex flex-col gap-1.5 text-[0.6875rem] text-ink-2">
+            {t.settings.advanced.tunPreset}
             <select
               value={adv.tun_config_preset}
               onChange={(e) => patch({ tun_config_preset: e.target.value })}
-              className="content-input h-[40px] px-3 text-[12px]"
+              className="content-input h-10 px-3 text-[0.75rem]"
             >
-              <option value="default">Default</option>
-              <option value="strict">Strict</option>
-              <option value="minimal">Minimal</option>
+              <option value="default">{t.settings.advanced.presetDefault}</option>
+              <option value="strict">{t.settings.advanced.presetStrict}</option>
+              <option value="minimal">{t.settings.advanced.presetMinimal}</option>
             </select>
           </label>
         </div>
@@ -667,62 +872,74 @@ function SubscriptionsSection() {
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const pushToast = usePrismStore((s) => s.pushToast);
   const [customMinutes, setCustomMinutes] = useState("");
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
   if (!snapshot) return null;
   const { settings } = snapshot;
 
   const applyCustom = () => {
     const val = Number.parseInt(customMinutes, 10);
     if (Number.isNaN(val) || val < 15 || val > 1440) {
-      pushToast("warn", "Enter 15 to 1440 minutes (or Off).");
+      pushToast("warn", t.settings.subs.invalidInterval);
       return;
     }
-    updateSettings({ auto_update_interval_minutes: val });
+    updateSettings({ auto_update_interval_minutes: val }, true);
     setCustomMinutes("");
   };
 
   return (
-    <div className="content-card flex flex-col gap-4 p-5">
+    <div className="content-card flex shrink-0 flex-col gap-4 p-5">
       <SwitchRow
-        label="Disallow duplicate servers"
-        hint="Skip servers matching an existing protocol, host, port and credential key"
+        label={t.settings.subs.disallowDuplicates}
+        hint={t.settings.subs.disallowDuplicatesHint}
         checked={settings.disallow_duplicate_servers}
-        onChange={(v) => updateSettings({ disallow_duplicate_servers: v })}
+        onChange={(v) => updateSettings({ disallow_duplicate_servers: v }, true)}
       />
-      <div className="border-t border-white/[0.06] pt-3">
+      <div className="border-t border-line-subtle pt-3">
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-[13px] font-medium text-ink">Auto-update Interval</span>
-          <span className="rounded-full bg-white/[0.08] px-3 py-0.5 font-mono text-[11px] text-ink">
-            {formatInterval(settings.auto_update_interval_minutes)}
+          <span className="text-[0.8125rem] font-medium text-ink">{t.settings.subs.intervalTitle}</span>
+          <span className="rounded-full bg-surface-subtle px-3 py-0.5 font-mono text-[0.6875rem] text-ink">
+            {formatInterval(settings.auto_update_interval_minutes, t.servers.off)}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {INTERVAL_PRESETS.map((mins) => (
-            <button
-              key={mins}
-              onClick={() => updateSettings({ auto_update_interval_minutes: mins })}
-              className={`h-[40px] min-w-[52px] rounded-full border px-3 text-[12px] font-medium ${
-                settings.auto_update_interval_minutes === mins
-                  ? "border-[#0A84FF]/50 bg-[#0A84FF]/22 text-ink"
-                  : "border-white/[0.08] bg-white/[0.04] text-ink-2 hover:bg-white/[0.09]"
-              }`}
-            >
-              {formatInterval(mins)}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="m3-connected-group">
+            {INTERVAL_PRESETS.map((mins) => {
+              const active = settings.auto_update_interval_minutes === mins;
+              return (
+                <button
+                  key={mins}
+                  onClick={() => updateSettings({ auto_update_interval_minutes: mins }, true)}
+                  className={`m3-connected-btn m3-connected-btn-pill h-10 min-w-[3.25rem] px-3 text-[0.75rem] font-medium tabular-nums ${
+                    active ? "m3-connected-btn-pill-active" : ""
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="sub-interval-pill"
+                      transition={tokens.spatialFast}
+                      className="m3-connected-btn-thumb"
+                    />
+                  )}
+                  <span className="relative z-10">{formatInterval(mins, t.servers.off)}</span>
+                </button>
+              );
+            })}
+          </div>
           <input
             type="number"
             min={15}
             max={1440}
             value={customMinutes}
             onChange={(e) => setCustomMinutes(e.target.value)}
-            placeholder="Custom min"
-            className="content-input ml-auto h-[40px] w-[112px] px-3 font-mono text-[12px]"
+            placeholder={t.settings.subs.customMin}
+            className="content-input ml-auto h-10 w-28 px-3 font-mono text-[0.75rem]"
           />
           <button
             onClick={applyCustom}
-            className="h-[40px] rounded-full border border-white/12 bg-white/[0.07] px-3.5 text-[11px] font-medium text-ink"
+            className="h-10 rounded-full border border-line bg-surface-subtle px-3.5 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover"
           >
-            Set
+            {t.settings.subs.set}
           </button>
         </div>
       </div>
@@ -733,81 +950,94 @@ function SubscriptionsSection() {
 function PingSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
   if (!snapshot) return null;
   const p = snapshot.settings.ping;
-  const patch = (partial: Partial<typeof p>) => updateSettings({ ping: { ...p, ...partial } });
+  const patch = (partial: Partial<typeof p>, immediate = true) =>
+    updateSettings({ ping: { ...p, ...partial } }, immediate);
 
   const types: { id: PingType; label: string }[] = [
-    { id: "proxy_get", label: "via Proxy GET" },
-    { id: "proxy_head", label: "via Proxy HEAD" },
-    { id: "tcp", label: "TCP" },
-    { id: "icmp", label: "ICMP" },
+    { id: "proxy_get", label: t.settings.ping.viaProxyGet },
+    { id: "proxy_head", label: t.settings.ping.viaProxyHead },
+    { id: "tcp", label: t.settings.ping.tcp },
+    { id: "icmp", label: t.settings.ping.icmp },
   ];
 
   return (
-    <div className="content-card flex flex-col gap-4 p-5">
+    <div className="content-card flex shrink-0 flex-col gap-4 p-5">
       <div>
-        <span className="mb-2 block text-[12px] font-medium text-ink-2">Ping Type</span>
-        <div className="flex flex-wrap gap-2">
-          {types.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => patch({ ping_type: t.id })}
-              className={`h-[40px] rounded-full border px-4 text-[12px] font-medium ${
-                p.ping_type === t.id
-                  ? "border-[#0A84FF]/50 bg-[#0A84FF]/22 text-ink"
-                  : "border-white/[0.08] bg-white/[0.04] text-ink-2 hover:bg-white/[0.08]"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <span className="mb-2 block text-[0.75rem] font-medium text-ink-2">{t.settings.ping.pingType}</span>
+        <div className="m3-connected-group">
+          {types.map((tp) => {
+            const active = p.ping_type === tp.id;
+            return (
+              <button
+                key={tp.id}
+                onClick={() => patch({ ping_type: tp.id })}
+                className={`m3-connected-btn m3-connected-btn-pill h-10 px-4 text-[0.75rem] font-medium ${
+                  active ? "m3-connected-btn-pill-active" : ""
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="ping-type-pill"
+                    transition={tokens.spatialFast}
+                    className="m3-connected-btn-thumb"
+                  />
+                )}
+                <span className="relative z-10">{tp.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
+      <p className="badge-info rounded-field px-3 py-2 text-[0.6875rem]">{t.settings.ping.honestNote}</p>
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <label className="flex flex-col gap-1.5 text-[12px] text-ink-2">
-          Proxy Ping Mode
+        <label className="flex flex-col gap-1.5 text-[0.75rem] text-ink-2">
+          {t.settings.ping.proxyMode}
           <select
             value={p.proxy_mode}
             onChange={(e) => patch({ proxy_mode: e.target.value as ProxyPingMode })}
-            className="content-input h-[42px] px-3 text-[13px]"
+            className="content-input h-11 px-3 text-[0.8125rem]"
           >
             <option value="default">default</option>
             <option value="double">double</option>
             <option value="keepalive">keepalive</option>
           </select>
         </label>
-        <label className="flex flex-col gap-1.5 text-[12px] text-ink-2">
-          Max Concurrent Servers
+        <label className="flex flex-col gap-1.5 text-[0.75rem] text-ink-2">
+          {t.settings.ping.maxConcurrent}
           <input
             type="number"
             min={1}
             max={64}
             value={p.max_concurrent}
-            onChange={(e) => patch({ max_concurrent: Number(e.target.value) || 10 })}
-            className="content-input h-[42px] px-3 font-mono text-[13px]"
+            onChange={(e) => patch({ max_concurrent: Number(e.target.value) || 10 }, false)}
+            className="content-input h-11 px-3 font-mono text-[0.8125rem]"
           />
         </label>
-        <label className="flex flex-col gap-1.5 text-[12px] text-ink-2">
-          Display Mode
+        <label className="flex flex-col gap-1.5 text-[0.75rem] text-ink-2">
+          {t.settings.ping.displayMode}
           <select
             value={p.display_mode}
             onChange={(e) => patch({ display_mode: e.target.value as PingDisplayMode })}
-            className="content-input h-[42px] px-3 text-[13px]"
+            className="content-input h-11 px-3 text-[0.8125rem]"
           >
-            <option value="time">Time (ms)</option>
-            <option value="icon">Icon</option>
+            <option value="time">{t.settings.ping.modeTime}</option>
+            <option value="icon">{t.settings.ping.modeIcon}</option>
           </select>
         </label>
       </div>
 
-      <label className="flex flex-col gap-1.5 text-[12px] text-ink-2">
-        Test URL
+      <label className="flex flex-col gap-1.5 text-[0.75rem] text-ink-2">
+        {t.settings.ping.testUrl}
         <input
           value={p.test_url}
-          onChange={(e) => patch({ test_url: e.target.value })}
-          className="content-input h-[42px] px-3 font-mono text-[12px]"
+          onChange={(e) => patch({ test_url: e.target.value }, false)}
+          className="content-input h-11 px-3 font-mono text-[0.75rem]"
         />
       </label>
     </div>
@@ -819,113 +1049,203 @@ function CoresSection() {
   const progressMap = usePrismStore((s) => s.downloadProgress);
   const downloadCore = usePrismStore((s) => s.downloadCore);
   const grantTunPrivilege = usePrismStore((s) => s.grantTunPrivilege);
+  const setupLinuxPrivileges = usePrismStore((s) => s.setupLinuxPrivileges);
+  const removeLinuxPolkitRule = usePrismStore((s) => s.removeLinuxPolkitRule);
+  const isSettingUpPrivileges = usePrismStore((s) => s.isSettingUpPrivileges);
   const redetectCores = usePrismStore((s) => s.redetectCores);
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const [pathDrafts, setPathDrafts] = useState<Partial<Record<CoreBackend, string>>>({});
+  const { t } = useI18n();
+  const theme = useAppTheme();
+  const tokens = useMotionTokens();
   if (!snapshot) return null;
 
+  const sourceLabel = (src: string) =>
+    src === "bundled"
+      ? t.settings.cores.sourceBundled
+      : src === "downloaded"
+        ? t.settings.cores.sourceDownloaded
+        : src === "custom"
+          ? t.settings.cores.sourceCustom
+          : src === "system"
+            ? t.settings.cores.sourceSystem
+            : t.settings.cores.sourceMissing;
+
   return (
-    <div className="content-card flex flex-col gap-3 p-5">
-      <div className="flex items-center justify-between gap-2">
+    <div className="content-card flex shrink-0 flex-col gap-3 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-[14px] font-semibold text-ink">Pre-Bundled Cores & Updater</h3>
-          <p className="text-[11px] text-ink-2">
-            Prism ships with bundled sidecars in `src-tauri/binaries/`. Use Update to pull newer GitHub releases anytime.
-          </p>
+          <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.cores.title}</h3>
+          <p className="text-[0.6875rem] text-ink-2">{t.settings.cores.subtitle}</p>
         </div>
         <button
           onClick={redetectCores}
-          className="inline-flex h-[40px] items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-4 text-[11px] font-medium text-ink hover:bg-white/[0.11]"
+          className="inline-flex h-10 items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-4 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover"
         >
           <RefreshCw className="h-3.5 w-3.5" />
-          Re-scan
+          {t.settings.cores.rescan}
         </button>
       </div>
 
       <div className="flex flex-col gap-3">
+        {snapshot.platform === "linux" && (
+          <div className="content-pane flex flex-col gap-3 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Shield className="h-4 w-4 text-accent" />
+                  <h4 className="text-[0.8125rem] font-semibold text-ink">
+                    {t.settings.cores.linuxSetupTitle}
+                  </h4>
+                </div>
+                <p className="mt-1 break-words text-[0.6875rem] text-ink-2 [overflow-wrap:anywhere]">
+                  {t.settings.cores.linuxSetupDesc}
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {snapshot.linux_privileges.polkit_rule_installed && !snapshot.linux_privileges.is_root && (
+                  <button
+                    disabled={isSettingUpPrivileges}
+                    onClick={removeLinuxPolkitRule}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 text-[0.6875rem] font-medium text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t.settings.cores.removeDnsRule}
+                  </button>
+                )}
+                <motion.button
+                  whileTap={{ scale: 0.95 }}
+                  disabled={
+                    isSettingUpPrivileges ||
+                    snapshot.linux_privileges.is_root ||
+                    (snapshot.linux_privileges.all_cores_have_caps &&
+                      snapshot.linux_privileges.polkit_rule_installed)
+                  }
+                  onClick={setupLinuxPrivileges}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-3.5 text-[0.6875rem] font-semibold text-ink hover:opacity-90 disabled:opacity-55"
+                >
+                  {isSettingUpPrivileges ? (
+                    <ExpressiveLoader size={14} />
+                  ) : snapshot.linux_privileges.all_cores_have_caps &&
+                    snapshot.linux_privileges.polkit_rule_installed ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[var(--sem-green)]" />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5" />
+                  )}
+                  {isSettingUpPrivileges
+                    ? t.settings.cores.settingUp
+                    : snapshot.linux_privileges.all_cores_have_caps &&
+                        snapshot.linux_privileges.polkit_rule_installed
+                      ? t.settings.cores.allSet
+                      : t.settings.cores.runOneTimeSetup}
+                </motion.button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[0.6875rem]">
+              <span
+                className={`rounded-tag px-2 py-0.5 font-medium ${
+                  snapshot.linux_privileges.all_cores_have_caps ? "badge-ok" : "badge-warn"
+                }`}
+              >
+                {snapshot.linux_privileges.all_cores_have_caps
+                  ? t.settings.cores.capsReady
+                  : `${snapshot.linux_privileges.cores_missing_caps.length} ${t.settings.cores.capsMissing}`}
+              </span>
+              <span
+                className={`rounded-tag px-2 py-0.5 font-medium ${
+                  snapshot.linux_privileges.polkit_rule_installed ? "badge-ok" : "badge-warn"
+                }`}
+              >
+                {snapshot.linux_privileges.polkit_rule_installed
+                  ? t.settings.cores.polkitReady
+                  : t.settings.cores.polkitMissing}
+              </span>
+              <span className="text-ink-3">{snapshot.linux_privileges.summary}</span>
+            </div>
+          </div>
+        )}
         {snapshot.cores.map((core) => {
           const prog = progressMap[core.backend];
           const busy = prog && ["fetching_release", "downloading", "extracting"].includes(prog.stage);
           const draft = pathDrafts[core.backend] ?? snapshot.settings.custom_core_paths[core.backend] ?? "";
 
           return (
-            <div key={core.backend} className="rounded-[12px] border border-white/[0.08] bg-black/25 p-4">
+            <div key={core.backend} className="content-pane p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   {core.available ? (
-                    <CheckCircle2 className="h-4 w-4 text-[#30D158]" />
+                    <CheckCircle2 className="h-4 w-4 text-[var(--sem-green)]" />
                   ) : (
-                    <ShieldAlert className="h-4 w-4 text-[#FF453A]" />
+                    <ShieldAlert className="h-4 w-4 text-[var(--sem-red)]" />
                   )}
-                  <span className="font-mono text-[13px] font-semibold text-ink">{core.backend}</span>
-                  <span
-                    className={`rounded-[6px] px-2 py-0.5 text-[11px] font-medium ${
-                      core.available ? "bg-[#30D158]/15 text-[#7DE89A]" : "bg-[#FF453A]/15 text-[#FF8A80]"
-                    }`}
-                  >
-                    {core.available ? core.version ?? "Installed" : "Not Found"}
+                  <span className="font-mono text-[0.8125rem] font-semibold text-ink">{core.backend}</span>
+                  <span className={`rounded-tag px-2 py-0.5 text-[0.6875rem] font-medium ${core.available ? "badge-ok" : "badge-error"}`}>
+                    {core.available ? core.version ?? t.settings.cores.installed : t.settings.cores.notFound}
                   </span>
-                  <span className="rounded-[6px] bg-white/[0.07] px-2 py-0.5 text-[11px] capitalize text-ink-2">
-                    {core.source}
+                  <span className="rounded-tag bg-surface-subtle px-2 py-0.5 text-[0.6875rem] text-ink-2">
+                    {sourceLabel(core.source)}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {core.available && !core.has_tun_privilege && snapshot.platform === "linux" && (
                     <button
                       onClick={() => grantTunPrivilege(core.backend)}
-                      className="inline-flex h-[36px] items-center gap-1.5 rounded-full border border-[#FF9F0A]/40 bg-[#FF9F0A]/15 px-3 text-[11px] font-medium text-[#FFD08A] hover:bg-[#FF9F0A]/25"
+                      className="badge-warn inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-medium hover:opacity-90"
                     >
                       <Shield className="h-3.5 w-3.5" />
-                      Grant TUN Access
+                      {t.settings.cores.grantTun}
                     </button>
                   )}
                   <motion.button
-                    whileTap={{ scale: 0.95 }}
+                    whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
                     disabled={!!busy}
                     onClick={() => downloadCore(core.backend)}
-                    className="inline-flex h-[36px] items-center gap-1.5 rounded-full border border-[#0A84FF]/45 bg-[#0A84FF]/20 px-3.5 text-[11px] font-semibold text-ink hover:bg-[#0A84FF]/32 disabled:opacity-50"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-3.5 text-[0.6875rem] font-semibold text-[var(--accent-on-soft)] hover:opacity-90 disabled:opacity-50"
                   >
-                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                    {core.available ? "Update Latest" : "Download / Install"}
+                    {busy ? <ExpressiveLoader size={14} /> : <Download className="h-3.5 w-3.5" />}
+                    {core.available ? t.settings.cores.updateLatest : t.settings.cores.downloadInstall}
                   </motion.button>
                 </div>
               </div>
 
               {prog && prog.stage !== "done" && (
                 <div className="mt-2.5 flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[11px] text-ink-2">
-                    <span>{prog.message}</span>
-                    <span className="font-mono">
-                      {prog.percent !== null
-                        ? `${prog.percent}%`
-                        : formatBytes(prog.downloaded_bytes)}
+                  <div className="flex items-center justify-between text-[0.6875rem] text-ink-2">
+                    <span className="break-words">{prog.message}</span>
+                    <span className="font-mono tabular-nums">
+                      {prog.percent !== null ? `${prog.percent}%` : formatBytes(prog.downloaded_bytes)}
                     </span>
                   </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.08]">
-                    <div
-                      className="h-full rounded-full bg-[#0A84FF] transition-all"
-                      style={{ width: `${prog.percent ?? 35}%` }}
-                    />
-                  </div>
+                  <WavyProgress
+                    percent={prog.percent ?? 0}
+                    indeterminate={prog.percent === null}
+                    theme={theme}
+                  />
                 </div>
               )}
 
-              {core.path && <p className="selectable mt-1.5 font-mono text-[11px] text-ink-3">{core.path}</p>}
-              <p className="selectable mt-1 text-[11px] text-ink-2">{core.privilege_hint}</p>
+              {core.path && (
+                <p className="selectable mt-1.5 break-all font-mono text-[0.6875rem] text-ink-3">
+                  {core.path}
+                </p>
+              )}
+              <p className="selectable mt-1 break-words text-[0.6875rem] text-ink-2 [overflow-wrap:anywhere]">
+                {core.privilege_hint}
+              </p>
 
               <div className="mt-2.5 flex gap-2">
                 <input
                   value={draft}
                   onChange={(e) => setPathDrafts((d) => ({ ...d, [core.backend]: e.target.value }))}
-                  placeholder={`Custom path override for ${core.backend}`}
-                  className="content-input h-[36px] flex-1 px-3 font-mono text-[11px] placeholder:text-ink-3"
+                  placeholder={`${t.settings.cores.customPath} ${core.backend}`}
+                  className="content-input h-9 flex-1 px-3 font-mono text-[0.6875rem] placeholder:text-ink-3"
                 />
                 <button
-                  onClick={() => updateSettings({ custom_core_paths: { [core.backend]: draft } })}
-                  className="h-[36px] rounded-full border border-white/12 bg-white/[0.06] px-4 text-[11px] font-medium text-ink hover:bg-white/[0.11]"
+                  onClick={() => updateSettings({ custom_core_paths: { [core.backend]: draft } }, true)}
+                  className="h-9 shrink-0 rounded-full border border-line bg-surface-subtle px-4 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover"
                 >
-                  Apply
+                  {t.settings.cores.apply}
                 </button>
               </div>
             </div>
@@ -939,28 +1259,36 @@ function CoresSection() {
 function LogsSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
   if (!snapshot) return null;
 
   return (
-    <div className="content-card flex flex-col gap-3 p-5">
-      <h3 className="text-[14px] font-semibold text-ink">Core Log Level</h3>
-      <p className="text-[11px] text-ink-2">
-        Applies to generated `sing-box` / `xray` configs on next connect.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        {LOG_LEVELS.map((lv) => (
-          <button
-            key={lv}
-            onClick={() => updateSettings({ log_level: lv })}
-            className={`h-[40px] min-w-[72px] rounded-full border px-4 text-[12px] font-medium capitalize ${
-              snapshot.settings.log_level === lv
-                ? "border-[#0A84FF]/50 bg-[#0A84FF]/22 text-ink"
-                : "border-white/[0.08] bg-white/[0.04] text-ink-2 hover:bg-white/[0.08]"
-            }`}
-          >
-            {lv}
-          </button>
-        ))}
+    <div className="content-card flex shrink-0 flex-col gap-3 p-5">
+      <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.logs.title}</h3>
+      <p className="text-[0.6875rem] text-ink-2">{t.settings.logs.hint}</p>
+      <div className="m3-connected-group">
+        {LOG_LEVELS.map((lv) => {
+          const active = snapshot.settings.log_level === lv;
+          return (
+            <button
+              key={lv}
+              onClick={() => updateSettings({ log_level: lv }, true)}
+              className={`m3-connected-btn m3-connected-btn-pill h-10 min-w-[4.5rem] px-4 text-[0.75rem] font-medium capitalize ${
+                active ? "m3-connected-btn-pill-active" : ""
+              }`}
+            >
+              {active && (
+                <motion.span
+                  layoutId="settings-log-level-pill"
+                  transition={tokens.spatialFast}
+                  className="m3-connected-btn-thumb"
+                />
+              )}
+              <span className="relative z-10">{lv}</span>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -968,6 +1296,8 @@ function LogsSection() {
 
 function ResetSection() {
   const pushToast = usePrismStore((s) => s.pushToast);
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     desc: string;
@@ -985,56 +1315,33 @@ function ResetSection() {
   }, [confirmAction]);
 
   const actions = [
-    {
-      title: "Reset User Data",
-      desc: "Deletes all servers, subscriptions, and custom routing profiles.",
-      danger: true,
-      run: () => api.resetUserData(),
-    },
-    {
-      title: "Reset Settings",
-      desc: "Restores all interface, tunnel, DNS, ping, and log settings to defaults.",
-      danger: false,
-      run: () => api.resetSettings(),
-    },
-    {
-      title: "Reset TUN Configuration",
-      desc: "Resets TUN stack, preset, DNS hijack, and excluded routes.",
-      danger: false,
-      run: () => api.resetTunConfig(),
-    },
-    {
-      title: "Restart Background Service",
-      desc: "Cleans orphan core processes, re-detects binaries, and reconnects if active.",
-      danger: false,
-      run: () => api.restartBackgroundService(),
-    },
+    { title: t.settings.reset.userData, desc: t.settings.reset.userDataDesc, danger: true, run: () => api.resetUserData() },
+    { title: t.settings.reset.settings, desc: t.settings.reset.settingsDesc, danger: false, run: () => api.resetSettings() },
+    { title: t.settings.reset.tun, desc: t.settings.reset.tunDesc, danger: false, run: () => api.resetTunConfig() },
+    { title: t.settings.reset.restart, desc: t.settings.reset.restartDesc, danger: false, run: () => api.restartBackgroundService() },
   ];
 
   return (
-    <div className="content-card flex flex-col gap-2.5 p-5">
-      {actions.map((a) => (
-        <div
-          key={a.title}
-          className="content-row flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-        >
-          <div>
-            <p className="text-[13px] font-semibold text-ink">{a.title}</p>
-            <p className="text-[11px] text-ink-2">{a.desc}</p>
+    <div className="content-card flex shrink-0 flex-col gap-2.5 p-5">
+      <div className="m3-group-list">
+        {actions.map((a) => (
+          <div key={a.title} className="m3-group-item flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-[0.8125rem] font-semibold text-ink">{a.title}</p>
+              <p className="text-[0.6875rem] text-ink-2">{a.desc}</p>
+            </div>
+            <button
+              onClick={() => setConfirmAction(a)}
+              className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-4 text-[0.75rem] font-medium ${
+                a.danger ? "badge-error hover:opacity-90" : "border-line bg-surface-subtle text-ink hover:bg-surface-hover"
+              }`}
+            >
+              {a.danger ? <Trash2 className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
+              {t.settings.reset.run}
+            </button>
           </div>
-          <button
-            onClick={() => setConfirmAction(a)}
-            className={`inline-flex h-[40px] items-center gap-1.5 rounded-full border px-4 text-[12px] font-medium ${
-              a.danger
-                ? "border-[#FF453A]/40 bg-[#FF453A]/15 text-[#FF8A80] hover:bg-[#FF453A]/25"
-                : "border-white/12 bg-white/[0.06] text-ink hover:bg-white/[0.12]"
-            }`}
-          >
-            {a.danger ? <Trash2 className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
-            Run
-          </button>
-        </div>
-      ))}
+        ))}
+      </div>
 
       <AnimatePresence>
         {confirmAction && (
@@ -1042,29 +1349,31 @@ function ResetSection() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={tokens.effectsFast}
             onClick={() => setConfirmAction(null)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-6"
+            className="modal-scrim fixed inset-0 z-50 flex items-center justify-center p-6"
           >
             <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={tokens.spatialSlow}
               onClick={(e) => e.stopPropagation()}
-              className="glass-regular flex w-full max-w-[420px] flex-col gap-4 rounded-[18px] p-5"
+              className="prism-surface-floating flex w-full max-w-[26rem] flex-col gap-4 rounded-card p-5"
             >
               <div className="flex items-start gap-3">
-                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#FF9F0A]" />
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--sem-orange)]" />
                 <div>
-                  <h3 className="text-[15px] font-semibold text-ink">{confirmAction.title}?</h3>
-                  <p className="mt-1 text-[12px] text-ink-2">{confirmAction.desc}</p>
+                  <h3 className="text-[0.9375rem] font-semibold text-ink">{confirmAction.title}?</h3>
+                  <p className="mt-1 text-[0.75rem] text-ink-2">{confirmAction.desc}</p>
                 </div>
               </div>
               <div className="flex justify-end gap-2">
                 <button
                   onClick={() => setConfirmAction(null)}
-                  className="h-[40px] rounded-full border border-white/12 bg-white/[0.06] px-4 text-[12px] font-medium text-ink"
+                  className="h-10 rounded-full border border-line bg-surface-subtle px-4 text-[0.75rem] font-medium text-ink"
                 >
-                  Cancel
+                  {t.settings.reset.cancel}
                 </button>
                 <button
                   onClick={async () => {
@@ -1076,11 +1385,11 @@ function ResetSection() {
                       setConfirmAction(null);
                     }
                   }}
-                  className={`h-[40px] rounded-full px-5 text-[12px] font-semibold text-ink ${
-                    confirmAction.danger ? "bg-[#FF453A]/35 border border-[#FF453A]/55" : "bg-[#0A84FF]/35 border border-[#0A84FF]/55"
+                  className={`h-10 rounded-full px-5 text-[0.75rem] font-semibold text-ink ${
+                    confirmAction.danger ? "badge-error" : "border border-accent-border bg-accent-soft"
                   }`}
                 >
-                  Confirm
+                  {t.settings.reset.confirm}
                 </button>
               </div>
             </motion.div>

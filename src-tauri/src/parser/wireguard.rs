@@ -84,9 +84,11 @@ pub fn parse_link(line: &str) -> Result<ServerNode, String> {
         address: u.host,
         port,
         raw_uri: line.trim().to_string(),
+        raw_json: None,
         config: ProtocolConfig::WireGuard(cfg),
         ping_ms: None,
         ping_error: None,
+        ping_method: None,
         last_pinged_at: None,
         added_at: 0,
     })
@@ -175,9 +177,11 @@ pub fn parse_ini(text: &str) -> Result<ServerNode, String> {
         address: host,
         port,
         raw_uri: text.trim().to_string(),
+        raw_json: None,
         config: ProtocolConfig::WireGuard(cfg),
         ping_ms: None,
         ping_error: None,
+        ping_method: None,
         last_pinged_at: None,
         added_at: 0,
     })

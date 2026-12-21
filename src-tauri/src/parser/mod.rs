@@ -1,6 +1,7 @@
 //! URI / subscription payload parsers.
 
 pub mod hysteria2;
+pub mod json_config;
 pub mod trojan;
 pub mod vless;
 pub mod wireguard;
@@ -227,6 +228,37 @@ pub fn parse_transport(u: &RawUri) -> TransportConfig {
 
 // ───────────────────────────── dispatch ─────────────────────────────
 
+pub fn truncate_snippet(s: &str, max_chars: usize) -> String {
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", taken)
+    } else {
+        taken
+    }
+}
+
+fn looks_like_html(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with('<') {
+        return false;
+    }
+    let lower_head: String = trimmed.chars().take(32).collect::<String>().to_lowercase();
+    if lower_head.starts_with("<!doctype")
+        || lower_head.starts_with("<html")
+        || lower_head.starts_with("<head")
+        || lower_head.starts_with("<body")
+        || lower_head.starts_with("<title")
+        || lower_head.starts_with("<script")
+        || lower_head.starts_with("<meta")
+        || lower_head.starts_with("<?xml")
+    {
+        return true;
+    }
+    trimmed.lines().next().map(|l| l.contains('>')).unwrap_or(false)
+}
+
 pub fn parse_uri(line: &str, subscription_id: Option<&str>) -> Result<ServerNode, String> {
     let line = line.trim();
     let scheme = line.split("://").next().unwrap_or("").to_lowercase();
@@ -236,7 +268,12 @@ pub fn parse_uri(line: &str, subscription_id: Option<&str>) -> Result<ServerNode
         "trojan" => trojan::parse(line)?,
         "wg" | "wireguard" | "amneziawg" | "awg" => wireguard::parse_link(line)?,
         "" => return Err("not a URI".into()),
-        other => return Err(format!("unsupported scheme `{}://`", other)),
+        other => {
+            return Err(format!(
+                "unsupported scheme `{}://`",
+                truncate_snippet(other, 24)
+            ))
+        }
     };
     node.subscription_id = subscription_id.map(|s| s.to_string());
     node.id = server_id(subscription_id, &node.raw_uri);
@@ -270,6 +307,7 @@ fn parse_text_payload_inner(text: &str, subscription_id: Option<&str>, depth: u8
     if text.is_empty() {
         return out;
     }
+    // Check WireGuard / AmneziaWG INI BEFORE peeling `#` comments or checking `[` for JSON.
     if looks_like_ini(text) {
         match wireguard::parse_ini(text) {
             Ok(mut n) => {
@@ -282,18 +320,109 @@ fn parse_text_payload_inner(text: &str, subscription_id: Option<&str>, depth: u8
         }
         return out;
     }
-    if !text.contains("://") {
-        // Probably Base64 (possibly multi-line).
-        if depth == 0 {
-            if let Some(decoded) = decode_base64_string(text) {
-                return parse_text_payload_inner(&decoded, subscription_id, depth + 1);
-            }
+
+    // Peel leading `#key: value` / `//` directive lines so comments above JSON or Base64 still work.
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (line, tail) = match rest.split_once('\n') {
+            Some((l, t)) => (l, t),
+            None => (rest, ""),
+        };
+        let tline = line.trim();
+        if tline.is_empty() {
+            rest = tail;
+            continue;
         }
-        out.errors.push("Payload is neither a URI list nor valid Base64".into());
+        if let Some(directive) = tline.strip_prefix('#') {
+            if let Some((k, v)) = directive.split_once(':') {
+                out.directives.insert(k.trim().to_lowercase(), v.trim().to_string());
+            }
+            rest = tail;
+            continue;
+        }
+        if tline.starts_with("//") {
+            rest = tail;
+            continue;
+        }
+        break;
+    }
+    let rest = rest.trim();
+    if rest.is_empty() {
         return out;
     }
-    // Lines that themselves are Base64 blobs are not expected once a scheme is present.
+
+    if looks_like_html(rest) {
+        out.errors.push("[sub:html] Server returned an HTML page instead of a subscription".into());
+        return out;
+    }
+
     let mut seen = std::collections::HashSet::new();
+
+    // Detect JSON BEFORE Base64 / `://` URI splitting (Xray JSON configs often contain `https://` DoH URLs).
+    if rest.starts_with('[') || rest.starts_with('{') {
+        match serde_json::from_str::<serde_json::Value>(rest) {
+            Ok(val) => {
+                json_config::parse_json_value(&val, subscription_id, &mut out, &mut seen);
+                if out.servers.is_empty() && out.routing_raw.is_none() && out.errors.is_empty() {
+                    out.errors.push(
+                        "[sub:no_servers] JSON payload contains no supported proxy outbounds".into(),
+                    );
+                }
+                return out;
+            }
+            Err(json_err) => {
+                if !rest.contains('\n') {
+                    out.errors.push(format!(
+                        "[sub:invalid_json] {}",
+                        truncate_snippet(&json_err.to_string(), 80)
+                    ));
+                    return out;
+                }
+                // Multi-line input might be NDJSON or mixed JSON-lines + URIs — fall through and check.
+                let mut line_out = ParsedPayload {
+                    directives: out.directives.clone(),
+                    ..ParsedPayload::default()
+                };
+                let mut line_seen = std::collections::HashSet::new();
+                parse_mixed_lines(rest, subscription_id, &mut line_out, &mut line_seen);
+                if !line_out.servers.is_empty() || line_out.routing_raw.is_some() {
+                    return line_out;
+                }
+                out.errors.push(format!(
+                    "[sub:invalid_json] {}",
+                    truncate_snippet(&json_err.to_string(), 80)
+                ));
+                return out;
+            }
+        }
+    }
+
+    if !rest.contains("://") {
+        // Probably Base64 (possibly multi-line), which may decode to URIs, JSON array, INI, or HTML.
+        if depth == 0 {
+            if let Some(decoded) = decode_base64_string(rest) {
+                let mut inner = parse_text_payload_inner(&decoded, subscription_id, depth + 1);
+                for (k, v) in out.directives {
+                    inner.directives.entry(k).or_insert(v);
+                }
+                return inner;
+            }
+        }
+        out.errors
+            .push("[sub:no_servers] Payload is neither a URI list, JSON, nor valid Base64".into());
+        return out;
+    }
+
+    parse_mixed_lines(rest, subscription_id, &mut out, &mut seen);
+    out
+}
+
+fn parse_mixed_lines(
+    text: &str,
+    subscription_id: Option<&str>,
+    out: &mut ParsedPayload,
+    seen: &mut std::collections::HashSet<String>,
+) {
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
@@ -313,6 +442,16 @@ fn parse_text_payload_inner(text: &str, subscription_id: Option<&str>, depth: u8
             out.routing_raw = Some(line.to_string());
             continue;
         }
+        if line.starts_with('{') || line.starts_with('[') {
+            match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(val) => json_config::parse_json_value(&val, subscription_id, out, seen),
+                Err(e) => out.errors.push(format!(
+                    "[sub:invalid_json] {}",
+                    truncate_snippet(&e.to_string(), 80)
+                )),
+            }
+            continue;
+        }
         match parse_uri(line, subscription_id) {
             Ok(n) => {
                 if seen.insert(n.id.clone()) {
@@ -320,12 +459,11 @@ fn parse_text_payload_inner(text: &str, subscription_id: Option<&str>, depth: u8
                 }
             }
             Err(e) => {
-                let short: String = line.chars().take(48).collect();
-                out.errors.push(format!("{}…: {}", short, e));
+                out.errors
+                    .push(format!("{}: {}", truncate_snippet(line, 36), e));
             }
         }
     }
-    out
 }
 
 #[cfg(test)]

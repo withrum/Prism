@@ -87,6 +87,8 @@ pub fn run() {
             commands::detect_cores,
             commands::download_core,
             commands::grant_tun_privilege,
+            commands::setup_linux_privileges,
+            commands::remove_linux_polkit_rule,
             commands::get_about_info,
             commands::reset_user_data,
             commands::reset_settings,

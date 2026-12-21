@@ -1,4 +1,4 @@
-//! Happ-style system tray menu synced reactively with `AppStateSnapshot`.
+//! Happ-style system tray menu with live RU / EN localization.
 
 use crate::commands;
 use crate::models::*;
@@ -9,36 +9,47 @@ use tauri::{AppHandle, Manager};
 pub const TRAY_ID: &str = "main-tray";
 const MAX_TRAY_SERVERS: usize = 25;
 
-fn mask_name(name: &str, idx: usize, privacy: bool) -> String {
+fn mask_name(name: &str, idx: usize, privacy: bool, ru: bool) -> String {
     if privacy {
-        format!("Server #{}", idx + 1)
+        if ru {
+            format!("Сервер #{}", idx + 1)
+        } else {
+            format!("Server #{}", idx + 1)
+        }
     } else {
         name.to_string()
     }
 }
 
 fn status_line(snapshot: &AppStateSnapshot) -> String {
+    let ru = snapshot.settings.interface.language == "ru";
     let privacy = snapshot.settings.privacy_mode;
     let c = &snapshot.connection;
     match c.status {
         ConnectionStatus::Connected => {
             if c.smart_select || snapshot.settings.smart_select {
-                "Connected ✨ Smart Select".into()
+                if ru { "Подключено ✨ Автовыбор".into() } else { "Connected ✨ Smart Select".into() }
             } else if let Some(n) = &c.server_name {
                 if privacy {
-                    "Connected • ••••••".into()
+                    if ru { "Подключено • ••••••".into() } else { "Connected • ••••••".into() }
+                } else if ru {
+                    format!("Подключено • {}", n)
                 } else {
                     format!("Connected • {}", n)
                 }
+            } else if ru {
+                "Подключено".into()
             } else {
                 "Connected".into()
             }
         }
         ConnectionStatus::Connecting => {
             if privacy {
-                "Connecting…".into()
+                if ru { "Подключение…".into() } else { "Connecting…".into() }
             } else if let Some(n) = &c.server_name {
-                format!("Connecting… • {}", n)
+                if ru { format!("Подключение… • {}", n) } else { format!("Connecting… • {}", n) }
+            } else if ru {
+                "Подключение…".into()
             } else {
                 "Connecting…".into()
             }
@@ -46,14 +57,18 @@ fn status_line(snapshot: &AppStateSnapshot) -> String {
         ConnectionStatus::Error => {
             if let Some(e) = &c.error {
                 let short: String = e.chars().take(48).collect();
-                format!("Error • {}", short)
+                if ru { format!("Ошибка • {}", short) } else { format!("Error • {}", short) }
+            } else if ru {
+                "Ошибка • Отключено".into()
             } else {
                 "Error • Disconnected".into()
             }
         }
         ConnectionStatus::Disconnected => {
             if snapshot.settings.smart_select {
-                "Disconnected • ✨ Smart Select".into()
+                if ru { "Отключено • ✨ Автовыбор".into() } else { "Disconnected • ✨ Smart Select".into() }
+            } else if ru {
+                "Отключено • Готов".into()
             } else {
                 "Disconnected • Ready".into()
             }
@@ -62,10 +77,15 @@ fn status_line(snapshot: &AppStateSnapshot) -> String {
 }
 
 pub fn build_tray_menu(app: &AppHandle, snapshot: &AppStateSnapshot) -> tauri::Result<Menu<tauri::Wry>> {
+    let ru = snapshot.settings.interface.language == "ru";
     let privacy = snapshot.settings.privacy_mode;
-    let privacy_item = CheckMenuItemBuilder::with_id("tray_privacy_toggle", "Prism  •  Hide Sensitive Info")
-        .checked(privacy)
-        .build(app)?;
+
+    let privacy_item = CheckMenuItemBuilder::with_id(
+        "tray_privacy_toggle",
+        if ru { "Prism  •  Скрыть данные" } else { "Prism  •  Hide Sensitive Info" },
+    )
+    .checked(privacy)
+    .build(app)?;
 
     let status_item = MenuItemBuilder::with_id("tray_status", status_line(snapshot))
         .enabled(false)
@@ -75,31 +95,41 @@ pub fn build_tray_menu(app: &AppHandle, snapshot: &AppStateSnapshot) -> tauri::R
         snapshot.connection.status,
         ConnectionStatus::Connected | ConnectionStatus::Connecting
     );
-    let toggle_label = if is_active { "Disconnect" } else { "Connect" };
+    let toggle_label = match (is_active, ru) {
+        (true, true) => "Отключить",
+        (true, false) => "Disconnect",
+        (false, true) => "Подключить",
+        (false, false) => "Connect",
+    };
     let toggle_item = MenuItemBuilder::with_id("tray_toggle_connect", toggle_label).build(app)?;
 
-    // ── Change Server submenu ──
-    let mut server_sub = SubmenuBuilder::new(app, "Change Server");
-    let smart_item = CheckMenuItemBuilder::with_id("tray_server_smart", "✨ Smart Select (Lowest Ping)")
-        .checked(snapshot.settings.smart_select)
-        .build(app)?;
+    let mut server_sub = SubmenuBuilder::new(app, if ru { "Сменить сервер" } else { "Change Server" });
+    let smart_item = CheckMenuItemBuilder::with_id(
+        "tray_server_smart",
+        if ru { "✨ Автовыбор (мин. пинг)" } else { "✨ Smart Select (Lowest Ping)" },
+    )
+    .checked(snapshot.settings.smart_select)
+    .build(app)?;
     server_sub = server_sub
         .item(&smart_item)
         .item(&PredefinedMenuItem::separator(app)?);
 
     if snapshot.servers.is_empty() {
-        let empty = MenuItemBuilder::with_id("tray_no_servers", "No servers imported")
-            .enabled(false)
-            .build(app)?;
+        let empty = MenuItemBuilder::with_id(
+            "tray_no_servers",
+            if ru { "Нет импортированных серверов" } else { "No servers imported" },
+        )
+        .enabled(false)
+        .build(app)?;
         server_sub = server_sub.item(&empty);
     } else {
         for (idx, srv) in snapshot.servers.iter().take(MAX_TRAY_SERVERS).enumerate() {
             let ping = match (srv.ping_ms, &srv.ping_error) {
                 (Some(ms), _) => format!("({} ms)", ms),
-                (None, Some(_)) => "(timeout)".into(),
+                (None, Some(_)) => if ru { "(таймаут)".into() } else { "(timeout)".into() },
                 (None, None) => "(—)".into(),
             };
-            let label = format!("{}  {}", mask_name(&srv.name, idx, privacy), ping);
+            let label = format!("{}  {}", mask_name(&srv.name, idx, privacy, ru), ping);
             let checked = !snapshot.settings.smart_select
                 && snapshot.settings.active_server_id.as_deref() == Some(srv.id.as_str());
             let item = CheckMenuItemBuilder::with_id(format!("tray_server:{}", srv.id), label)
@@ -110,50 +140,81 @@ pub fn build_tray_menu(app: &AppHandle, snapshot: &AppStateSnapshot) -> tauri::R
     }
     let server_submenu = server_sub.build()?;
 
-    // ── Transport Mode submenu ──
     let m = snapshot.settings.transport_mode;
     let b = snapshot.settings.core_backend;
-    let mode_submenu = SubmenuBuilder::new(app, "Transport Mode")
+    let mode_submenu = SubmenuBuilder::new(app, if ru { "Режим транспорта" } else { "Transport Mode" })
         .item(
-            &CheckMenuItemBuilder::with_id("tray_mode:tun_proxy", "TUN + Proxy")
-                .checked(m == TransportMode::TunProxy)
-                .build(app)?,
+            &CheckMenuItemBuilder::with_id(
+                "tray_mode:tun_proxy",
+                if ru { "Смешанный (TUN + Proxy)" } else { "TUN + Proxy" },
+            )
+            .checked(m == TransportMode::TunProxy)
+            .build(app)?,
         )
         .item(
-            &CheckMenuItemBuilder::with_id("tray_mode:proxy_only", "Proxy Only")
-                .checked(m == TransportMode::ProxyOnly)
-                .build(app)?,
+            &CheckMenuItemBuilder::with_id(
+                "tray_mode:proxy_only",
+                if ru { "Только Proxy" } else { "Proxy Only" },
+            )
+            .checked(m == TransportMode::ProxyOnly)
+            .build(app)?,
         )
         .item(
-            &CheckMenuItemBuilder::with_id("tray_mode:tun_only", "TUN Only")
-                .checked(m == TransportMode::TunOnly)
-                .build(app)?,
+            &CheckMenuItemBuilder::with_id(
+                "tray_mode:tun_only",
+                if ru { "Только TUN" } else { "TUN Only" },
+            )
+            .checked(m == TransportMode::TunOnly)
+            .build(app)?,
         )
         .item(&PredefinedMenuItem::separator(app)?)
         .item(
-            &CheckMenuItemBuilder::with_id("tray_core:sing-box", "Core: sing-box")
-                .checked(b == CoreBackend::SingBox)
-                .build(app)?,
+            &CheckMenuItemBuilder::with_id(
+                "tray_core:sing-box",
+                if ru { "Ядро: sing-box" } else { "Core: sing-box" },
+            )
+            .checked(b == CoreBackend::SingBox)
+            .build(app)?,
         )
         .item(
-            &CheckMenuItemBuilder::with_id("tray_core:xray", "Core: xray")
-                .checked(b == CoreBackend::Xray)
-                .build(app)?,
+            &CheckMenuItemBuilder::with_id(
+                "tray_core:xray",
+                if ru { "Ядро: xray" } else { "Core: xray" },
+            )
+            .checked(b == CoreBackend::Xray)
+            .build(app)?,
         )
         .item(
-            &CheckMenuItemBuilder::with_id("tray_core:tun2proxy", "Core: tun2proxy")
-                .checked(b == CoreBackend::Tun2Proxy)
-                .build(app)?,
+            &CheckMenuItemBuilder::with_id(
+                "tray_core:tun2proxy",
+                if ru { "Ядро: tun2proxy" } else { "Core: tun2proxy" },
+            )
+            .checked(b == CoreBackend::Tun2Proxy)
+            .build(app)?,
         )
         .build()?;
 
-    let import_item =
-        MenuItemBuilder::with_id("tray_import_clipboard", "Import from Clipboard").build(app)?;
-    let routing_item = CheckMenuItemBuilder::with_id("tray_toggle_routing", "Routing")
-        .checked(snapshot.settings.routing_enabled)
-        .build(app)?;
-    let show_item = MenuItemBuilder::with_id("tray_show_window", "Show Window").build(app)?;
-    let quit_item = MenuItemBuilder::with_id("tray_quit", "Quit").build(app)?;
+    let import_item = MenuItemBuilder::with_id(
+        "tray_import_clipboard",
+        if ru { "Импорт из буфера" } else { "Import from Clipboard" },
+    )
+    .build(app)?;
+    let routing_item = CheckMenuItemBuilder::with_id(
+        "tray_toggle_routing",
+        if ru { "Маршрутизация" } else { "Routing" },
+    )
+    .checked(snapshot.settings.routing_enabled)
+    .build(app)?;
+    let show_item = MenuItemBuilder::with_id(
+        "tray_show_window",
+        if ru { "Показать окно" } else { "Show Window" },
+    )
+    .build(app)?;
+    let quit_item = MenuItemBuilder::with_id(
+        "tray_quit",
+        if ru { "Выход" } else { "Quit" },
+    )
+    .build(app)?;
 
     MenuBuilder::new(app)
         .item(&privacy_item)
@@ -186,7 +247,6 @@ pub fn init_tray(app: &AppHandle, snapshot: &AppStateSnapshot) -> tauri::Result<
                 ..
             } = event
             {
-                // Left-click focuses the menu on AppIndicator; double click / show restores window.
                 let _ = tray;
             }
         });
@@ -222,15 +282,9 @@ fn handle_menu_event(app: AppHandle, id: String) {
     }
     tauri::async_runtime::spawn(async move {
         match id.as_str() {
-            "tray_privacy_toggle" => {
-                commands::toggle_privacy_internal(&app).await;
-            }
-            "tray_toggle_connect" => {
-                commands::toggle_connect_internal(&app).await;
-            }
-            "tray_toggle_routing" => {
-                commands::toggle_routing_internal(&app).await;
-            }
+            "tray_privacy_toggle" => commands::toggle_privacy_internal(&app).await,
+            "tray_toggle_connect" => commands::toggle_connect_internal(&app).await,
+            "tray_toggle_routing" => commands::toggle_routing_internal(&app).await,
             "tray_server_smart" => {
                 let _ = commands::select_server_internal(&app, None, true).await;
             }
@@ -239,9 +293,7 @@ fn handle_menu_event(app: AppHandle, id: String) {
                     commands::emit_toast(&app, "error", &e);
                 }
             }
-            "tray_quit" => {
-                commands::quit_internal(&app).await;
-            }
+            "tray_quit" => commands::quit_internal(&app).await,
             other => {
                 if let Some(srv_id) = other.strip_prefix("tray_server:") {
                     let _ = commands::select_server_internal(&app, Some(srv_id.to_string()), false).await;

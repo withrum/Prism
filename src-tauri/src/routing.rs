@@ -199,6 +199,32 @@ mod tests {
     }
 
     #[test]
+    fn wpn_hyphen_route_order_and_flexible_fields() {
+        let wpn = r#"{
+            "Name": "WPN RU-Direct",
+            "GlobalProxy": "true",
+            "RouteOrder": "block-proxy-direct",
+            "DomainStrategy": null,
+            "DirectSites": "domain:ru, geosite:category-ru; ya.ru",
+            "DirectIp": ["geoip:private", null, "192.168.0.0/16"],
+            "BlockSites": null,
+            "ProxySites": "",
+            "DnsHosts": {"a.example": "1.2.3.4", "b.example": ["5.6.7.8"]}
+        }"#;
+        let p = parse_happ_routing_json(wpn).unwrap();
+        assert_eq!(p.name, "WPN RU-Direct");
+        assert!(p.global_proxy);
+        assert_eq!(p.route_order, vec!["block", "proxy", "direct"]);
+        assert_eq!(p.domain_strategy, "IPIfNonMatch");
+        assert_eq!(p.direct_sites, vec!["domain:ru", "geosite:category-ru", "ya.ru"]);
+        assert_eq!(p.direct_ip, vec!["geoip:private", "192.168.0.0/16"]);
+        assert!(p.block_sites.is_empty());
+        assert!(p.proxy_sites.is_empty());
+        assert_eq!(p.dns_hosts.get("a.example").map(String::as_str), Some("1.2.3.4"));
+        assert_eq!(p.dns_hosts.get("b.example").map(String::as_str), Some("5.6.7.8"));
+    }
+
+    #[test]
     fn link_and_base64() {
         let b = base64::engine::general_purpose::STANDARD.encode(J);
         assert_eq!(parse_routing_value(&format!("happ://routing/add/{}", b)).unwrap().name, "T");

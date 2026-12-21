@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ClipboardPaste, Loader2, X } from "lucide-react";
+import { ClipboardPaste, X } from "lucide-react";
+import { useI18n } from "../i18n";
 import { usePrismStore } from "../store/usePrismStore";
+import { useMotionTokens } from "../lib/motion";
+import { ExpressiveLoader } from "./ui/ExpressiveShape";
 
 type ConfigType = "subscription" | "uri" | "raw";
 
@@ -11,6 +14,8 @@ export function AddConfigModal() {
   const addSubscription = usePrismStore((s) => s.addSubscription);
   const importFromText = usePrismStore((s) => s.importFromText);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
 
   const [configType, setConfigType] = useState<ConfigType>("subscription");
   const [name, setName] = useState("");
@@ -71,90 +76,87 @@ export function AddConfigModal() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.15 }}
+          transition={tokens.effectsFast}
           onClick={() => setOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-6"
+          className="modal-scrim fixed inset-0 z-50 flex items-center justify-center p-6"
         >
           <motion.form
             onSubmit={handleSubmit}
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ type: "spring", stiffness: 380, damping: 30 }}
+            transition={tokens.spatialSlow}
             onClick={(e) => e.stopPropagation()}
-            className="glass-regular flex w-full max-w-[540px] flex-col gap-4 rounded-[20px] p-5"
+            className="prism-surface-floating flex max-h-[90vh] w-full max-w-[34rem] flex-col gap-4 overflow-y-auto rounded-card p-5"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="text-[15px] font-semibold text-ink">Add Configuration</h2>
-                <p className="mt-0.5 text-[11px] text-ink-2">
-                  Import a real subscription URL, server link, WireGuard/AWG config, or Happ routing JSON.
-                </p>
+                <h2 className="text-[0.9375rem] font-semibold text-ink">{t.addModal.title}</h2>
+                <p className="mt-0.5 text-[0.6875rem] text-ink-2">{t.addModal.subtitle}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                aria-label="Close modal"
-                className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.1] hover:text-ink"
+                aria-label={t.common.close}
+                className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Type dropdown */}
             <label className="flex flex-col gap-1.5">
-              <span className="text-[11px] font-medium text-ink-2">Configuration Type</span>
+              <span className="text-[0.6875rem] font-medium text-ink-2">{t.addModal.typeLabel}</span>
               <select
                 value={configType}
                 onChange={(e) => setConfigType(e.target.value as ConfigType)}
-                className="content-input h-[44px] px-3 text-[13px]"
+                className="content-input h-11 px-3 text-[0.8125rem]"
               >
-                <option value="subscription">Subscription (URL)</option>
-                <option value="uri">Single URI / Multi-Link (Base64 or Plain)</option>
-                <option value="raw">Raw JSON / WireGuard / AmneziaWG INI</option>
+                <option value="subscription">{t.addModal.typeSub}</option>
+                <option value="uri">{t.addModal.typeUri}</option>
+                <option value="raw">{t.addModal.typeRaw}</option>
               </select>
             </label>
 
             {configType === "subscription" ? (
               <div className="flex flex-col gap-3">
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-medium text-ink-2">Subscription Name</span>
+                  <span className="text-[0.6875rem] font-medium text-ink-2">{t.addModal.subName}</span>
                   <input
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Optional (auto-filled from profile-title)"
-                    className="content-input h-[44px] px-3.5 text-[13px] placeholder:text-ink-3"
+                    placeholder={t.addModal.subNamePlaceholder}
+                    className="content-input h-11 px-3.5 text-[0.8125rem] placeholder:text-ink-3"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-medium text-ink-2">Subscription URL</span>
+                  <span className="text-[0.6875rem] font-medium text-ink-2">{t.addModal.subUrl}</span>
                   <input
                     autoFocus
                     required
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
                     placeholder="https://example.com/sub/…"
-                    className="content-input h-[44px] px-3.5 font-mono text-[12px] placeholder:text-ink-3"
+                    className="content-input h-11 px-3.5 font-mono text-[0.75rem] placeholder:text-ink-3"
                   />
                 </label>
 
-                <div className="flex flex-col gap-2 rounded-[12px] border border-white/[0.08] bg-[#16171E]/95 p-3">
+                <div className="content-pane flex flex-col gap-1.5 p-2.5">
                   <ToggleRow
-                    label="Hide server settings"
-                    hint="Keep servers in this subscription read-only"
+                    label={t.addModal.hideSettings}
+                    hint={t.addModal.hideSettingsHint}
                     checked={hideSettings}
                     onChange={setHideSettings}
                   />
                   <ToggleRow
-                    label="Encrypted subscription"
-                    hint="Mark subscription as encrypted profile"
+                    label={t.addModal.encrypted}
+                    hint={t.addModal.encryptedHint}
                     checked={encrypted}
                     onChange={setEncrypted}
                   />
                   <ToggleRow
-                    label="Allow insecure connection"
-                    hint="Skip TLS certificate verification when fetching this URL"
+                    label={t.addModal.allowInsecure}
+                    hint={t.addModal.allowInsecureHint}
                     checked={allowInsecure}
                     onChange={setAllowInsecure}
                   />
@@ -168,41 +170,41 @@ export function AddConfigModal() {
                 spellCheck={false}
                 placeholder={
                   configType === "uri"
-                    ? "vless://…  hysteria2://…  trojan://…  wg://…  amneziawg://…  or Base64 list"
-                    : "[Interface] / [Peer] WireGuard/AmneziaWG config or Happ routing JSON"
+                    ? "vless://…  hysteria2://…  trojan://…  wg://…  amneziawg://…  Base64"
+                    : "Xray JSON / [Interface] WireGuard INI / Happ routing JSON"
                 }
-                className="content-input selectable h-[170px] w-full resize-none p-3.5 font-mono text-[12px] placeholder:text-ink-3"
+                className="content-input selectable h-44 w-full resize-none p-3.5 font-mono text-[0.75rem] placeholder:text-ink-3"
               />
             )}
 
-            <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button
                 type="button"
                 onClick={async () => {
                   await importFromClipboard();
                   setOpen(false);
                 }}
-                className="inline-flex h-[44px] items-center gap-2 rounded-full border border-white/12 bg-white/[0.07] px-4 text-[12px] font-medium text-ink hover:bg-white/[0.12]"
+                className="inline-flex h-11 items-center gap-2 rounded-full border border-line bg-surface-subtle px-4 text-[0.75rem] font-medium text-ink hover:bg-surface-hover"
               >
                 <ClipboardPaste className="h-4 w-4" />
-                From Clipboard
+                {t.addModal.fromClipboard}
               </button>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  className="h-[44px] rounded-full border border-white/10 bg-white/[0.05] px-4 text-[12px] font-medium text-ink-2 hover:bg-white/[0.1] hover:text-ink"
+                  className="h-11 rounded-full border border-line bg-surface-subtle px-4 text-[0.75rem] font-medium text-ink-2 hover:bg-surface-hover hover:text-ink"
                 >
-                  Cancel
+                  {t.addModal.cancel}
                 </button>
                 <button
                   type="submit"
                   disabled={busy || (configType === "subscription" ? !url.trim() : !rawText.trim())}
-                  className="inline-flex h-[44px] items-center gap-2 rounded-full border border-[#0A84FF]/55 bg-[#0A84FF]/30 px-5 text-[12px] font-semibold text-ink hover:bg-[#0A84FF]/42 disabled:opacity-45"
+                  className="inline-flex h-11 items-center gap-2 rounded-full border border-accent-border bg-accent-soft px-5 text-[0.75rem] font-semibold text-ink hover:opacity-90 disabled:opacity-45"
                 >
-                  {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-                  Add
+                  {busy && <ExpressiveLoader size={16} />}
+                  {t.addModal.add}
                 </button>
               </div>
             </div>
@@ -228,20 +230,24 @@ function ToggleRow({
     <button
       type="button"
       onClick={() => onChange(!checked)}
-      className="flex min-h-[40px] w-full items-center justify-between gap-3 rounded-[8px] px-2 py-1 text-left hover:bg-white/[0.04]"
+      className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-2 py-1 text-left hover:bg-surface-hover"
     >
       <div className="flex flex-col">
-        <span className="text-[12px] font-medium text-ink">{label}</span>
-        <span className="text-[11px] text-ink-3">{hint}</span>
+        <span className="text-[0.75rem] font-medium text-ink">{label}</span>
+        <span className="text-[0.6875rem] text-ink-3">{hint}</span>
       </div>
       <span
-        className={`flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-          checked ? "bg-[#0A84FF]" : "bg-white/[0.14]"
+        className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
+          checked
+            ? "border-transparent bg-accent"
+            : "border-[var(--switch-thumb-off)] bg-[var(--switch-track-off)]"
         }`}
       >
         <span
-          className={`h-5 w-5 rounded-full bg-white transition-transform ${
-            checked ? "translate-x-5" : "translate-x-0"
+          className={`h-4 w-4 rounded-full shadow transition-transform ${
+            checked
+              ? "translate-x-5 bg-[var(--on-accent)]"
+              : "translate-x-0.5 bg-[var(--switch-thumb-off)]"
           }`}
         />
       </span>

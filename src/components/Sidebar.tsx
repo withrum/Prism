@@ -1,4 +1,4 @@
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   ChevronLeft,
@@ -9,15 +9,10 @@ import {
   Settings,
   Terminal,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { usePrismStore } from "../store/usePrismStore";
+import { useAppTheme, useMotionTokens } from "../lib/motion";
 import type { AppTab } from "../types/prism";
-
-const NAV_ITEMS: { id: AppTab; label: string; icon: typeof Globe }[] = [
-  { id: "servers", label: "Servers", icon: Globe },
-  { id: "settings", label: "Settings", icon: Settings },
-  { id: "statistics", label: "Statistics", icon: Activity },
-  { id: "logs", label: "Logs", icon: Terminal },
-];
 
 export function Sidebar() {
   const collapsed = usePrismStore((s) => s.sidebarCollapsed);
@@ -26,22 +21,32 @@ export function Sidebar() {
   const setActiveTab = usePrismStore((s) => s.setActiveTab);
   const setAddModalOpen = usePrismStore((s) => s.setAddModalOpen);
   const serverCount = usePrismStore((s) => s.snapshot?.servers.length ?? 0);
+  const { t } = useI18n();
+  const theme = useAppTheme();
+  const tokens = useMotionTokens();
+  const activePillRadius = theme === "material3" ? "rounded-full" : "rounded-row";
+
+  const navItems: { id: AppTab; label: string; icon: typeof Globe }[] = [
+    { id: "servers", label: t.sidebar.servers, icon: Globe },
+    { id: "settings", label: t.sidebar.settings, icon: Settings },
+    { id: "statistics", label: t.sidebar.statistics, icon: Activity },
+    { id: "logs", label: t.sidebar.logs, icon: Terminal },
+  ];
 
   return (
     <motion.aside
-      animate={{ width: collapsed ? 64 : 212 }}
-      transition={{ type: "spring", stiffness: 380, damping: 32 }}
-      className="glass-sidebar flex shrink-0 flex-col justify-between overflow-hidden px-2 py-2.5"
+      animate={{ width: collapsed ? "4rem" : "13.25rem" }}
+      transition={tokens.spatialDefault}
+      className="prism-sidebar flex shrink-0 flex-col justify-between overflow-hidden px-2 py-2.5"
     >
       <div className="flex flex-col gap-1.5">
-        {/* Collapse toggle */}
         <div className={`flex ${collapsed ? "justify-center" : "justify-end"}`}>
           <motion.button
-            whileTap={{ scale: 0.95 }}
+            whileTap={{ scale: 0.94, transition: tokens.spatialFast }}
             onClick={toggleSidebar}
-            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="hit-target flex items-center justify-center rounded-[12px] text-ink-2 transition-colors hover:bg-white/[0.08] hover:text-ink"
+            title={collapsed ? t.sidebar.expand : t.sidebar.collapse}
+            aria-label={collapsed ? t.sidebar.expand : t.sidebar.collapse}
+            className="hit-target flex items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink"
           >
             {collapsed ? (
               <ChevronRight className="h-4 w-4" strokeWidth={1.85} />
@@ -51,50 +56,78 @@ export function Sidebar() {
           </motion.button>
         </div>
 
-        {/* + Add Configuration */}
         <motion.button
-          whileTap={{ scale: 0.95 }}
+          whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
           onClick={() => setAddModalOpen(true)}
-          title="Add Configuration"
-          className={`flex h-[44px] items-center rounded-[12px] border border-[#0A84FF]/40 bg-[#0A84FF]/18 text-ink transition-colors hover:bg-[#0A84FF]/28 ${
-            collapsed ? "justify-center px-0" : "gap-3 px-3"
-          }`}
+          title={t.sidebar.addConfig}
+          className={`flex h-11 items-center transition-colors hover:opacity-90 ${activePillRadius} ${
+            theme === "material3"
+              ? "bg-[var(--primary-container)] text-[var(--on-primary-container)]"
+              : "border border-accent-border bg-accent-soft text-ink"
+          } ${collapsed ? "justify-center px-0" : "gap-3 px-3"}`}
         >
-          <Plus className="h-4 w-4 shrink-0 text-[#64D2FF]" strokeWidth={2.2} />
-          {!collapsed && <span className="truncate text-[13px] font-medium">Add</span>}
+          <Plus className="h-4 w-4 shrink-0" strokeWidth={2.2} />
+          <AnimatePresence initial={false}>
+            {!collapsed && (
+              <motion.span
+                initial={{ opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -6 }}
+                transition={tokens.effectsFast}
+                className="truncate text-[0.8125rem] font-semibold"
+              >
+                {t.sidebar.add}
+              </motion.span>
+            )}
+          </AnimatePresence>
         </motion.button>
 
-        <div className="my-1 h-px bg-white/[0.08]" />
+        <div className="my-1 h-px bg-line-subtle" />
 
-        {/* Main navigation */}
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+        {navItems.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id;
           return (
             <button
               key={id}
-              onClick={() => setActiveTab(id, id === "settings" ? null : null)}
+              onClick={() => setActiveTab(id, null)}
               title={collapsed ? label : undefined}
-              className={`relative flex h-[44px] items-center rounded-[12px] transition-colors ${
+              className={`relative flex h-11 items-center transition-colors ${activePillRadius} ${
                 collapsed ? "justify-center px-0" : "gap-3 px-3"
-              } ${active ? "text-ink" : "text-ink-2 hover:bg-white/[0.06] hover:text-ink"}`}
+              } ${
+                active
+                  ? theme === "material3"
+                    ? "text-[var(--on-secondary-container)]"
+                    : "text-ink"
+                  : "text-ink-2 hover:bg-surface-hover hover:text-ink"
+              }`}
             >
               {active && (
                 <motion.span
                   layoutId="sidebar-active"
-                  transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                  className="absolute inset-0 rounded-[12px] border border-white/15 bg-white/[0.11]"
+                  transition={tokens.spatialDefault}
+                  className={`absolute inset-0 ${activePillRadius} ${
+                    theme === "material3"
+                      ? "bg-[var(--secondary-container)]"
+                      : "border border-accent-border bg-accent-soft"
+                  }`}
                 />
               )}
               <Icon
                 className="relative z-10 h-4 w-4 shrink-0"
-                style={{ color: active ? "#64D2FF" : undefined }}
+                style={{
+                  color: active
+                    ? theme === "material3"
+                      ? "var(--on-secondary-container)"
+                      : "var(--accent)"
+                    : undefined,
+                }}
                 strokeWidth={1.85}
               />
               {!collapsed && (
-                <span className="relative z-10 flex flex-1 items-center justify-between truncate text-[13px] font-medium">
-                  <span>{label}</span>
+                <span className="relative z-10 flex flex-1 items-center justify-between truncate text-[0.8125rem] font-medium">
+                  <span className="truncate">{label}</span>
                   {id === "servers" && serverCount > 0 && (
-                    <span className="rounded-full bg-white/[0.09] px-1.5 py-0.5 text-[11px] font-medium text-ink-2">
+                    <span className="ml-2 shrink-0 rounded-full bg-surface-subtle px-1.5 py-0.5 text-[0.6875rem] font-medium tabular-nums text-ink-2">
                       {serverCount}
                     </span>
                   )}
@@ -105,23 +138,45 @@ export function Sidebar() {
         })}
       </div>
 
-      {/* Bottom pinned: About */}
       <button
         onClick={() => setActiveTab("about")}
-        title={collapsed ? "About" : undefined}
-        className={`relative flex h-[44px] items-center rounded-[12px] transition-colors ${
+        title={collapsed ? t.sidebar.about : undefined}
+        className={`relative flex h-11 items-center transition-colors ${activePillRadius} ${
           collapsed ? "justify-center px-0" : "gap-3 px-3"
-        } ${activeTab === "about" ? "text-ink" : "text-ink-2 hover:bg-white/[0.06] hover:text-ink"}`}
+        } ${
+          activeTab === "about"
+            ? theme === "material3"
+              ? "text-[var(--on-secondary-container)]"
+              : "text-ink"
+            : "text-ink-2 hover:bg-surface-hover hover:text-ink"
+        }`}
       >
         {activeTab === "about" && (
           <motion.span
             layoutId="sidebar-active"
-            transition={{ type: "spring", stiffness: 380, damping: 30 }}
-            className="absolute inset-0 rounded-[12px] border border-white/15 bg-white/[0.11]"
+            transition={tokens.spatialDefault}
+            className={`absolute inset-0 ${activePillRadius} ${
+              theme === "material3"
+                ? "bg-[var(--secondary-container)]"
+                : "border border-accent-border bg-accent-soft"
+            }`}
           />
         )}
-        <Info className="relative z-10 h-4 w-4 shrink-0" strokeWidth={1.85} />
-        {!collapsed && <span className="relative z-10 truncate text-[13px] font-medium">About</span>}
+        <Info
+          className="relative z-10 h-4 w-4 shrink-0"
+          style={{
+            color:
+              activeTab === "about"
+                ? theme === "material3"
+                  ? "var(--on-secondary-container)"
+                  : "var(--accent)"
+                : undefined,
+          }}
+          strokeWidth={1.85}
+        />
+        {!collapsed && (
+          <span className="relative z-10 truncate text-[0.8125rem] font-medium">{t.sidebar.about}</span>
+        )}
       </button>
     </motion.aside>
   );

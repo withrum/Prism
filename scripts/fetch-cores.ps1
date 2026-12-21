@@ -44,6 +44,15 @@ try {
     }
     Copy-Item -Force $Found.FullName $OutPath
     Write-Host "    Installed -> $OutPath"
+    if ($Repo -eq "XTLS/Xray-core") {
+      foreach ($Dat in @("geoip.dat", "geosite.dat")) {
+        $DatFile = Get-ChildItem -Path $Extract -Recurse -File -Filter $Dat | Select-Object -First 1
+        if ($DatFile) {
+          Copy-Item -Force $DatFile.FullName (Join-Path $BinDir $Dat)
+          Write-Host "    Installed -> $(Join-Path $BinDir $Dat)"
+        }
+      }
+    }
   }
 
   $SingBoxOut = Join-Path $BinDir "sing-box-x86_64-pc-windows-msvc.exe"

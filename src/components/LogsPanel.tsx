@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Copy, RefreshCw, Trash2 } from "lucide-react";
+import { motion } from "framer-motion";
+import { Copy, Info, RefreshCw, Trash2 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { formatTime } from "../lib/format";
+import { useMotionTokens } from "../lib/motion";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
 import type { GeneratedConfigPreview } from "../types/prism";
@@ -13,6 +16,8 @@ export function LogsPanel() {
   const clearLogs = usePrismStore((s) => s.clearLogs);
   const snapshot = usePrismStore((s) => s.snapshot);
   const pushToast = usePrismStore((s) => s.pushToast);
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
 
   const [level, setLevel] = useState<(typeof LEVELS)[number]>("all");
   const [config, setConfig] = useState<GeneratedConfigPreview | null>(null);
@@ -30,7 +35,7 @@ export function LogsPanel() {
   };
 
   useEffect(() => {
-    loadConfig();
+    void loadConfig();
   }, [
     snapshot?.settings.active_server_id,
     snapshot?.settings.core_backend,
@@ -44,125 +49,152 @@ export function LogsPanel() {
   const filtered = level === "all" ? logs : logs.filter((l) => l.level === level);
 
   const copyLogs = async () => {
-    const text = filtered.map((l) => `[${formatTime(l.timestamp_ms)}] [${l.source}] [${l.level}] ${l.message}`).join("\n");
+    const text = filtered
+      .map((l) => `[${formatTime(l.timestamp_ms)}] [${l.source}] [${l.level}] ${l.message}`)
+      .join("\n");
     await writeText(text);
-    pushToast("success", "Logs copied");
+    pushToast("success", t.logs.logsCopied);
   };
 
   const copyConfig = async () => {
     if (!config) return;
     await writeText(config.primary_config);
-    pushToast("success", "Config copied");
+    pushToast("success", t.logs.configCopied);
   };
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-2">
-      <section className="content-card flex min-h-0 flex-col gap-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[14px] font-semibold text-ink">Core Logs</h2>
-          <div className="flex items-center gap-1">
-            {LEVELS.map((lv) => (
-              <button
-                key={lv}
-                onClick={() => setLevel(lv)}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-medium capitalize transition-colors ${
-                  level === lv ? "bg-white/[0.14] text-ink" : "text-ink-2 hover:bg-white/[0.06]"
-                }`}
-              >
-                {lv}
-              </button>
-            ))}
+    <div className="grid h-full min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-2 lg:grid-rows-[minmax(0,1fr)]">
+      <section className="content-card flex h-full min-h-0 min-w-0 flex-col gap-3 p-4">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+          <h2 className="text-[0.875rem] font-semibold text-ink">{t.logs.coreLogs}</h2>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="m3-connected-group">
+              {LEVELS.map((lv) => {
+                const active = level === lv;
+                return (
+                  <button
+                    key={lv}
+                    onClick={() => setLevel(lv)}
+                    className={`m3-connected-btn m3-connected-btn-pill px-2.5 py-1 text-[0.6875rem] font-medium capitalize ${
+                      active ? "m3-connected-btn-pill-active" : ""
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="logs-level-pill"
+                        transition={tokens.spatialFast}
+                        className="m3-connected-btn-thumb"
+                      />
+                    )}
+                    <span className="relative z-10">{lv === "all" ? t.logs.all : lv}</span>
+                  </button>
+                );
+              })}
+            </div>
             <button
               onClick={copyLogs}
-              aria-label="Copy logs"
-              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-ink"
+              title={t.logs.copy}
+              aria-label={t.logs.copy}
+              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
             >
               <Copy className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={clearLogs}
-              aria-label="Clear logs"
-              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-[#FF453A]/15 hover:text-[#FF453A]"
+              title={t.logs.clear}
+              aria-label={t.logs.clear}
+              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-[var(--sem-red-soft)] hover:text-[var(--sem-red-fg)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
 
-        <div className="content-pane selectable flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3.5 font-mono text-[11px]">
+        <div className="content-pane selectable flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3.5 font-mono text-[0.6875rem]">
           {filtered.length === 0 ? (
-            <span className="text-ink-3">No log entries yet. Core stdout/stderr streams here live when connecting.</span>
+            <span className="text-ink-3">{t.logs.empty}</span>
           ) : (
             filtered.map((l, i) => (
               <div key={`${l.timestamp_ms}-${i}`} className="flex gap-2 leading-relaxed">
-                <span className="shrink-0 text-ink-3">{formatTime(l.timestamp_ms)}</span>
+                <span className="shrink-0 tabular-nums text-ink-3">{formatTime(l.timestamp_ms)}</span>
                 <span
                   className="shrink-0 uppercase"
                   style={{
                     color:
                       l.level === "error"
-                        ? "#FF453A"
+                        ? "var(--sem-red-fg)"
                         : l.level === "warn"
-                          ? "#FF9F0A"
+                          ? "var(--sem-orange-fg)"
                           : l.level === "debug"
-                            ? "rgba(235,235,245,0.45)"
-                            : "#64D2FF",
+                            ? "var(--text-tertiary)"
+                            : "var(--accent-2)",
                   }}
                 >
                   [{l.source}]
                 </span>
-                <span className="break-all text-ink">{l.message}</span>
+                <span className="break-words text-ink [overflow-wrap:anywhere]">{l.message}</span>
               </div>
             ))
           )}
         </div>
       </section>
 
-      <section className="content-card flex min-h-0 flex-col gap-3 p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h2 className="text-[14px] font-semibold text-ink">Generated Config</h2>
+      <section className="content-card flex h-full min-h-0 min-w-0 flex-col gap-3 p-4">
+        <div className="flex shrink-0 items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="truncate text-[0.875rem] font-semibold text-ink">{t.logs.generatedConfig}</h2>
             {config && (
-              <span className="rounded-[6px] bg-white/[0.07] px-2 py-0.5 font-mono text-[11px] text-ink-2">
+              <span className="shrink-0 rounded-tag bg-surface-subtle px-2 py-0.5 font-mono text-[0.6875rem] text-ink-2">
                 {config.primary_name}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               onClick={loadConfig}
-              aria-label="Refresh config preview"
-              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-ink"
+              title={t.logs.refresh}
+              aria-label={t.logs.refresh}
+              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
             >
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={copyConfig}
               disabled={!config}
-              aria-label="Copy config"
-              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-white/[0.08] hover:text-ink disabled:opacity-40"
+              title={t.logs.copy}
+              aria-label={t.logs.copy}
+              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-40"
             >
               <Copy className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
 
+        {config?.auto_fallback_reason && (
+          <div className="badge-info flex shrink-0 items-start gap-2 rounded-field px-3 py-2 text-[0.6875rem]">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="break-words">{config.auto_fallback_reason}</span>
+          </div>
+        )}
+
         {config && config.warnings.length > 0 && (
-          <div className="flex flex-col gap-1 rounded-[10px] border border-[#FF9F0A]/35 bg-[#FF9F0A]/12 px-3 py-2 text-[11px] text-[#FFD08A]">
+          <div className="badge-warn flex shrink-0 flex-col gap-1 rounded-field px-3 py-2 text-[0.6875rem]">
             {config.warnings.map((w, i) => (
-              <span key={i}>{w}</span>
+              <span key={i} className="break-words">
+                {w}
+              </span>
             ))}
           </div>
         )}
 
-        <pre className="content-pane selectable min-h-0 flex-1 overflow-auto p-3.5 font-mono text-[11px] leading-relaxed text-ink">
+        <pre className="content-pane selectable min-h-0 flex-1 overflow-auto p-3.5 font-mono text-[0.6875rem] leading-relaxed">
           {cfgError
             ? cfgError
             : config
               ? config.secondary_config
                 ? `# ${config.primary_name}\n${config.primary_config}\n\n# Paired ${config.secondary_name}\n${config.secondary_config}`
                 : config.primary_config
-              : "Loading…"}
+              : t.configModal.generating}
         </pre>
       </section>
     </div>

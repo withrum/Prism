@@ -2,13 +2,30 @@
 //! and Linux `pkexec setcap` privilege helper.
 
 use crate::core_manager;
-use crate::models::{CoreBackend, CoreBinaryInfo, CoreDownloadProgress};
+use crate::models::{CoreBackend, CoreBinaryInfo, CoreDownloadProgress, LinuxPrivilegeStatus};
 use futures::StreamExt;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+/// Serializes all `pkexec` invocations so polkit password dialogs never stack concurrently.
+static PKEXEC_LOCK: Mutex<()> = Mutex::new(());
+
+pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/49-prism-vpn.rules";
+/// World-readable marker inside `/etc/polkit-1/` (0755), since `rules.d/` is 0750 on Arch/Fedora.
+pub const POLKIT_META_PATH: &str = "/etc/polkit-1/prism-vpn.meta";
+pub const POLKIT_RULE_VERSION: &str = "2";
+pub const RESOLVE1_ALLOWED_ACTIONS: &[&str] = &[
+    "org.freedesktop.resolve1.set-dns-servers",
+    "org.freedesktop.resolve1.set-domains",
+    "org.freedesktop.resolve1.set-default-route",
+    "org.freedesktop.resolve1.set-dns-over-tls",
+    "org.freedesktop.resolve1.revert",
+    "org.freedesktop.resolve1.flush-caches",
+];
 
 fn emit_progress(
     app: &AppHandle,
@@ -213,6 +230,10 @@ pub async fn download_and_install_core(
 
     extract_binary(&asset_name, &bytes, &wanted_names, &dest_path)?;
 
+    if backend == CoreBackend::Xray && asset_name.to_lowercase().ends_with(".zip") {
+        let _ = extract_optional_zip_assets(&bytes, &["geoip.dat", "geosite.dat"], &cores_dir);
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -389,8 +410,253 @@ fn extract_binary(
     Ok(())
 }
 
+fn extract_optional_zip_assets(data: &[u8], names: &[&str], dest_dir: &Path) -> Result<(), String> {
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("zip read: {}", e))?;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).map_err(|e| format!("zip entry: {}", e))?;
+        if file.is_dir() {
+            continue;
+        }
+        let fname = Path::new(file.name())
+            .file_name()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if let Some(target) = names.iter().find(|n| n.to_lowercase() == fname) {
+            let dest = dest_dir.join(target);
+            let tmp = dest_dir.join(format!("{}.tmp", target));
+            let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            out.write_all(&buf).map_err(|e| e.to_string())?;
+            out.sync_all().map_err(|e| e.to_string())?;
+            drop(out);
+            #[cfg(target_os = "windows")]
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_linux_username(name: &str) -> Result<&str, String> {
+    if name.is_empty() || name.len() > 64 {
+        return Err("Invalid Linux username length".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!("Invalid characters in Linux username: {}", name));
+    }
+    Ok(name)
+}
+
+#[cfg(target_os = "linux")]
+pub fn current_linux_username() -> Result<String, String> {
+    let raw = unsafe {
+        let uid = libc::geteuid();
+        let pw = libc::getpwuid(uid);
+        if !pw.is_null() && !(*pw).pw_name.is_null() {
+            std::ffi::CStr::from_ptr((*pw).pw_name)
+                .to_string_lossy()
+                .to_string()
+        } else {
+            String::new()
+        }
+    };
+    let candidate = if !raw.is_empty() {
+        raw
+    } else {
+        std::env::var("USER").map_err(|_| "Could not determine current Linux username".to_string())?
+    };
+    validate_linux_username(&candidate).map(|s| s.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn current_linux_username() -> Result<String, String> {
+    Err("Linux username lookup is only supported on Linux".into())
+}
+
+pub fn build_polkit_rule_content(username: &str) -> Result<String, String> {
+    let user = validate_linux_username(username)?;
+    let actions = RESOLVE1_ALLOWED_ACTIONS
+        .iter()
+        .map(|a| format!("        \"{}\"", a))
+        .collect::<Vec<_>>()
+        .join(",\n");
+    Ok(format!(
+        "// Managed by Prism VPN (version {ver}).\n\
+         // Grants the active local desktop user passwordless access strictly to\n\
+         // systemd-resolved link DNS actions needed by Xray TUN (`resolvectl`) and sing-box TUN (`dnsovertls`).\n\
+         polkit.addRule(function(action, subject) {{\n\
+             var allowed = [\n\
+         {actions}\n\
+             ];\n\
+             if (allowed.indexOf(action.id) >= 0 &&\n\
+                 subject.local &&\n\
+                 subject.active &&\n\
+                 subject.user === \"{user}\") {{\n\
+                 return polkit.Result.YES;\n\
+             }}\n\
+         }});\n",
+        ver = POLKIT_RULE_VERSION,
+        actions = actions,
+        user = user
+    ))
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn build_batch_setup_script(
+    bins_needing_caps: &[PathBuf],
+    install_polkit: bool,
+    username: &str,
+) -> Result<String, String> {
+    let mut lines: Vec<String> = vec!["set -e".into()];
+    for bin in bins_needing_caps {
+        let p = bin.to_string_lossy();
+        lines.push(format!(
+            "setcap 'cap_net_admin,cap_net_bind_service,cap_net_raw+ep' {}",
+            shell_quote(&p)
+        ));
+    }
+    if install_polkit {
+        let rule = build_polkit_rule_content(username)?;
+        let user = validate_linux_username(username)?;
+        let rule_tmp = "/etc/polkit-1/rules.d/.49-prism-vpn.rules.tmp";
+        let meta_tmp = "/etc/polkit-1/.prism-vpn.meta.tmp";
+        lines.push("mkdir -p /etc/polkit-1/rules.d".into());
+        lines.push(format!("cat <<'PRISM_POLKIT_EOF' > {}", rule_tmp));
+        lines.push(rule.trim_end().to_string());
+        lines.push("PRISM_POLKIT_EOF".into());
+        lines.push(format!("chown root:root {}", rule_tmp));
+        lines.push(format!("chmod 644 {}", rule_tmp));
+        lines.push(format!("mv -f {} {}", rule_tmp, POLKIT_RULE_PATH));
+        lines.push(format!("cat <<'PRISM_META_EOF' > {}", meta_tmp));
+        lines.push(format!("version={}", POLKIT_RULE_VERSION));
+        lines.push(format!("user={}", user));
+        lines.push("PRISM_META_EOF".into());
+        lines.push(format!("chown root:root {}", meta_tmp));
+        lines.push(format!("chmod 644 {}", meta_tmp));
+        lines.push(format!("mv -f {} {}", meta_tmp, POLKIT_META_PATH));
+    }
+    Ok(lines.join("\n"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn check_dns_polkit_rule_installed() -> bool {
+    if unsafe { libc::geteuid() == 0 } {
+        return true;
+    }
+    let Ok(username) = current_linux_username() else {
+        return false;
+    };
+    let rule_ok = fs::read_to_string(POLKIT_RULE_PATH)
+        .map(|s| {
+            s.contains("org.freedesktop.resolve1.set-dns-servers")
+                && s.contains("org.freedesktop.resolve1.set-dns-over-tls")
+                && s.contains(&format!("\"{}\"", username))
+        })
+        .unwrap_or(false);
+    let meta_ok = fs::read_to_string(POLKIT_META_PATH)
+        .map(|s| {
+            s.contains(&format!("version={}", POLKIT_RULE_VERSION))
+                && s.contains(&format!("user={}", username))
+        })
+        .unwrap_or(false);
+    if !(rule_ok || meta_ok) {
+        return false;
+    }
+    // Cross-check non-interactively: if polkit explicitly denies/prompts (rc 1 or 2),
+    // the rule was removed or invalidated. If dbus/pkcheck is unavailable (126/127), trust file/meta.
+    let pid = std::process::id().to_string();
+    for action_id in [
+        "org.freedesktop.resolve1.set-dns-servers",
+        "org.freedesktop.resolve1.set-dns-over-tls",
+    ] {
+        if matches!(
+            std::process::Command::new("pkcheck")
+                .args(["--action-id", action_id, "--process", &pid])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status(),
+            Ok(st) if matches!(st.code(), Some(1) | Some(2))
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn check_dns_polkit_rule_installed() -> bool {
+    false
+}
+
+pub fn detect_linux_privilege_status(cores: &[CoreBinaryInfo]) -> LinuxPrivilegeStatus {
+    #[cfg(target_os = "linux")]
+    {
+        let is_root = unsafe { libc::geteuid() == 0 };
+        let polkit_rule_installed = check_dns_polkit_rule_installed();
+        let cores_missing_caps: Vec<CoreBackend> = cores
+            .iter()
+            .filter(|c| c.available && !c.has_tun_privilege)
+            .map(|c| c.backend)
+            .collect();
+        let all_cores_have_caps = is_root || cores_missing_caps.is_empty();
+        let summary = if is_root {
+            "Running as root — TUN and DNS privileges are active.".into()
+        } else if all_cores_have_caps && polkit_rule_installed {
+            "All bundled cores have CAP_NET_ADMIN and DNS polkit rule is installed.".into()
+        } else if !all_cores_have_caps && !polkit_rule_installed {
+            format!(
+                "One-time setup needed: {} core(s) missing CAP_NET_ADMIN and DNS polkit rule not installed.",
+                cores_missing_caps.len()
+            )
+        } else if !all_cores_have_caps {
+            format!("{} core(s) missing CAP_NET_ADMIN.", cores_missing_caps.len())
+        } else {
+            "All cores have CAP_NET_ADMIN; install the one-time DNS polkit rule to silence Xray TUN prompts.".into()
+        };
+        LinuxPrivilegeStatus {
+            is_linux: true,
+            is_root,
+            polkit_rule_installed,
+            polkit_rule_path: POLKIT_RULE_PATH.to_string(),
+            all_cores_have_caps,
+            cores_missing_caps,
+            summary,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cores;
+        LinuxPrivilegeStatus {
+            is_linux: false,
+            is_root: false,
+            polkit_rule_installed: false,
+            polkit_rule_path: String::new(),
+            all_cores_have_caps: true,
+            cores_missing_caps: Vec::new(),
+            summary: String::new(),
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn grant_tun_capability(path: &Path) -> Result<String, String> {
+    if core_manager::check_tun_privilege(Some(path)).0 {
+        return Ok(format!("CAP_NET_ADMIN is already granted to {}", path.display()));
+    }
+    let _guard = PKEXEC_LOCK.lock().map_err(|_| "pkexec lock poisoned".to_string())?;
+    if core_manager::check_tun_privilege(Some(path)).0 {
+        return Ok(format!("CAP_NET_ADMIN is already granted to {}", path.display()));
+    }
     let status = std::process::Command::new("pkexec")
         .args([
             "setcap",
@@ -413,6 +679,78 @@ pub fn grant_tun_capability(path: &Path) -> Result<String, String> {
 #[cfg(not(target_os = "linux"))]
 pub fn grant_tun_capability(_path: &Path) -> Result<String, String> {
     Err("Automatic setcap elevation is Linux-only. On Windows run Prism as Administrator with wintun.dll beside the core executable.".into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_linux_privileges_once(
+    bins_needing_caps: &[PathBuf],
+    install_polkit: bool,
+) -> Result<String, String> {
+    if unsafe { libc::geteuid() == 0 } {
+        return Ok("Running as root — no extra setup needed.".into());
+    }
+    let _guard = PKEXEC_LOCK.lock().map_err(|_| "pkexec lock poisoned".to_string())?;
+    let missing_bins: Vec<PathBuf> = bins_needing_caps
+        .iter()
+        .filter(|p| !core_manager::check_tun_privilege(Some(p.as_path())).0)
+        .cloned()
+        .collect();
+    let need_polkit = install_polkit && !check_dns_polkit_rule_installed();
+    if missing_bins.is_empty() && !need_polkit {
+        return Ok("Linux TUN & DNS privileges are already configured (no password prompt needed).".into());
+    }
+    let username = current_linux_username()?;
+    let script = build_batch_setup_script(&missing_bins, need_polkit, &username)?;
+    let status = std::process::Command::new("pkexec")
+        .args(["sh", "-c", &script])
+        .status()
+        .map_err(|e| format!("pkexec failed: {}", e))?;
+    if status.success() {
+        Ok(format!(
+            "Linux setup complete ({} core(s) updated, DNS polkit rule {}).",
+            missing_bins.len(),
+            if need_polkit { "installed" } else { "already present" }
+        ))
+    } else {
+        Err(format!(
+            "pkexec canceled or failed ({}). No changes were left partially applied.",
+            status
+        ))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn install_linux_privileges_once(
+    _bins_needing_caps: &[PathBuf],
+    _install_polkit: bool,
+) -> Result<String, String> {
+    Err("One-time polkit & setcap setup is Linux-only.".into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn remove_linux_polkit_rule() -> Result<String, String> {
+    let _guard = PKEXEC_LOCK.lock().map_err(|_| "pkexec lock poisoned".to_string())?;
+    if !check_dns_polkit_rule_installed()
+        && !Path::new(POLKIT_RULE_PATH).exists()
+        && !Path::new(POLKIT_META_PATH).exists()
+    {
+        return Ok("DNS polkit rule is not installed.".into());
+    }
+    let script = format!("rm -f {} {}", shell_quote(POLKIT_RULE_PATH), shell_quote(POLKIT_META_PATH));
+    let status = std::process::Command::new("pkexec")
+        .args(["sh", "-c", &script])
+        .status()
+        .map_err(|e| format!("pkexec failed: {}", e))?;
+    if status.success() {
+        Ok("Removed Prism DNS polkit rule.".into())
+    } else {
+        Err(format!("pkexec canceled or failed ({}).", status))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn remove_linux_polkit_rule() -> Result<String, String> {
+    Err("Polkit rule removal is Linux-only.".into())
 }
 
 #[cfg(test)]
@@ -460,5 +798,38 @@ mod tests {
             select_release_asset(CoreBackend::Tun2Proxy, "windows", "x86_64", &t2p_assets).unwrap().1,
             "https://x/tw"
         );
+    }
+
+    #[test]
+    fn polkit_rule_content_and_username_validation() {
+        assert!(validate_linux_username("withrum").is_ok());
+        assert!(validate_linux_username("alice_dev-1.0").is_ok());
+        assert!(validate_linux_username("").is_err());
+        assert!(validate_linux_username("bad\"user").is_err());
+        assert!(validate_linux_username("a; rm -rf /").is_err());
+        assert!(validate_linux_username("user\nname").is_err());
+
+        let rule = build_polkit_rule_content("withrum").unwrap();
+        for action in RESOLVE1_ALLOWED_ACTIONS {
+            assert!(rule.contains(action), "missing action {}", action);
+        }
+        assert!(rule.contains("org.freedesktop.resolve1.set-dns-over-tls"));
+        assert!(rule.contains("subject.local"));
+        assert!(rule.contains("subject.active"));
+        assert!(rule.contains("subject.user === \"withrum\""));
+        assert!(rule.contains("polkit.Result.YES"));
+        assert!(build_polkit_rule_content("bad user").is_err());
+    }
+
+    #[test]
+    fn batch_setup_script_quotes_paths_and_installs_rule_and_meta() {
+        let bins = vec![PathBuf::from("/opt/my'apps/xray")];
+        let script = build_batch_setup_script(&bins, true, "withrum").unwrap();
+        assert!(script.starts_with("set -e\n"));
+        assert!(script.contains("setcap 'cap_net_admin,cap_net_bind_service,cap_net_raw+ep' '/opt/my'\\''apps/xray'"));
+        assert!(script.contains(POLKIT_RULE_PATH));
+        assert!(script.contains(POLKIT_META_PATH));
+        assert!(script.contains("version=2"));
+        assert!(script.contains("user=withrum"));
     }
 }
