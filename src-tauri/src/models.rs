@@ -752,6 +752,147 @@ impl Default for HttpInboundSettings {
     }
 }
 
+fn default_frag_packets() -> String {
+    "tlshello".into()
+}
+fn default_frag_length() -> String {
+    "50-100".into()
+}
+fn default_frag_delay() -> String {
+    "10-20".into()
+}
+fn default_frag_max_split() -> String {
+    "100-200".into()
+}
+fn default_noise_type() -> String {
+    "rand".into()
+}
+fn default_noise_packet() -> String {
+    "10-20".into()
+}
+fn default_noise_delay() -> String {
+    "10-16".into()
+}
+fn default_noise_reset() -> String {
+    "30-60".into()
+}
+fn default_mux_concurrency() -> i32 {
+    8
+}
+fn default_quic_handling() -> String {
+    "reject".into()
+}
+
+pub fn is_valid_xray_range(raw: &str, allow_zero: bool) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let min_allowed: u32 = if allow_zero { 0 } else { 1 };
+    if let Some((a, b)) = s.split_once('-') {
+        if b.contains('-') {
+            return false;
+        }
+        let Ok(lo) = a.trim().parse::<u32>() else {
+            return false;
+        };
+        let Ok(hi) = b.trim().parse::<u32>() else {
+            return false;
+        };
+        lo >= min_allowed && lo <= hi
+    } else if let Ok(v) = s.parse::<u32>() {
+        v >= min_allowed
+    } else {
+        false
+    }
+}
+
+pub fn is_valid_fragment_packets(raw: &str) -> bool {
+    raw.trim().eq_ignore_ascii_case("tlshello") || is_valid_xray_range(raw, false)
+}
+
+pub fn is_valid_hex(raw: &str) -> bool {
+    let s = raw.trim();
+    !s.is_empty() && s.len() % 2 == 0 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn is_valid_base64(raw: &str) -> bool {
+    use base64::Engine;
+    let s = raw.trim();
+    !s.is_empty() && base64::engine::general_purpose::STANDARD.decode(s).is_ok()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FragmentationSettings {
+    #[serde(default = "default_frag_packets")]
+    pub packets: String,
+    #[serde(default = "default_frag_length")]
+    pub length: String,
+    #[serde(default = "default_frag_delay")]
+    pub delay: String,
+    #[serde(default = "default_frag_max_split")]
+    pub max_split: String,
+}
+
+impl Default for FragmentationSettings {
+    fn default() -> Self {
+        FragmentationSettings {
+            packets: default_frag_packets(),
+            length: default_frag_length(),
+            delay: default_frag_delay(),
+            max_split: default_frag_max_split(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NoiseSettings {
+    /// `rand` | `str` | `base64` | `hex`
+    #[serde(default = "default_noise_type")]
+    pub noise_type: String,
+    #[serde(default = "default_noise_packet")]
+    pub packet: String,
+    #[serde(default = "default_noise_delay")]
+    pub delay: String,
+    #[serde(default = "default_noise_reset")]
+    pub reset: String,
+}
+
+impl Default for NoiseSettings {
+    fn default() -> Self {
+        NoiseSettings {
+            noise_type: default_noise_type(),
+            packet: default_noise_packet(),
+            delay: default_noise_delay(),
+            reset: default_noise_reset(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MultiplexerSettings {
+    #[serde(default = "default_mux_concurrency")]
+    pub concurrency: i32,
+    #[serde(default = "default_mux_concurrency")]
+    pub xudp_concurrency: i32,
+    /// `reject` | `allow` | `skip`
+    #[serde(default = "default_quic_handling")]
+    pub xudp_proxy_udp443: String,
+}
+
+impl Default for MultiplexerSettings {
+    fn default() -> Self {
+        MultiplexerSettings {
+            concurrency: default_mux_concurrency(),
+            xudp_concurrency: default_mux_concurrency(),
+            xudp_proxy_udp443: default_quic_handling(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TunnelSettings {
@@ -759,12 +900,86 @@ pub struct TunnelSettings {
     pub user_agent_preset: String,
     pub custom_user_agent: String,
     pub enable_fragmentation: bool,
+    pub fragmentation: FragmentationSettings,
+    pub enable_noises: bool,
+    pub noises: NoiseSettings,
     pub enable_multiplexer: bool,
+    pub mux: MultiplexerSettings,
     /// `auto` | `ipv4` | `ipv6`
     pub preferred_ip_type: String,
     pub allow_lan: bool,
     pub socks: SocksInboundSettings,
     pub http: HttpInboundSettings,
+}
+
+impl TunnelSettings {
+    pub fn sanitize(&mut self) {
+        let pkts = self.fragmentation.packets.trim().to_string();
+        if !is_valid_fragment_packets(&pkts) {
+            self.fragmentation.packets = default_frag_packets();
+        } else if pkts.eq_ignore_ascii_case("tlshello") {
+            self.fragmentation.packets = "tlshello".into();
+        } else {
+            self.fragmentation.packets = pkts;
+        }
+
+        let len = self.fragmentation.length.trim().to_string();
+        self.fragmentation.length = if is_valid_xray_range(&len, false) {
+            len
+        } else {
+            default_frag_length()
+        };
+
+        let delay = self.fragmentation.delay.trim().to_string();
+        self.fragmentation.delay = if is_valid_xray_range(&delay, true) {
+            delay
+        } else {
+            default_frag_delay()
+        };
+
+        let max_split = self.fragmentation.max_split.trim().to_string();
+        self.fragmentation.max_split = if max_split.is_empty() || is_valid_xray_range(&max_split, true) {
+            max_split
+        } else {
+            default_frag_max_split()
+        };
+
+        let ntype = self.noises.noise_type.trim().to_lowercase();
+        self.noises.noise_type = match ntype.as_str() {
+            "rand" | "str" | "base64" | "hex" => ntype,
+            _ => default_noise_type(),
+        };
+
+        let npacket = self.noises.packet.trim().to_string();
+        if self.noises.noise_type == "rand" && !is_valid_xray_range(&npacket, false) {
+            self.noises.packet = default_noise_packet();
+        } else {
+            self.noises.packet = npacket;
+        }
+
+        let ndelay = self.noises.delay.trim().to_string();
+        self.noises.delay = if is_valid_xray_range(&ndelay, true) {
+            ndelay
+        } else {
+            default_noise_delay()
+        };
+
+        let nreset = self.noises.reset.trim().to_string();
+        self.noises.reset = if is_valid_xray_range(&nreset, true) {
+            nreset
+        } else {
+            default_noise_reset()
+        };
+
+        self.mux.concurrency = self.mux.concurrency.clamp(-1, 1024);
+        self.mux.xudp_concurrency = self.mux.xudp_concurrency.clamp(-1, 1024);
+
+        let quic = self.mux.xudp_proxy_udp443.trim().to_lowercase();
+        self.mux.xudp_proxy_udp443 = match quic.as_str() {
+            "reject" | "allow" | "skip" => quic,
+            _ => default_quic_handling(),
+        };
+    }
 }
 
 impl Default for TunnelSettings {
@@ -773,7 +988,11 @@ impl Default for TunnelSettings {
             user_agent_preset: "default".into(),
             custom_user_agent: String::new(),
             enable_fragmentation: false,
+            fragmentation: FragmentationSettings::default(),
+            enable_noises: false,
+            noises: NoiseSettings::default(),
             enable_multiplexer: false,
+            mux: MultiplexerSettings::default(),
             preferred_ip_type: "auto".into(),
             allow_lan: false,
             socks: SocksInboundSettings::default(),

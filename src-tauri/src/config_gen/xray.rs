@@ -37,6 +37,108 @@ fn xray_log_level(level: &str) -> &'static str {
     }
 }
 
+fn build_xray_mux(mux: &MultiplexerSettings) -> Value {
+    let quic = match mux.xudp_proxy_udp443.as_str() {
+        "reject" | "allow" | "skip" => mux.xudp_proxy_udp443.as_str(),
+        _ => "reject",
+    };
+    json!({
+        "enabled": true,
+        "concurrency": mux.concurrency.clamp(-1, 1024),
+        "xudpConcurrency": mux.xudp_concurrency.clamp(-1, 1024),
+        "xudpProxyUDP443": quic
+    })
+}
+
+fn build_xray_fragment_mask(frag: &FragmentationSettings) -> Value {
+    let mut settings = Map::new();
+    let packets = frag.packets.trim();
+    settings.insert(
+        "packets".into(),
+        json!(if is_valid_fragment_packets(packets) {
+            if packets.eq_ignore_ascii_case("tlshello") { "tlshello" } else { packets }
+        } else {
+            "tlshello"
+        }),
+    );
+    let length = frag.length.trim();
+    settings.insert(
+        "length".into(),
+        json!(if is_valid_xray_range(length, false) { length } else { "50-100" }),
+    );
+    let delay = frag.delay.trim();
+    settings.insert(
+        "delay".into(),
+        json!(if is_valid_xray_range(delay, true) { delay } else { "10-20" }),
+    );
+    let max_split = frag.max_split.trim();
+    if !max_split.is_empty() && is_valid_xray_range(max_split, true) {
+        settings.insert("maxSplit".into(), json!(max_split));
+    }
+    json!({
+        "type": "fragment",
+        "settings": Value::Object(settings)
+    })
+}
+
+fn build_xray_noise_mask(noise: &NoiseSettings, warnings: &mut Vec<String>) -> Value {
+    let delay = {
+        let d = noise.delay.trim();
+        if is_valid_xray_range(d, true) { d } else { "10-16" }
+    };
+    let reset = {
+        let r = noise.reset.trim();
+        if is_valid_xray_range(r, true) { r } else { "30-60" }
+    };
+    let packet = noise.packet.trim();
+    let ntype = noise.noise_type.trim().to_lowercase();
+    let item = match ntype.as_str() {
+        "str" if !packet.is_empty() => json!({ "type": "str", "packet": packet, "delay": delay }),
+        "base64" if is_valid_base64(packet) => json!({ "type": "base64", "packet": packet, "delay": delay }),
+        "hex" if is_valid_hex(packet) => json!({ "type": "hex", "packet": packet, "delay": delay }),
+        "rand" => {
+            let rand_range = if is_valid_xray_range(packet, false) { packet } else { "10-20" };
+            json!({ "rand": rand_range, "delay": delay })
+        }
+        other => {
+            warnings.push(format!(
+                "Invalid UDP noise payload for type `{}`; fell back to random noise `10-20`.",
+                other
+            ));
+            json!({ "rand": "10-20", "delay": delay })
+        }
+    };
+    json!({
+        "type": "noise",
+        "settings": {
+            "reset": reset,
+            "noise": [item]
+        }
+    })
+}
+
+fn apply_xray_finalmask(
+    stream: &mut Map<String, Value>,
+    tunnel: &TunnelSettings,
+    preserve_existing: bool,
+    warnings: &mut Vec<String>,
+) {
+    if !tunnel.enable_fragmentation && !tunnel.enable_noises {
+        return;
+    }
+    let fm_entry = stream
+        .entry("finalmask")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Value::Object(ref mut fm) = fm_entry {
+        if tunnel.enable_fragmentation && (!preserve_existing || !fm.contains_key("tcp")) {
+            fm.insert("tcp".into(), json!([build_xray_fragment_mask(&tunnel.fragmentation)]));
+        }
+        if tunnel.enable_noises && (!preserve_existing || !fm.contains_key("udp")) {
+            fm.insert("udp".into(), json!([build_xray_noise_mask(&tunnel.noises, warnings)]));
+        }
+    }
+}
+
 fn server_allows_insecure(server: &ServerNode) -> bool {
     match &server.config {
         ProtocolConfig::Vless(v) => v.tls.insecure,
@@ -581,20 +683,10 @@ fn generate_from_raw_json(
             });
 
         if settings.tunnel.enable_multiplexer && !primary.contains_key("mux") {
-            primary.insert("mux".into(), json!({ "enabled": true, "concurrency": 8 }));
+            primary.insert("mux".into(), build_xray_mux(&settings.tunnel.mux));
         }
         if let Some(Value::Object(ref mut stream)) = primary.get_mut("streamSettings") {
-            if settings.tunnel.enable_fragmentation && !stream.contains_key("finalmask") {
-                stream.insert(
-                    "finalmask".into(),
-                    json!({
-                        "tcp": [{
-                            "type": "fragment",
-                            "settings": { "packets": "tlshello", "length": "100-200", "delay": "10-20" }
-                        }]
-                    }),
-                );
-            }
+            apply_xray_finalmask(stream, &settings.tunnel, true, &mut warnings);
             if allow_insecure && stream.get("security").and_then(|s| s.as_str()) == Some("tls") {
                 let tls_entry = stream
                     .entry("tlsSettings")
@@ -898,21 +990,17 @@ fn generate_from_structured(
     let inbounds = build_inbounds(settings);
     let xray_log = xray_log_level(&settings.log_level);
 
-    if let Value::Object(ref mut m) = proxy_outbound {
-        if settings.tunnel.enable_multiplexer {
-            m.insert("mux".into(), json!({ "enabled": true, "concurrency": 8 }));
-        }
-        if settings.tunnel.enable_fragmentation {
+    let supports_mux_and_finalmask = matches!(
+        &server.config,
+        ProtocolConfig::Vless(_) | ProtocolConfig::Trojan(_)
+    );
+    if supports_mux_and_finalmask {
+        if let Value::Object(ref mut m) = proxy_outbound {
+            if settings.tunnel.enable_multiplexer {
+                m.insert("mux".into(), build_xray_mux(&settings.tunnel.mux));
+            }
             if let Some(Value::Object(ref mut stream)) = m.get_mut("streamSettings") {
-                stream.insert(
-                    "finalmask".into(),
-                    json!({
-                        "tcp": [{
-                            "type": "fragment",
-                            "settings": { "packets": "tlshello", "length": "100-200", "delay": "10-20" }
-                        }]
-                    }),
-                );
+                apply_xray_finalmask(stream, &settings.tunnel, false, &mut warnings);
             }
         }
     }

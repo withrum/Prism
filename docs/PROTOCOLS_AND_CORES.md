@@ -111,6 +111,7 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
 * Transport mapping: `ws` → `{"type":"ws","path","headers":{"Host"},"max_early_data","early_data_header_name":"Sec-WebSocket-Protocol"}`;
   `grpc` → `{"type":"grpc","service_name"}`; Reality → `tls.reality {enabled, public_key, short_id}` + `tls.utls`.
 * `sing-box 1.14+` rule-sets: `geosite:private` is expanded inline into `domain` (`["localhost"]`) and `domain_suffix` (`local`, `localhost`, `lan`, `home.arpa`, `localdomain`, `internal`, `intranet`, `corp`, `home`) so `WPN RU-Direct` never fetches a remote `.srs` archive on startup. Remaining remote rule-sets (e.g., `geosite:cn`) use `"http_client": { "detour": "proxy" }` instead of the deprecated `download_detour`.
+* Fragmentation & Multiplexer (`sing-box`): `tunnel.enable_fragmentation` emits `tls.fragment: true` on VLESS/Trojan outbounds; `tunnel.enable_multiplexer` emits `multiplex: { "enabled": true, "protocol": "h2mux", "max_connections": <1..1024> }` on VLESS/Trojan (omitted with a warning when `tunnel.mux.concurrency < 0`). `tunnel.enable_noises` emits a warning because UDP noise injection (`finalmask.udp`) is Xray-specific.
 
 ### xray
 ```json
@@ -133,6 +134,11 @@ Network names: `tcp`, `ws` (`wsSettings`), `grpc` (`grpcSettings`), `xhttp` (`xh
 * Xray 26.11.9 `proxy/tun` (`Config` proto) has **no** `address` or `stack` fields: `gateway` carries interface CIDR prefix(es) (bare IPs like `172.19.0.2` crash at runtime with `invalid interface address`), paired with `autoSystemRoutingTable` (`["0.0.0.0/0"]`, plus `"::/0"` and `"fdfe:dcba:9876::1/126"` when `preferred_ip_type == "ipv6"`), `autoOutboundsInterface: "auto"`, and `autoSystemDnsToGateway` (included only when `enable_dns_for_tun` is `true`, omitted otherwise).
 * When `enable_dns_for_tun` is enabled on Xray TUN, Prism guarantees a `"protocol": "dns"` outbound (reusing any existing tag such as `wpn-dns-out` from `raw_json` or appending `dns-out`), inserts a default DoH `dns` block if missing, and prepends a top-priority index-`0` routing rule (`inboundTag: ["tun-in"]`, `port: "53"`, `network: "tcp,udp"`) ahead of `direct`/`geoip:private` rules so Xray's `172.19.0.2:53` DNS path probe succeeds while port-`443` DoH traffic stays unaffected.
 * Xray logs warning `This feature "nonIPQuery" and "blockTypes" is deprecated...` only when a provider-supplied `raw_json` config includes a legacy `protocol: "dns"` outbound (e.g. `settings.nonIPQuery: "skip"`); likewise `gRPC transport ... is deprecated` appears only when provider `raw_json` outbounds use `gRPC`. Prism itself does not emit `nonIPQuery`, `blockTypes`, or `gRPC` defaults.
+* Fragmentation, Noises & Multiplexer (`xray 26.11.9`):
+  - Fragmentation (`tunnel.enable_fragmentation`): emits `streamSettings.finalmask.tcp: [{ "type": "fragment", "settings": { "packets", "length", "delay", "maxSplit" } }]` (`packets` supports `"tlshello"` or positive range e.g. `"1-3"`, `length` requires min ≥ 1, `delay`/`maxSplit` allow 0; `maxSplit` omitted when empty).
+  - Noises (`tunnel.enable_noises`): emits `streamSettings.finalmask.udp: [{ "type": "noise", "settings": { "reset", "noise": [<item>] } }]` (never deprecated `freedom.settings.noises`), where `<item>` is `{ "rand", "delay" }` or `{ "type": "str"|"base64"|"hex", "packet", "delay" }`.
+  - Multiplexer (`tunnel.enable_multiplexer`): emits `mux: { "enabled": true, "concurrency": <-1..1024>, "xudpConcurrency": <-1..1024>, "xudpProxyUDP443": "reject"|"allow"|"skip" }`.
+  - Applied to `vless`/`trojan` structured outbounds (skipped on `wireguard`). For `raw_json` configs, existing provider `mux`, `finalmask.tcp`, and `finalmask.udp` entries (such as Hysteria2 `salamander`) are preserved without overwriting.
 
 ### tun2proxy
 Companion proxy core listens on `127.0.0.1:<mixed_port>`. CLI:

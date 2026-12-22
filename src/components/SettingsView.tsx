@@ -37,7 +37,10 @@ import { DEFAULT_M3_ACCENT, isValidHex, M3_PRESETS } from "../theme/material3";
 import { useAppTheme, useMotionTokens } from "../lib/motion";
 import type {
   CoreBackend,
+  FragmentationSettings,
   InboundAuthMode,
+  MultiplexerSettings,
+  NoiseSettings,
   PingDisplayMode,
   PingType,
   ProxyPingMode,
@@ -49,6 +52,46 @@ import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/Expre
 
 const INTERVAL_PRESETS = [0, 15, 30, 60, 120, 360, 720, 1440];
 const LOG_LEVELS = ["none", "error", "warn", "info", "debug"];
+
+const DEFAULT_FRAG: FragmentationSettings = {
+  packets: "tlshello",
+  length: "50-100",
+  delay: "10-20",
+  max_split: "100-200",
+};
+
+const DEFAULT_NOISES: NoiseSettings = {
+  noise_type: "rand",
+  packet: "10-20",
+  delay: "10-16",
+  reset: "30-60",
+};
+
+const DEFAULT_MUX: MultiplexerSettings = {
+  concurrency: 8,
+  xudp_concurrency: 8,
+  xudp_proxy_udp443: "reject",
+};
+
+function isValidRange(raw: string, allowZero: boolean): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  const minAllowed = allowZero ? 0 : 1;
+  const parts = s.split("-");
+  if (parts.length === 1) {
+    if (!/^\d+$/.test(parts[0])) return false;
+    return Number(parts[0]) >= minAllowed;
+  }
+  if (parts.length === 2) {
+    const a = parts[0].trim();
+    const b = parts[1].trim();
+    if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return false;
+    const lo = Number(a);
+    const hi = Number(b);
+    return lo >= minAllowed && lo <= hi;
+  }
+  return false;
+}
 
 export function SettingsView() {
   const section = usePrismStore((s) => s.settingsSection);
@@ -183,6 +226,174 @@ function SwitchRow({
         />
       </span>
     </button>
+  );
+}
+
+function SelectSettingRow({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="flex min-h-11 w-full items-center justify-between gap-3 rounded-field px-2 py-1.5 hover:bg-surface-hover">
+      <span className="text-[0.8125rem] font-medium text-ink">{label}</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="content-input h-9 w-44 shrink-0 px-3 text-[0.8125rem]"
+      >
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function TextSettingRow({
+  label,
+  value,
+  placeholder,
+  validate,
+  invalidHint,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  validate?: (v: string) => boolean;
+  invalidHint?: string;
+  onCommit: (v: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const trimmed = draft.trim();
+  const isInvalid = validate ? !validate(trimmed) : false;
+
+  const commit = () => {
+    if (isInvalid) {
+      setDraft(value);
+      return;
+    }
+    if (trimmed !== value) {
+      onCommit(trimmed);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-1 rounded-field px-2 py-1.5 hover:bg-surface-hover">
+      <div className="flex min-h-9 w-full items-center justify-between gap-3">
+        <span className="text-[0.8125rem] font-medium text-ink">{label}</span>
+        <input
+          value={draft}
+          placeholder={placeholder}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              setDraft(value);
+              e.currentTarget.blur();
+            }
+          }}
+          className={`content-input h-9 w-44 shrink-0 px-3 font-mono text-[0.8125rem] tabular-nums placeholder:text-ink-3 ${
+            isInvalid ? "!border-[var(--sem-red-fg)]" : ""
+          }`}
+        />
+      </div>
+      {isInvalid && invalidHint && (
+        <span className="self-end text-[0.6875rem] text-[var(--sem-red-fg)]">{invalidHint}</span>
+      )}
+    </div>
+  );
+}
+
+function NumberSettingRow({
+  label,
+  value,
+  min,
+  max,
+  invalidHint,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  invalidHint?: string;
+  onCommit: (v: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const parsed = Number(draft.trim());
+  const isWhole = draft.trim() !== "" && draft.trim() !== "-" && Number.isInteger(parsed);
+  const isOutOfRange = isWhole && (parsed < min || parsed > max);
+  const isInvalid = draft.trim() !== "" && draft.trim() !== "-" && (!isWhole || isOutOfRange);
+
+  const commit = (raw: string) => {
+    const t = raw.trim();
+    const n = Number(t);
+    if (t === "" || t === "-" || !Number.isFinite(n)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.min(max, Math.max(min, Math.trunc(n)));
+    setDraft(String(clamped));
+    if (clamped !== value) {
+      onCommit(clamped);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-1 rounded-field px-2 py-1.5 hover:bg-surface-hover">
+      <div className="flex min-h-9 w-full items-center justify-between gap-3">
+        <span className="text-[0.8125rem] font-medium text-ink">{label}</span>
+        <input
+          type="number"
+          min={min}
+          max={max}
+          step={1}
+          value={draft}
+          onChange={(e) => {
+            const next = e.target.value;
+            setDraft(next);
+          }}
+          onBlur={(e) => commit(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit(e.currentTarget.value);
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              setDraft(String(value));
+              e.currentTarget.blur();
+            }
+          }}
+          className={`content-input h-9 w-36 shrink-0 px-3 font-mono text-[0.8125rem] tabular-nums ${
+            isInvalid ? "!border-[var(--sem-red-fg)]" : ""
+          }`}
+        />
+      </div>
+      {isInvalid && invalidHint && (
+        <span className="self-end text-[0.6875rem] text-[var(--sem-red-fg)]">{invalidHint}</span>
+      )}
+    </div>
   );
 }
 
@@ -549,9 +760,13 @@ function TunnelSection() {
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const pushToast = usePrismStore((s) => s.pushToast);
   const { t } = useI18n();
+  const tokens = useMotionTokens();
   if (!snapshot) return null;
   const { settings } = snapshot;
   const tun = settings.tunnel;
+  const frag = tun.fragmentation ?? DEFAULT_FRAG;
+  const noises = tun.noises ?? DEFAULT_NOISES;
+  const mux = tun.mux ?? DEFAULT_MUX;
   const perApp = settings.per_app;
 
   const copyText = async (txt: string, label: string) => {
@@ -601,24 +816,229 @@ function TunnelSection() {
         )}
         <div className="border-t border-line-subtle pt-2">
           <SwitchRow
-            label={t.settings.tunnel.fragmentation}
-            hint={t.settings.tunnel.fragmentationHint}
-            checked={tun.enable_fragmentation}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_fragmentation: v } }, true)}
-          />
-          <SwitchRow
-            label={t.settings.tunnel.multiplexer}
-            hint={t.settings.tunnel.multiplexerHint}
-            checked={tun.enable_multiplexer}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_multiplexer: v } }, true)}
-          />
-          <SwitchRow
             label={t.settings.tunnel.allowLan}
             hint={t.settings.tunnel.allowLanHint}
             checked={tun.allow_lan}
             onChange={(v) => updateSettings({ tunnel: { ...tun, allow_lan: v } }, true)}
           />
         </div>
+      </section>
+
+      <section className="content-card flex shrink-0 flex-col gap-2 p-5">
+        <h3 className="mb-1 text-[0.875rem] font-semibold text-ink">{t.settings.tunnel.fragMuxTitle}</h3>
+
+        {/* Fragmentation */}
+        <SwitchRow
+          label={t.settings.tunnel.fragmentation}
+          hint={t.settings.tunnel.fragmentationHint}
+          checked={tun.enable_fragmentation}
+          onChange={(v) => updateSettings({ tunnel: { ...tun, enable_fragmentation: v } }, true)}
+        />
+        <AnimatePresence initial={false}>
+          {tun.enable_fragmentation && (
+            <motion.div
+              key="frag-panel"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={tokens.effectsFast}
+              className="overflow-hidden"
+            >
+              <div className="content-pane mb-2 flex flex-col divide-y divide-line-subtle p-1.5">
+                <SelectSettingRow
+                  label={t.settings.tunnel.fragPackets}
+                  value={frag.packets}
+                  options={[
+                    { value: "tlshello", label: "tlshello" },
+                    { value: "1-1", label: "1-1" },
+                    { value: "1-2", label: "1-2" },
+                    { value: "1-3", label: "1-3" },
+                    { value: "1-5", label: "1-5" },
+                  ]}
+                  onChange={(packets) =>
+                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, packets } } }, true)
+                  }
+                />
+                <TextSettingRow
+                  label={t.settings.tunnel.fragLength}
+                  value={frag.length}
+                  placeholder="50-100"
+                  validate={(v) => isValidRange(v, false)}
+                  invalidHint={t.settings.tunnel.invalidRange}
+                  onCommit={(length) =>
+                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, length } } }, true)
+                  }
+                />
+                <TextSettingRow
+                  label={t.settings.tunnel.fragDelay}
+                  value={frag.delay}
+                  placeholder="10-20"
+                  validate={(v) => isValidRange(v, true)}
+                  invalidHint={t.settings.tunnel.invalidRange}
+                  onCommit={(delay) =>
+                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, delay } } }, true)
+                  }
+                />
+                <TextSettingRow
+                  label={t.settings.tunnel.fragMaxSplit}
+                  value={frag.max_split}
+                  placeholder="100-200"
+                  validate={(v) => v === "" || isValidRange(v, true)}
+                  invalidHint={t.settings.tunnel.invalidRange}
+                  onCommit={(max_split) =>
+                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, max_split } } }, true)
+                  }
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Noises */}
+        <div className="border-t border-line-subtle pt-1">
+          <SwitchRow
+            label={t.settings.tunnel.noises}
+            hint={t.settings.tunnel.noisesHint}
+            checked={tun.enable_noises}
+            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_noises: v } }, true)}
+          />
+        </div>
+        <AnimatePresence initial={false}>
+          {tun.enable_noises && (
+            <motion.div
+              key="noises-panel"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={tokens.effectsFast}
+              className="overflow-hidden"
+            >
+              <div className="content-pane mb-2 flex flex-col divide-y divide-line-subtle p-1.5">
+                <SelectSettingRow
+                  label={t.settings.tunnel.noiseType}
+                  value={noises.noise_type}
+                  options={[
+                    { value: "rand", label: t.settings.tunnel.noiseTypeRand },
+                    { value: "str", label: t.settings.tunnel.noiseTypeStr },
+                    { value: "base64", label: t.settings.tunnel.noiseTypeBase64 },
+                    { value: "hex", label: t.settings.tunnel.noiseTypeHex },
+                  ]}
+                  onChange={(noise_type) => {
+                    const packet =
+                      noise_type === "rand" && !isValidRange(noises.packet, false)
+                        ? "10-20"
+                        : noises.packet;
+                    updateSettings(
+                      { tunnel: { ...tun, noises: { ...noises, noise_type, packet } } },
+                      true,
+                    );
+                  }}
+                />
+                <TextSettingRow
+                  label={
+                    noises.noise_type === "rand"
+                      ? t.settings.tunnel.noisePacketRand
+                      : t.settings.tunnel.noisePacketData
+                  }
+                  value={noises.packet}
+                  placeholder={noises.noise_type === "rand" ? "10-20" : ""}
+                  validate={(v) =>
+                    noises.noise_type === "rand" ? isValidRange(v, false) : v.length > 0
+                  }
+                  invalidHint={
+                    noises.noise_type === "rand" ? t.settings.tunnel.invalidRange : undefined
+                  }
+                  onCommit={(packet) =>
+                    updateSettings({ tunnel: { ...tun, noises: { ...noises, packet } } }, true)
+                  }
+                />
+                <TextSettingRow
+                  label={t.settings.tunnel.noiseDelay}
+                  value={noises.delay}
+                  placeholder="10-16"
+                  validate={(v) => isValidRange(v, true)}
+                  invalidHint={t.settings.tunnel.invalidRange}
+                  onCommit={(delay) =>
+                    updateSettings({ tunnel: { ...tun, noises: { ...noises, delay } } }, true)
+                  }
+                />
+                <TextSettingRow
+                  label={t.settings.tunnel.noiseReset}
+                  value={noises.reset}
+                  placeholder="30-60"
+                  validate={(v) => isValidRange(v, true)}
+                  invalidHint={t.settings.tunnel.invalidRange}
+                  onCommit={(reset) =>
+                    updateSettings({ tunnel: { ...tun, noises: { ...noises, reset } } }, true)
+                  }
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Multiplexer */}
+        <div className="border-t border-line-subtle pt-1">
+          <SwitchRow
+            label={t.settings.tunnel.multiplexer}
+            hint={t.settings.tunnel.multiplexerHint}
+            checked={tun.enable_multiplexer}
+            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_multiplexer: v } }, true)}
+          />
+        </div>
+        <AnimatePresence initial={false}>
+          {tun.enable_multiplexer && (
+            <motion.div
+              key="mux-panel"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={tokens.effectsFast}
+              className="overflow-hidden"
+            >
+              <div className="content-pane flex flex-col divide-y divide-line-subtle p-1.5">
+                <NumberSettingRow
+                  label={t.settings.tunnel.muxTcpConcurrency}
+                  value={mux.concurrency}
+                  min={-1}
+                  max={1024}
+                  invalidHint={t.settings.tunnel.invalidRangeRange}
+                  onCommit={(concurrency) =>
+                    updateSettings({ tunnel: { ...tun, mux: { ...mux, concurrency } } }, true)
+                  }
+                />
+                <NumberSettingRow
+                  label={t.settings.tunnel.muxXudpConcurrency}
+                  value={mux.xudp_concurrency}
+                  min={-1}
+                  max={1024}
+                  invalidHint={t.settings.tunnel.invalidRangeRange}
+                  onCommit={(xudp_concurrency) =>
+                    updateSettings(
+                      { tunnel: { ...tun, mux: { ...mux, xudp_concurrency } } },
+                      true,
+                    )
+                  }
+                />
+                <SelectSettingRow
+                  label={t.settings.tunnel.muxQuicHandling}
+                  value={mux.xudp_proxy_udp443}
+                  options={[
+                    { value: "reject", label: t.settings.tunnel.quicReject },
+                    { value: "allow", label: t.settings.tunnel.quicAllow },
+                    { value: "skip", label: t.settings.tunnel.quicSkip },
+                  ]}
+                  onChange={(xudp_proxy_udp443) =>
+                    updateSettings(
+                      { tunnel: { ...tun, mux: { ...mux, xudp_proxy_udp443 } } },
+                      true,
+                    )
+                  }
+                />
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
 
       <section className="content-card flex shrink-0 flex-col gap-4 p-5">

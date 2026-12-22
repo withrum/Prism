@@ -1230,4 +1230,196 @@ mod tests {
             assert_xray_valid(&xr_preview.primary_config, true);
         }
     }
+
+    #[test]
+    fn legacy_tunnel_settings_deserialize_with_new_defaults() {
+        let legacy = serde_json::json!({
+            "user_agent_preset": "happ",
+            "enable_fragmentation": true,
+            "enable_multiplexer": true,
+            "preferred_ip_type": "ipv4",
+            "allow_lan": false
+        });
+        let tun: TunnelSettings = serde_json::from_value(legacy).unwrap();
+        assert!(tun.enable_fragmentation);
+        assert!(tun.enable_multiplexer);
+        assert!(!tun.enable_noises);
+        assert_eq!(tun.fragmentation.packets, "tlshello");
+        assert_eq!(tun.fragmentation.length, "50-100");
+        assert_eq!(tun.fragmentation.delay, "10-20");
+        assert_eq!(tun.fragmentation.max_split, "100-200");
+        assert_eq!(tun.noises.noise_type, "rand");
+        assert_eq!(tun.noises.packet, "10-20");
+        assert_eq!(tun.noises.delay, "10-16");
+        assert_eq!(tun.noises.reset, "30-60");
+        assert_eq!(tun.mux.concurrency, 8);
+        assert_eq!(tun.mux.xudp_concurrency, 8);
+        assert_eq!(tun.mux.xudp_proxy_udp443, "reject");
+    }
+
+    #[test]
+    fn tunnel_settings_sanitize_clamps_and_fixes_invalid_ranges() {
+        let mut tun = TunnelSettings::default();
+        tun.fragmentation.packets = "bad".into();
+        tun.fragmentation.length = "0-100".into();
+        tun.fragmentation.delay = "20-10".into();
+        tun.fragmentation.max_split = "oops".into();
+        tun.noises.noise_type = "INVALID".into();
+        tun.noises.packet = "0-5".into();
+        tun.noises.delay = "".into();
+        tun.noises.reset = "abc".into();
+        tun.mux.concurrency = -5;
+        tun.mux.xudp_concurrency = 9999;
+        tun.mux.xudp_proxy_udp443 = "DROP".into();
+
+        tun.sanitize();
+
+        assert_eq!(tun.fragmentation.packets, "tlshello");
+        assert_eq!(tun.fragmentation.length, "50-100");
+        assert_eq!(tun.fragmentation.delay, "10-20");
+        assert_eq!(tun.fragmentation.max_split, "100-200");
+        assert_eq!(tun.noises.noise_type, "rand");
+        assert_eq!(tun.noises.packet, "10-20");
+        assert_eq!(tun.noises.delay, "10-16");
+        assert_eq!(tun.noises.reset, "30-60");
+        assert_eq!(tun.mux.concurrency, -1);
+        assert_eq!(tun.mux.xudp_concurrency, 1024);
+        assert_eq!(tun.mux.xudp_proxy_udp443, "reject");
+    }
+
+    #[test]
+    fn xray_emits_custom_fragment_noise_and_mux_fields() {
+        let vless = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@v.example.com:443?security=reality&pbk={}&sid=ab&sni=v.example.com&type=tcp#V",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let wg = parser::parse_uri(
+            &format!(
+                "wg://{}=@198.51.100.5:51820?publickey={}=&address=10.0.0.2/32#WG",
+                VALID_KEY, VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::ProxyOnly;
+        settings.tunnel.enable_fragmentation = true;
+        settings.tunnel.fragmentation = FragmentationSettings {
+            packets: "1-3".into(),
+            length: "40-80".into(),
+            delay: "5-15".into(),
+            max_split: "120-240".into(),
+        };
+        settings.tunnel.enable_noises = true;
+        settings.tunnel.noises = NoiseSettings {
+            noise_type: "rand".into(),
+            packet: "16-32".into(),
+            delay: "8-12".into(),
+            reset: "20-40".into(),
+        };
+        settings.tunnel.enable_multiplexer = true;
+        settings.tunnel.mux = MultiplexerSettings {
+            concurrency: 12,
+            xudp_concurrency: 6,
+            xudp_proxy_udp443: "allow".into(),
+        };
+
+        let pv = generate_config(&vless, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let vv: serde_json::Value = serde_json::from_str(&pv.primary_config).unwrap();
+        let ob = &vv["outbounds"][0];
+        assert_eq!(ob["mux"]["enabled"], true);
+        assert_eq!(ob["mux"]["concurrency"], 12);
+        assert_eq!(ob["mux"]["xudpConcurrency"], 6);
+        assert_eq!(ob["mux"]["xudpProxyUDP443"], "allow");
+        let frag = &ob["streamSettings"]["finalmask"]["tcp"][0];
+        assert_eq!(frag["type"], "fragment");
+        assert_eq!(frag["settings"]["packets"], "1-3");
+        assert_eq!(frag["settings"]["length"], "40-80");
+        assert_eq!(frag["settings"]["delay"], "5-15");
+        assert_eq!(frag["settings"]["maxSplit"], "120-240");
+        let noise = &ob["streamSettings"]["finalmask"]["udp"][0];
+        assert_eq!(noise["type"], "noise");
+        assert_eq!(noise["settings"]["reset"], "20-40");
+        assert_eq!(noise["settings"]["noise"][0]["rand"], "16-32");
+        assert_eq!(noise["settings"]["noise"][0]["delay"], "8-12");
+
+        // WireGuard must not receive mux or finalmask.
+        let pwg = generate_config(&wg, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let vwg: serde_json::Value = serde_json::from_str(&pwg.primary_config).unwrap();
+        assert!(vwg["outbounds"][0].get("mux").is_none());
+        assert!(vwg["outbounds"][0].get("streamSettings").is_none());
+
+        // raw_json preserves provider finalmask.udp while adding missing finalmask.tcp and mux.
+        let raw_sub = r#"[{
+            "remarks": "Raw",
+            "outbounds": [{
+                "protocol": "vless",
+                "tag": "custom-out",
+                "settings": {"vnext": [{"address": "198.51.100.42", "port": 443, "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+                "streamSettings": {
+                    "network": "tcp",
+                    "security": "tls",
+                    "tlsSettings": {"serverName": "example.com"},
+                    "finalmask": {
+                        "udp": [{"type": "noise", "settings": {"reset": "5-10", "noise": [{"type": "str", "packet": "keep"}]}}]
+                    }
+                }
+            }, {"protocol": "freedom", "tag": "direct"}]
+        }]"#;
+        let raw_node = parser::parse_text_payload(raw_sub, Some("s")).servers.into_iter().next().unwrap();
+        let praw = generate_config(&raw_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let vraw: serde_json::Value = serde_json::from_str(&praw.primary_config).unwrap();
+        let rob = &vraw["outbounds"][0];
+        assert_eq!(rob["mux"]["xudpProxyUDP443"], "allow");
+        assert_eq!(rob["streamSettings"]["finalmask"]["tcp"][0]["settings"]["maxSplit"], "120-240");
+        assert_eq!(rob["streamSettings"]["finalmask"]["udp"][0]["settings"]["noise"][0]["packet"], "keep");
+    }
+
+    #[test]
+    fn singbox_emits_fragment_and_multiplex_for_vless_and_trojan() {
+        let vless = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@v.example.com:443?security=reality&pbk={}&sid=ab&sni=v.example.com&type=tcp#V",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let trojan = parser::parse_uri(
+            "trojan://pw@t.example.com:443?security=tls&sni=t.example.com#T",
+            None,
+        )
+        .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.transport_mode = TransportMode::ProxyOnly;
+        settings.tunnel.enable_fragmentation = true;
+        settings.tunnel.enable_noises = true;
+        settings.tunnel.enable_multiplexer = true;
+        settings.tunnel.mux.concurrency = 10;
+
+        for node in [&vless, &trojan] {
+            let p = generate_config(node, &settings, None, "sec", None).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&p.primary_config).unwrap();
+            let ob = &v["outbounds"][0];
+            assert_eq!(ob["tls"]["fragment"], true);
+            assert_eq!(ob["multiplex"]["enabled"], true);
+            assert_eq!(ob["multiplex"]["protocol"], "h2mux");
+            assert_eq!(ob["multiplex"]["max_connections"], 10);
+            assert!(p.warnings.iter().any(|w| w.contains("finalmask.udp")));
+        }
+
+        settings.tunnel.mux.concurrency = -1;
+        let p_off = generate_config(&vless, &settings, None, "sec", None).unwrap();
+        let v_off: serde_json::Value = serde_json::from_str(&p_off.primary_config).unwrap();
+        assert!(v_off["outbounds"][0].get("multiplex").is_none());
+        assert!(p_off.warnings.iter().any(|w| w.contains("h2mux")));
+    }
 }

@@ -170,11 +170,38 @@ export interface HttpInboundSettings {
   password: string;
 }
 
+export type NoiseType = "rand" | "str" | "base64" | "hex";
+export type QuicMuxHandling = "reject" | "allow" | "skip";
+
+export interface FragmentationSettings {
+  packets: string;
+  length: string;
+  delay: string;
+  max_split: string;
+}
+
+export interface NoiseSettings {
+  noise_type: NoiseType | string;
+  packet: string;
+  delay: string;
+  reset: string;
+}
+
+export interface MultiplexerSettings {
+  concurrency: number;
+  xudp_concurrency: number;
+  xudp_proxy_udp443: QuicMuxHandling | string;
+}
+
 export interface TunnelSettings {
   user_agent_preset: string;
   custom_user_agent: string;
   enable_fragmentation: boolean;
+  fragmentation: FragmentationSettings;
+  enable_noises: boolean;
+  noises: NoiseSettings;
   enable_multiplexer: boolean;
+  mux: MultiplexerSettings;
   preferred_ip_type: string;
   allow_lan: boolean;
   socks: SocksInboundSettings;

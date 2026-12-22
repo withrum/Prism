@@ -78,6 +78,7 @@ fn ensure_defaults(state: &mut PersistedState) {
     if !matches!(state.settings.interface.language.as_str(), "en" | "ru") {
         state.settings.interface.language = "en".into();
     }
+    state.settings.tunnel.sanitize();
     // Auto-repair legacy Hysteria2 JSON nodes stored with empty auth before `hysteriaSettings.auth` parsing existed.
     for server in &mut state.servers {
         if server.protocol != ProtocolKind::Hysteria2

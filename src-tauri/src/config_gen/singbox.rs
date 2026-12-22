@@ -167,6 +167,18 @@ pub fn generate_with_pool(
     let mut server_domains: BTreeSet<String> = BTreeSet::new();
     let mut server_ip_cidrs: BTreeSet<String> = BTreeSet::new();
     let enable_frag = settings.tunnel.enable_fragmentation;
+    if settings.tunnel.enable_noises {
+        warnings.push(
+            "UDP noise injection (finalmask.udp) is Xray-specific and ignored by sing-box."
+                .into(),
+        );
+    }
+    if settings.tunnel.enable_multiplexer && settings.tunnel.mux.concurrency < 0 {
+        warnings.push(
+            "Negative TCP multiplexer concurrency (-1) disables sing-box h2mux."
+                .into(),
+        );
+    }
 
     let mut record_server_addr = |addr: &str| {
         let trimmed = addr.trim();
@@ -485,6 +497,19 @@ pub fn generate_with_pool(
     ))
 }
 
+fn build_singbox_multiplex(mux: &MultiplexerSettings) -> Option<Value> {
+    if mux.concurrency < 0 {
+        return None;
+    }
+    let mut obj = Map::new();
+    obj.insert("enabled".into(), json!(true));
+    obj.insert("protocol".into(), json!("h2mux"));
+    if mux.concurrency > 0 {
+        obj.insert("max_connections".into(), json!(mux.concurrency.clamp(1, 1024)));
+    }
+    Some(Value::Object(obj))
+}
+
 fn append_server_outbound(
     server: &ServerNode,
     tag: &str,
@@ -517,7 +542,9 @@ fn append_server_outbound(
                 ob.insert("transport".into(), tr);
             }
             if settings.tunnel.enable_multiplexer {
-                ob.insert("multiplex".into(), json!({ "enabled": true, "protocol": "h2mux" }));
+                if let Some(mux) = build_singbox_multiplex(&settings.tunnel.mux) {
+                    ob.insert("multiplex".into(), mux);
+                }
             }
             outbounds.push(Value::Object(ob));
         }
@@ -536,6 +563,11 @@ fn append_server_outbound(
             }
             if let Some(tr) = build_transport(&t.transport) {
                 ob.insert("transport".into(), tr);
+            }
+            if settings.tunnel.enable_multiplexer {
+                if let Some(mux) = build_singbox_multiplex(&settings.tunnel.mux) {
+                    ob.insert("multiplex".into(), mux);
+                }
             }
             outbounds.push(Value::Object(ob));
         }

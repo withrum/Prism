@@ -454,6 +454,7 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
             if tun.http.port >= 1024 {
                 s.http_port = tun.http.port;
             }
+            tun.sanitize();
             s.tunnel = tun;
             reconnect = true;
         }
