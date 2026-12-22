@@ -19,42 +19,25 @@
 
 ## Screenshots
 
-<div align="center">
-  <img src="docs/screenshots/material3-violet.png" alt="Prism — Material 3 Expressive (Violet)" width="100%" />
-  <p><sub><b>Material 3 Expressive</b> — tonal surface layering, morphing parametric shapes &amp; dynamic seed palette</sub></p>
-</div>
-
-<br />
-
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/liquid-fluid-ru.jpg" alt="Prism — Liquid Fluid (Russian UI)" width="100%" />
-      <p align="center"><sub><b>Liquid Fluid</b> — ambient aurora backdrop &amp; full RU/EN localization</sub></p>
+      <img src="docs/screenshots/material3-dark.jpg" alt="Prism — Material 3 Expressive (Dark)" width="100%" />
+      <p align="center"><sub><b>Material 3 Expressive (Dark)</b> — tonal surface layering, morphing parametric shapes &amp; dynamic color seed</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/material3-teal.png" alt="Prism — Material 3 Expressive (Teal)" width="100%" />
-      <p align="center"><sub><b>Material 3 Expressive</b> — Teal dynamic color seed</sub></p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/material3-rose.jpg" alt="Prism — Material 3 Expressive (Rose)" width="100%" />
-      <p align="center"><sub><b>Material 3 Expressive</b> — Rose dynamic color seed</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/material3-green.jpg" alt="Prism — Material 3 Expressive (Forest Green)" width="100%" />
-      <p align="center"><sub><b>Material 3 Expressive</b> — Forest dynamic color seed</sub></p>
+      <img src="docs/screenshots/material3-light.jpg" alt="Prism — Material 3 Expressive (Light)" width="100%" />
+      <p align="center"><sub><b>Material 3 Expressive (Light)</b> — high-contrast tonal elevation &amp; crisp white cards</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/material3-amber.jpg" alt="Prism — Material 3 Expressive (Amber)" width="100%" />
-      <p align="center"><sub><b>Material 3 Expressive</b> — Amber dynamic color seed</sub></p>
+      <img src="docs/screenshots/liquid-fluid-dark.jpg" alt="Prism — Liquid Fluid (Dark)" width="100%" />
+      <p align="center"><sub><b>Liquid Fluid (Dark)</b> — drifting aurora backdrop &amp; independent per-theme accent</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/material3-terracotta.jpg" alt="Prism — Material 3 Expressive (Terracotta)" width="100%" />
-      <p align="center"><sub><b>Material 3 Expressive</b> — Terracotta dynamic color seed</sub></p>
+      <img src="docs/screenshots/liquid-fluid-light.jpg" alt="Prism — Liquid Fluid (Light)" width="100%" />
+      <p align="center"><sub><b>Liquid Fluid (Light)</b> — frosted translucent glass over vibrant gradient mesh</sub></p>
     </td>
   </tr>
 </table>
