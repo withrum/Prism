@@ -892,6 +892,7 @@ export function ServersView() {
           <motion.button
             whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
             disabled={isTargetPinging || !targetPingServer}
+            title={targetPingServer?.ping_error ?? undefined}
             onClick={() => targetPingServer && pingServer(targetPingServer.id)}
             className={`flex min-h-[3rem] w-full items-center justify-center gap-2 rounded-full px-4 py-1.5 transition-opacity hover:opacity-90 disabled:opacity-40 ${
               theme === "material3"

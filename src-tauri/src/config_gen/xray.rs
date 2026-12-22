@@ -4,7 +4,7 @@
 use super::*;
 use crate::models::*;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 const PRIVATE_CIDRS: &[&str] = &[
     "10.0.0.0/8",
@@ -243,13 +243,81 @@ fn bootstrap_server_resolution(
     outbound: &mut Value,
     settings: &AppSettings,
     port: u16,
+    direct_ips: &mut BTreeSet<String>,
+    direct_domains: &mut BTreeSet<String>,
 ) {
-    if !settings.transport_mode.has_tun() || !settings.advanced.tun_enabled {
+    let raw_addr = outbound
+        .get("settings")
+        .and_then(|s| {
+            s.pointer("/vnext/0/address")
+                .or_else(|| s.pointer("/servers/0/address"))
+                .or_else(|| s.get("address"))
+        })
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let Some(host) = raw_addr else {
+        return;
+    };
+    if is_ip(&host) {
+        if !is_private_or_loopback_ip(&host) {
+            direct_ips.insert(host);
+        }
         return;
     }
-    if let Some(domain) = outbound_server_host(outbound) {
-        let ip = resolve_host_ip(&domain, port);
-        pin_server_domain(root, outbound, &domain, &ip);
+    direct_domains.insert(format!("full:{}", host));
+    if settings.transport_mode.has_tun() && settings.advanced.tun_enabled {
+        let ip = resolve_host_ip(&host, port);
+        if is_ip(&ip) && !is_private_or_loopback_ip(&ip) {
+            direct_ips.insert(ip.clone());
+        }
+        pin_server_domain(root, outbound, &host, &ip);
+    }
+}
+
+fn push_server_direct_rules(
+    prefix_rules: &mut Vec<Value>,
+    server: &ServerNode,
+    settings: &AppSettings,
+    direct_ips: &mut BTreeSet<String>,
+    direct_domains: &mut BTreeSet<String>,
+) {
+    let s_host = server.address.trim();
+    if !s_host.is_empty() {
+        if is_ip(s_host) {
+            if !is_private_or_loopback_ip(s_host) {
+                direct_ips.insert(s_host.to_string());
+            }
+        } else {
+            let full = format!("full:{}", s_host);
+            let already_tracked = direct_domains.contains(&full);
+            direct_domains.insert(full);
+            if !already_tracked
+                && settings.transport_mode.has_tun()
+                && settings.advanced.tun_enabled
+            {
+                let ip = resolve_host_ip(s_host, server.port);
+                if is_ip(&ip) && !is_private_or_loopback_ip(&ip) {
+                    direct_ips.insert(ip);
+                }
+            }
+        }
+    }
+    if !direct_ips.is_empty() {
+        let ips: Vec<&String> = direct_ips.iter().collect();
+        prefix_rules.push(json!({
+            "type": "field",
+            "ip": ips,
+            "outboundTag": "direct"
+        }));
+    }
+    if !direct_domains.is_empty() {
+        let doms: Vec<&String> = direct_domains.iter().collect();
+        prefix_rules.push(json!({
+            "type": "field",
+            "domain": doms,
+            "outboundTag": "direct"
+        }));
     }
 }
 
@@ -739,6 +807,8 @@ fn generate_from_raw_json(
         None
     };
 
+    let mut direct_ips: BTreeSet<String> = BTreeSet::new();
+    let mut direct_domains: BTreeSet<String> = BTreeSet::new();
     for ob in outbounds.iter_mut() {
         let is_proxy = ob
             .get("protocol")
@@ -753,7 +823,14 @@ fn generate_from_raw_json(
                 .and_then(|p| p.as_u64())
                 .map(|p| p as u16)
                 .unwrap_or(server.port);
-            bootstrap_server_resolution(&mut root, ob, settings, port);
+            bootstrap_server_resolution(
+                &mut root,
+                ob,
+                settings,
+                port,
+                &mut direct_ips,
+                &mut direct_domains,
+            );
         }
     }
 
@@ -846,6 +923,13 @@ fn generate_from_raw_json(
         insert_target(&mut dns_rule, dns_target);
         prefix_rules.push(Value::Object(dns_rule));
     }
+    push_server_direct_rules(
+        &mut prefix_rules,
+        server,
+        settings,
+        &mut direct_ips,
+        &mut direct_domains,
+    );
     prefix_rules.extend(extract_valid_dns_routing_rules(
         orig_routing.as_ref(),
         dns_tag.as_deref(),
@@ -1026,6 +1110,28 @@ fn generate_from_structured(
         None
     };
 
+    let mut root_map = Map::new();
+    root_map.insert("log".into(), json!({ "loglevel": xray_log }));
+    if let Some(dns) = dns_block {
+        root_map.insert("dns".into(), dns);
+    }
+    let mut direct_ips: BTreeSet<String> = BTreeSet::new();
+    let mut direct_domains: BTreeSet<String> = BTreeSet::new();
+    bootstrap_server_resolution(
+        &mut root_map,
+        &mut outbounds[0],
+        settings,
+        server.port,
+        &mut direct_ips,
+        &mut direct_domains,
+    );
+    push_server_direct_rules(
+        &mut prefix_rules,
+        server,
+        settings,
+        &mut direct_ips,
+        &mut direct_domains,
+    );
     let routing_val = build_routing(
         settings,
         routing,
@@ -1036,13 +1142,6 @@ fn generate_from_structured(
         has_geosite,
         &mut warnings,
     );
-
-    let mut root_map = Map::new();
-    root_map.insert("log".into(), json!({ "loglevel": xray_log }));
-    if let Some(dns) = dns_block {
-        root_map.insert("dns".into(), dns);
-    }
-    bootstrap_server_resolution(&mut root_map, &mut outbounds[0], settings, server.port);
     root_map.insert("stats".into(), json!({}));
     root_map.insert(
         "policy".into(),

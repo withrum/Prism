@@ -1422,4 +1422,50 @@ mod tests {
         assert!(v_off["outbounds"][0].get("multiplex").is_none());
         assert!(p_off.warnings.iter().any(|w| w.contains("h2mux")));
     }
+
+    #[test]
+    fn xray_emits_direct_bypass_rule_for_server_address() {
+        let ip_node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.77:443?security=reality&pbk={}&sid=ab&sni=example.com&type=tcp#IP",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let dom_node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@node.example.invalid:443?security=reality&pbk={}&sid=ab&sni=example.com&type=tcp#DOM",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::TunProxy;
+        settings.advanced.enable_dns_for_tun = true;
+
+        let p_ip = generate_config(&ip_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_ip: serde_json::Value = serde_json::from_str(&p_ip.primary_config).unwrap();
+        let rules_ip = v_ip["routing"]["rules"].as_array().unwrap();
+        assert_eq!(rules_ip[0]["port"], "53");
+        assert!(rules_ip.iter().any(|r| {
+            r["outboundTag"] == "direct"
+                && r["ip"].as_array().map(|a| a.iter().any(|x| x == "198.51.100.77")).unwrap_or(false)
+        }));
+
+        let p_dom = generate_config(&dom_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_dom: serde_json::Value = serde_json::from_str(&p_dom.primary_config).unwrap();
+        let rules_dom = v_dom["routing"]["rules"].as_array().unwrap();
+        assert_eq!(rules_dom[0]["port"], "53");
+        assert!(rules_dom.iter().any(|r| {
+            r["outboundTag"] == "direct"
+                && r["domain"]
+                    .as_array()
+                    .map(|a| a.iter().any(|x| x == "full:node.example.invalid"))
+                    .unwrap_or(false)
+        }));
+    }
 }

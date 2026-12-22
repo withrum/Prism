@@ -106,8 +106,8 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
 ```
 * No `sniff`/`domain_strategy` in inbounds, no `inet4_address` (removed in 1.11/1.12).
 * WireGuard is emitted as `endpoints[]` (`type: wireguard`), the `proxy` tag is the endpoint tag.
-* Server domain is resolved by the `local` DNS server; the proxy server address always routes `direct`
-  (`route.rules: {domain/ip_cidr: <server>, outbound: direct}`) to avoid loops.
+* Server domain is resolved by the `local` DNS server; the proxy server address (and, in TUN mode, the active server's resolved IP as `ip_cidr`) always routes `direct`
+  (`route.rules: {domain/ip_cidr: <server>, outbound: direct}`) to avoid loops and allow raw TCP latency probes without TLS SNI.
 * Transport mapping: `ws` → `{"type":"ws","path","headers":{"Host"},"max_early_data","early_data_header_name":"Sec-WebSocket-Protocol"}`;
   `grpc` → `{"type":"grpc","service_name"}`; Reality → `tls.reality {enabled, public_key, short_id}` + `tls.utls`.
 * `sing-box 1.14+` rule-sets: `geosite:private` is expanded inline into `domain` (`["localhost"]`) and `domain_suffix` (`local`, `localhost`, `lan`, `home.arpa`, `localdomain`, `internal`, `intranet`, `corp`, `home`) so `WPN RU-Direct` never fetches a remote `.srs` archive on startup. Remaining remote rule-sets (e.g., `geosite:cn`) use `"http_client": { "detour": "proxy" }` instead of the deprecated `download_detour`.
@@ -133,6 +133,7 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
 Network names: `tcp`, `ws` (`wsSettings`), `grpc` (`grpcSettings`), `xhttp` (`xhttpSettings`).
 * Xray 26.11.9 `proxy/tun` (`Config` proto) has **no** `address` or `stack` fields: `gateway` carries interface CIDR prefix(es) (bare IPs like `172.19.0.2` crash at runtime with `invalid interface address`), paired with `autoSystemRoutingTable` (`["0.0.0.0/0"]`, plus `"::/0"` and `"fdfe:dcba:9876::1/126"` when `preferred_ip_type == "ipv6"`), `autoOutboundsInterface: "auto"`, and `autoSystemDnsToGateway` (included only when `enable_dns_for_tun` is `true`, omitted otherwise).
 * When `enable_dns_for_tun` is enabled on Xray TUN, Prism guarantees a `"protocol": "dns"` outbound (reusing any existing tag such as `wpn-dns-out` from `raw_json` or appending `dns-out`), inserts a default DoH `dns` block if missing, and prepends a top-priority index-`0` routing rule (`inboundTag: ["tun-in"]`, `port: "53"`, `network: "tcp,udp"`) ahead of `direct`/`geoip:private` rules so Xray's `172.19.0.2:53` DNS path probe succeeds while port-`443` DoH traffic stays unaffected.
+* Prism also inserts `direct` bypass rules for proxy outbound server IP/domain addresses (`full:<domain>` and resolved IP in TUN mode) after the DNS rules so raw TCP latency probes never hairpin back through `proxy`.
 * Xray logs warning `This feature "nonIPQuery" and "blockTypes" is deprecated...` only when a provider-supplied `raw_json` config includes a legacy `protocol: "dns"` outbound (e.g. `settings.nonIPQuery: "skip"`); likewise `gRPC transport ... is deprecated` appears only when provider `raw_json` outbounds use `gRPC`. Prism itself does not emit `nonIPQuery`, `blockTypes`, or `gRPC` defaults.
 * Fragmentation, Noises & Multiplexer (`xray 26.11.9`):
   - Fragmentation (`tunnel.enable_fragmentation`): emits `streamSettings.finalmask.tcp: [{ "type": "fragment", "settings": { "packets", "length", "delay", "maxSplit" } }]` (`packets` supports `"tlshello"` or positive range e.g. `"1-3"`, `length` requires min ≥ 1, `delay`/`maxSplit` allow 0; `maxSplit` omitted when empty).

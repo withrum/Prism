@@ -1024,6 +1024,7 @@ fn resolve_active_proxy_ping_target(
     settings: &AppSettings,
     connection: &ConnectionInfo,
     server_id: Option<&str>,
+    active_server: Option<&ServerNode>,
 ) -> Option<pinger::ProxyPingTarget> {
     if connection.status != ConnectionStatus::Connected {
         return None;
@@ -1033,21 +1034,60 @@ fn resolve_active_proxy_ping_target(
             return None;
         }
     }
-    if settings.transport_mode.has_proxy() {
-        let port = settings.tunnel.socks.port.max(settings.mixed_port);
-        let auth = if settings.tunnel.socks.auth_mode != InboundAuthMode::None
-            && !settings.tunnel.socks.password.is_empty()
-        {
-            Some((
-                settings.tunnel.socks.username.clone(),
-                settings.tunnel.socks.password.clone(),
-            ))
-        } else {
-            None
-        };
-        Some(pinger::ProxyPingTarget::Socks { port, auth })
+    if !settings.transport_mode.has_proxy() {
+        return Some(pinger::ProxyPingTarget::DirectTun);
+    }
+    let socks_port = if settings.tunnel.socks.port >= 1024 {
+        settings.tunnel.socks.port
     } else {
-        Some(pinger::ProxyPingTarget::DirectTun)
+        settings.mixed_port
+    };
+    let http_port = if settings.tunnel.http.port >= 1024 {
+        settings.tunnel.http.port
+    } else {
+        settings.http_port
+    };
+    let socks_auth = if settings.tunnel.socks.auth_mode != InboundAuthMode::None
+        && !settings.tunnel.socks.username.is_empty()
+        && !settings.tunnel.socks.password.is_empty()
+    {
+        Some((
+            settings.tunnel.socks.username.clone(),
+            settings.tunnel.socks.password.clone(),
+        ))
+    } else {
+        None
+    };
+    let http_auth = if settings.tunnel.http.auth_mode != InboundAuthMode::None
+        && !settings.tunnel.http.username.is_empty()
+        && !settings.tunnel.http.password.is_empty()
+    {
+        Some((
+            settings.tunnel.http.username.clone(),
+            settings.tunnel.http.password.clone(),
+        ))
+    } else {
+        None
+    };
+    let local_core = match connection.effective_backend {
+        CoreBackend::Tun2Proxy => active_server
+            .map(config_gen::tun2proxy::paired_proxy_backend)
+            .unwrap_or(CoreBackend::SingBox),
+        other => other,
+    };
+    match local_core {
+        CoreBackend::SingBox => Some(pinger::ProxyPingTarget::Http {
+            port: socks_port,
+            auth: socks_auth,
+        }),
+        CoreBackend::Xray if settings.tunnel.http.enabled => Some(pinger::ProxyPingTarget::Http {
+            port: http_port,
+            auth: http_auth,
+        }),
+        _ => Some(pinger::ProxyPingTarget::Socks {
+            port: socks_port,
+            auth: socks_auth,
+        }),
     }
 }
 
@@ -1058,7 +1098,12 @@ pub async fn ping_server(app: AppHandle, id: String) -> Result<PingResult, Strin
         let p = st.persisted.read().await;
         let rt = st.runtime.lock().await;
         let s = p.servers.iter().find(|n| n.id == id).ok_or("Server not found")?;
-        let target = resolve_active_proxy_ping_target(&p.settings, &rt.connection, Some(id.as_str()));
+        let target = resolve_active_proxy_ping_target(
+            &p.settings,
+            &rt.connection,
+            Some(id.as_str()),
+            Some(s),
+        );
         (s.address.clone(), s.port, s.protocol, p.settings.ping.clone(), target)
     };
     let mut res = pinger::ping_server_with_settings(&host, port, proto, &ping_settings, proxy_target).await;
@@ -1100,7 +1145,15 @@ pub async fn ping_all_servers(
         } else {
             None
         };
-        let active_target = resolve_active_proxy_ping_target(&p.settings, &rt.connection, None);
+        let active_server_node = active_srv
+            .as_deref()
+            .and_then(|sid| p.servers.iter().find(|s| s.id == sid));
+        let active_target = resolve_active_proxy_ping_target(
+            &p.settings,
+            &rt.connection,
+            None,
+            active_server_node,
+        );
         (targets, p.settings.ping.clone(), active_srv, active_target)
     };
     let count = targets.len();

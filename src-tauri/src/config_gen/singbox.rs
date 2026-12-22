@@ -245,6 +245,16 @@ pub fn generate_with_pool(
         record_server_addr(&server.address);
         append_server_outbound(server, "proxy", settings, enable_frag, &mut outbounds, &mut endpoints, &mut warnings);
     }
+    if settings.transport_mode.has_tun()
+        && settings.advanced.tun_enabled
+        && !server.address.trim().is_empty()
+        && !is_ip(server.address.trim())
+    {
+        let resolved = resolve_host_ip(server.address.trim(), server.port);
+        if is_ip(&resolved) && !is_private_or_loopback_ip(&resolved) {
+            server_ip_cidrs.insert(ip_cidr(&resolved));
+        }
+    }
 
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
