@@ -70,6 +70,7 @@ pub fn run() {
             commands::add_subscription,
             commands::update_subscription,
             commands::set_subscription_hwid_override,
+            commands::set_subscription_sort,
             commands::delete_subscription,
             commands::refresh_subscription,
             commands::refresh_all_subscriptions,

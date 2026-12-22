@@ -372,6 +372,7 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
         if let Some(sg) = patch.solid_glass_fallback {
             s.solid_glass_fallback = sg;
         }
+        let clear_sub_sorts = patch.sort_field.is_some() || patch.sort_direction.is_some();
         if let Some(sf) = patch.sort_field {
             s.sort_field = sf;
         }
@@ -466,6 +467,12 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
         if let Some(mut pg) = patch.ping {
             pg.max_concurrent = pg.max_concurrent.clamp(1, 64);
             s.ping = pg;
+        }
+        if clear_sub_sorts {
+            for sub in &mut p.subscriptions {
+                sub.sort_field = None;
+                sub.sort_direction = None;
+            }
         }
     }
 
@@ -793,6 +800,8 @@ async fn add_subscription_internal(
         encrypted,
         allow_insecure,
         send_hwid_override,
+        sort_field: None,
+        sort_direction: None,
         announce: None,
         announce_url: None,
         last_updated_at: None,
@@ -880,6 +889,32 @@ pub async fn set_subscription_hwid_override(
             .find(|s| s.id == id)
             .ok_or_else(|| "Subscription not found".to_string())?;
         sub.send_hwid_override = send_hwid_override;
+    }
+    persist_emit_and_tray(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_subscription_sort(
+    app: AppHandle,
+    id: String,
+    sort_field: Option<ServerSortField>,
+    sort_direction: Option<SortDirection>,
+) -> Result<(), String> {
+    {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        let sub = p
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| "Subscription not found".to_string())?;
+        sub.sort_field = sort_field;
+        sub.sort_direction = if sort_field.is_some() {
+            Some(sort_direction.unwrap_or(SortDirection::Asc))
+        } else {
+            None
+        };
     }
     persist_emit_and_tray(&app).await;
     Ok(())
@@ -984,24 +1019,48 @@ pub async fn select_server(
     select_server_internal(&app, id, smart_select).await
 }
 
+fn resolve_active_proxy_ping_target(
+    settings: &AppSettings,
+    connection: &ConnectionInfo,
+    server_id: Option<&str>,
+) -> Option<pinger::ProxyPingTarget> {
+    if connection.status != ConnectionStatus::Connected {
+        return None;
+    }
+    if let Some(sid) = server_id {
+        if connection.server_id.as_deref() != Some(sid) {
+            return None;
+        }
+    }
+    if settings.transport_mode.has_proxy() {
+        let port = settings.tunnel.socks.port.max(settings.mixed_port);
+        let auth = if settings.tunnel.socks.auth_mode != InboundAuthMode::None
+            && !settings.tunnel.socks.password.is_empty()
+        {
+            Some((
+                settings.tunnel.socks.username.clone(),
+                settings.tunnel.socks.password.clone(),
+            ))
+        } else {
+            None
+        };
+        Some(pinger::ProxyPingTarget::Socks { port, auth })
+    } else {
+        Some(pinger::ProxyPingTarget::DirectTun)
+    }
+}
+
 #[tauri::command]
 pub async fn ping_server(app: AppHandle, id: String) -> Result<PingResult, String> {
-    let (host, port, proto, ping_settings, proxy_port) = {
+    let (host, port, proto, ping_settings, proxy_target) = {
         let st = app.state::<AppState>();
         let p = st.persisted.read().await;
         let rt = st.runtime.lock().await;
         let s = p.servers.iter().find(|n| n.id == id).ok_or("Server not found")?;
-        let pp = if rt.connection.status == ConnectionStatus::Connected
-            && rt.connection.server_id.as_deref() == Some(id.as_str())
-            && p.settings.transport_mode.has_proxy()
-        {
-            Some(p.settings.tunnel.socks.port.max(p.settings.mixed_port))
-        } else {
-            None
-        };
-        (s.address.clone(), s.port, s.protocol, p.settings.ping.clone(), pp)
+        let target = resolve_active_proxy_ping_target(&p.settings, &rt.connection, Some(id.as_str()));
+        (s.address.clone(), s.port, s.protocol, p.settings.ping.clone(), target)
     };
-    let mut res = pinger::ping_server_with_settings(&host, port, proto, &ping_settings, proxy_port).await;
+    let mut res = pinger::ping_server_with_settings(&host, port, proto, &ping_settings, proxy_target).await;
     res.id = id.clone();
     {
         let st = app.state::<AppState>();
@@ -1023,7 +1082,7 @@ pub async fn ping_all_servers(
     app: AppHandle,
     subscription_id: Option<String>,
 ) -> Result<usize, String> {
-    let (targets, ping_settings, active_srv, active_port) = {
+    let (targets, ping_settings, active_srv, active_target) = {
         let st = app.state::<AppState>();
         let p = st.persisted.read().await;
         let rt = st.runtime.lock().await;
@@ -1040,12 +1099,8 @@ pub async fn ping_all_servers(
         } else {
             None
         };
-        let active_port = if p.settings.transport_mode.has_proxy() {
-            Some(p.settings.tunnel.socks.port.max(p.settings.mixed_port))
-        } else {
-            None
-        };
-        (targets, p.settings.ping.clone(), active_srv, active_port)
+        let active_target = resolve_active_proxy_ping_target(&p.settings, &rt.connection, None);
+        (targets, p.settings.ping.clone(), active_srv, active_target)
     };
     let count = targets.len();
     let results = Arc::new(Mutex::new(Vec::with_capacity(count)));
@@ -1056,7 +1111,7 @@ pub async fn ping_all_servers(
         targets,
         ping_settings,
         active_srv,
-        active_port,
+        active_target,
         Arc::new(move |r| {
             let _ = app_cb.emit("ping-result", &r);
             let res_c = results_cb.clone();

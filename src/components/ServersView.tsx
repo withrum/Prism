@@ -41,7 +41,14 @@ import {
 } from "../lib/format";
 import { usePrismStore } from "../store/usePrismStore";
 import { useAppTheme, useMotionTokens } from "../lib/motion";
-import type { CoreBackend, ServerNode, ServerSortField, Subscription, TransportMode } from "../types/prism";
+import type {
+  CoreBackend,
+  ServerNode,
+  ServerSortField,
+  SortDirection,
+  Subscription,
+  TransportMode,
+} from "../types/prism";
 import { ConnectHeroButton } from "./ui/ConnectHeroButton";
 import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/ExpressiveShape";
 
@@ -68,6 +75,7 @@ export function ServersView() {
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const refreshSubscription = usePrismStore((s) => s.refreshSubscription);
   const deleteSubscription = usePrismStore((s) => s.deleteSubscription);
+  const setSubscriptionSort = usePrismStore((s) => s.setSubscriptionSort);
   const setAddModalOpen = usePrismStore((s) => s.setAddModalOpen);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const openConfigPreview = usePrismStore((s) => s.openConfigPreview);
@@ -121,10 +129,10 @@ export function ServersView() {
           ? t.servers.sortPing
           : t.servers.sortProtocol;
 
-  const sortServers = (list: ServerNode[]) => {
-    const dir = sortDir === "asc" ? 1 : -1;
+  const sortServers = (list: ServerNode[], field: ServerSortField, direction: SortDirection) => {
+    const dir = direction === "asc" ? 1 : -1;
     return [...list].sort((a, b) => {
-      switch (sortField) {
+      switch (field) {
         case "name":
           return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * dir;
         case "ping": {
@@ -153,10 +161,18 @@ export function ServersView() {
       (sub) => ({
         key: sub.id,
         sub,
-        items: sortServers(servers.filter((s) => s.subscription_id === sub.id && matchSearch(s))),
+        items: sortServers(
+          servers.filter((s) => s.subscription_id === sub.id && matchSearch(s)),
+          sub.sort_field ?? sortField,
+          sub.sort_direction ?? sortDir,
+        ),
       }),
     );
-    const manual = sortServers(servers.filter((s) => s.subscription_id === null && matchSearch(s)));
+    const manual = sortServers(
+      servers.filter((s) => s.subscription_id === null && matchSearch(s)),
+      sortField,
+      sortDir,
+    );
     if (manual.length > 0) groups.push({ key: "manual", sub: null, items: manual });
     return groups;
   }, [servers, subscriptions, q, sortField, sortDir]);
@@ -178,6 +194,28 @@ export function ServersView() {
   const selectedCoreInfo = cores.find((c) => c.backend === effectiveCorePreview);
   const connecting = connection.status === "connecting" || isConnecting;
 
+  const connectedServer =
+    isConnected && connection.server_id
+      ? servers.find((s) => s.id === connection.server_id) ?? null
+      : null;
+  const targetPingServer = connectedServer ?? activeServer ?? null;
+  const isTargetPinging = targetPingServer ? pingingIds.has(targetPingServer.id) : false;
+  const pingTypeLabel =
+    settings.ping.ping_type === "proxy_get"
+      ? t.settings.ping.viaProxyGet
+      : settings.ping.ping_type === "proxy_head"
+        ? t.settings.ping.viaProxyHead
+        : settings.ping.ping_type === "icmp"
+          ? t.settings.ping.icmp
+          : t.settings.ping.tcp;
+  const pingResultSuffix = targetPingServer
+    ? targetPingServer.ping_ms !== null
+      ? ` · ${targetPingServer.ping_ms}ms`
+      : targetPingServer.ping_error
+        ? " · n/a"
+        : ""
+    : "";
+
   const handleSort = (field: ServerSortField) => {
     if (sortField === field) {
       updateSettings({ sort_direction: sortDir === "asc" ? "desc" : "asc" }, true);
@@ -185,6 +223,16 @@ export function ServersView() {
       updateSettings({ sort_field: field, sort_direction: "asc" }, true);
     }
     setListMenuOpen(false);
+  };
+
+  const handleSubSort = (sub: Subscription, field: ServerSortField) => {
+    if (sub.sort_field === field) {
+      const nextDir: SortDirection = (sub.sort_direction ?? sortDir) === "asc" ? "desc" : "asc";
+      void setSubscriptionSort(sub.id, field, nextDir);
+    } else {
+      void setSubscriptionSort(sub.id, field, "asc");
+    }
+    setSubMenuId(null);
   };
 
   const handleRefreshSub = async (id: string) => {
@@ -354,7 +402,12 @@ export function ServersView() {
               const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
 
               return (
-                <div key={key} className="content-card flex shrink-0 flex-col overflow-hidden">
+                <div
+                  key={key}
+                  className={`content-card relative flex shrink-0 flex-col ${
+                    sub && subMenuId === sub.id ? "z-30" : ""
+                  }`}
+                >
                   {/* Subscription header */}
                   <div className="flex items-start justify-between gap-2 px-4 py-3">
                     <button
@@ -391,6 +444,15 @@ export function ServersView() {
                             <span>
                               {t.servers.autoUpdate}: {formatInterval(settings.auto_update_interval_minutes, t.servers.off)}
                             </span>
+                            {sub.sort_field && (
+                              <>
+                                <span>·</span>
+                                <span className="text-ink-2">
+                                  {sortLabel(sub.sort_field)}{" "}
+                                  {(sub.sort_direction ?? sortDir) === "asc" ? "↑" : "↓"}
+                                </span>
+                              </>
+                            )}
                           </div>
                         )}
                       </div>
@@ -435,8 +497,51 @@ export function ServersView() {
                                 animate={{ opacity: 1, y: 0, scale: 1 }}
                                 exit={{ opacity: 0, y: 4, scale: 0.96 }}
                                 transition={tokens.effectsFast}
-                                className="prism-surface-floating absolute right-0 top-11 z-40 flex w-44 flex-col rounded-row p-1.5"
+                                className="prism-surface-floating absolute right-0 top-11 z-40 flex w-52 flex-col rounded-card p-1.5"
                               >
+                                <div className="flex items-center justify-between px-2.5 py-1">
+                                  <span className="text-[0.6875rem] font-medium text-ink-3">
+                                    {t.servers.sortBy}
+                                  </span>
+                                  {sub.sort_field && (
+                                    <button
+                                      onClick={() => {
+                                        void setSubscriptionSort(sub.id, null, null);
+                                        setSubMenuId(null);
+                                      }}
+                                      className="text-[0.625rem] font-medium text-accent hover:underline"
+                                    >
+                                      {t.servers.sortResetGlobal}
+                                    </button>
+                                  )}
+                                </div>
+                                {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => {
+                                  const effectiveField = sub.sort_field ?? sortField;
+                                  const effectiveDir = sub.sort_direction ?? sortDir;
+                                  const active = effectiveField === f;
+                                  return (
+                                    <button
+                                      key={f}
+                                      onClick={() => handleSubSort(sub, f)}
+                                      className={`relative flex h-9 items-center justify-between overflow-hidden rounded-lg px-2.5 text-[0.75rem] transition-colors ${
+                                        active
+                                          ? "text-[var(--accent-on-soft)]"
+                                          : "text-ink hover:bg-surface-hover"
+                                      }`}
+                                    >
+                                      {active && (
+                                        <span className="absolute inset-0 rounded-lg bg-accent-soft" />
+                                      )}
+                                      <span className="relative z-10">{sortLabel(f)}</span>
+                                      {active && (
+                                        <span className="relative z-10 text-[0.6875rem] font-semibold">
+                                          {effectiveDir === "asc" ? "↑" : "↓"}
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                                <div className="my-1 h-px bg-line-subtle" />
                                 <button
                                   onClick={() => {
                                     setSubMenuId(null);
@@ -786,20 +891,26 @@ export function ServersView() {
         <div className="flex w-full min-w-0 shrink-0 flex-col gap-2.5">
           <motion.button
             whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
-            disabled={isPingingAll || servers.length === 0}
-            onClick={() => pingAll(null)}
-            className={`flex h-11 w-full items-center justify-center gap-2 rounded-full text-[0.8125rem] font-semibold transition-opacity hover:opacity-90 disabled:opacity-40 ${
+            disabled={isTargetPinging || !targetPingServer}
+            onClick={() => targetPingServer && pingServer(targetPingServer.id)}
+            className={`flex min-h-[3rem] w-full items-center justify-center gap-2 rounded-full px-4 py-1.5 transition-opacity hover:opacity-90 disabled:opacity-40 ${
               theme === "material3"
                 ? "bg-[var(--primary-container)] text-[var(--on-primary-container)]"
                 : "border border-accent-border bg-accent-soft text-ink"
             }`}
           >
-            {isPingingAll ? (
+            {isTargetPinging ? (
               <ExpressiveLoader size={16} />
             ) : (
-              <Activity className="h-4 w-4" strokeWidth={2} />
+              <Activity className="h-4 w-4 shrink-0" strokeWidth={2} />
             )}
-            <span>{t.servers.pingTest}</span>
+            <span className="flex flex-col items-center leading-tight">
+              <span className="text-[0.8125rem] font-semibold">{t.servers.pingTest}</span>
+              <span className="text-[0.625rem] font-medium opacity-75">
+                {pingTypeLabel}
+                {pingResultSuffix}
+              </span>
+            </span>
           </motion.button>
 
           <div className="flex items-center justify-between rounded-row border border-line-subtle bg-surface-pane px-3 py-2 font-mono text-[0.6875rem] tabular-nums">

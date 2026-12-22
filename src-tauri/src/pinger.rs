@@ -78,19 +78,34 @@ fn parse_icmp_ms(output: &str) -> Option<u32> {
     None
 }
 
+#[derive(Debug, Clone)]
+pub enum ProxyPingTarget {
+    Socks {
+        port: u16,
+        auth: Option<(String, String)>,
+    },
+    DirectTun,
+}
+
 pub async fn probe_via_proxy(
     test_url: &str,
-    socks_port: u16,
+    target: &ProxyPingTarget,
     method: PingType,
     mode: ProxyPingMode,
 ) -> Result<u32, String> {
-    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", socks_port))
-        .map_err(|e| e.to_string())?;
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(5));
+    builder = match target {
+        ProxyPingTarget::Socks { port, auth } => {
+            let mut proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", port))
+                .map_err(|e| e.to_string())?;
+            if let Some((user, pass)) = auth {
+                proxy = proxy.basic_auth(user, pass);
+            }
+            builder.proxy(proxy)
+        }
+        ProxyPingTarget::DirectTun => builder.no_proxy(),
+    };
+    let client = builder.build().map_err(|e| e.to_string())?;
 
     let send_once = || async {
         let start = Instant::now();
@@ -133,14 +148,14 @@ pub async fn ping_server_with_settings(
     port: u16,
     protocol: ProtocolKind,
     ping_settings: &PingSettings,
-    active_proxy_port: Option<u16>,
+    active_proxy_target: Option<ProxyPingTarget>,
 ) -> PingResult {
     let (res, method) = match ping_settings.ping_type {
         PingType::Icmp => (probe_icmp(host).await, "icmp"),
         PingType::ProxyGet => {
-            if let Some(p) = active_proxy_port {
+            if let Some(target) = active_proxy_target.as_ref() {
                 (
-                    probe_via_proxy(&ping_settings.test_url, p, PingType::ProxyGet, ping_settings.proxy_mode).await,
+                    probe_via_proxy(&ping_settings.test_url, target, PingType::ProxyGet, ping_settings.proxy_mode).await,
                     "proxy_get",
                 )
             } else {
@@ -149,9 +164,9 @@ pub async fn ping_server_with_settings(
             }
         }
         PingType::ProxyHead => {
-            if let Some(p) = active_proxy_port {
+            if let Some(target) = active_proxy_target.as_ref() {
                 (
-                    probe_via_proxy(&ping_settings.test_url, p, PingType::ProxyHead, ping_settings.proxy_mode).await,
+                    probe_via_proxy(&ping_settings.test_url, target, PingType::ProxyHead, ping_settings.proxy_mode).await,
                     "proxy_head",
                 )
             } else {
@@ -187,7 +202,7 @@ pub async fn ping_batch_with_settings(
     targets: Vec<(String, String, u16, ProtocolKind)>,
     ping_settings: PingSettings,
     active_server_id: Option<String>,
-    active_proxy_port: Option<u16>,
+    active_proxy_target: Option<ProxyPingTarget>,
     on_result: PingCallback,
 ) {
     let limit = ping_settings.max_concurrent.clamp(1, 64);
@@ -197,14 +212,14 @@ pub async fn ping_batch_with_settings(
         let sem = sem.clone();
         let cb = on_result.clone();
         let ps = ping_settings.clone();
-        let proxy_port = if active_server_id.as_deref() == Some(id.as_str()) {
-            active_proxy_port
+        let proxy_target = if active_server_id.as_deref() == Some(id.as_str()) {
+            active_proxy_target.clone()
         } else {
             None
         };
         handles.push(tokio::spawn(async move {
             let _permit = sem.acquire().await;
-            let mut r = ping_server_with_settings(&host, port, proto, &ps, proxy_port).await;
+            let mut r = ping_server_with_settings(&host, port, proto, &ps, proxy_target).await;
             r.id = id;
             cb(r);
         }));
@@ -254,6 +269,41 @@ mod tests {
         let res = ping_server_with_settings("127.0.0.1", port, ProtocolKind::Vless, &ps, None).await;
         assert!(res.ping_ms.is_some());
         assert_eq!(res.ping_method.as_deref(), Some("tcp"));
+    }
+
+    #[tokio::test]
+    async fn direct_tun_proxy_get_and_head_report_real_method() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (ping_type, expected_method, expected_verb) in [
+            (PingType::ProxyGet, "proxy_get", "GET "),
+            (PingType::ProxyHead, "proxy_head", "HEAD "),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let n = s.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with(expected_verb), "expected {}, got {}", expected_verb, req);
+                let resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+                s.write_all(resp.as_bytes()).await.unwrap();
+            });
+            let mut ps = PingSettings::default();
+            ps.ping_type = ping_type;
+            ps.test_url = format!("http://127.0.0.1:{}/generate_204", port);
+            let res = ping_server_with_settings(
+                "127.0.0.1",
+                port,
+                ProtocolKind::Vless,
+                &ps,
+                Some(ProxyPingTarget::DirectTun),
+            )
+            .await;
+            server.await.unwrap();
+            assert!(res.ping_ms.is_some(), "error: {:?}", res.ping_error);
+            assert_eq!(res.ping_method.as_deref(), Some(expected_method));
+        }
     }
 
     #[tokio::test]

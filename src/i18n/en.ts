@@ -31,6 +31,7 @@ export const en = {
     pingAll: "Ping all servers",
     listOptions: "List options",
     sortBy: "Sort by",
+    sortResetGlobal: "Global",
     sortAdded: "Added",
     sortName: "Name",
     sortPing: "Ping",

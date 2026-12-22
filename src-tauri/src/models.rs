@@ -422,6 +422,10 @@ pub struct Subscription {
     #[serde(default)]
     pub send_hwid_override: Option<bool>,
     #[serde(default)]
+    pub sort_field: Option<ServerSortField>,
+    #[serde(default)]
+    pub sort_direction: Option<SortDirection>,
+    #[serde(default)]
     pub announce: Option<String>,
     #[serde(default)]
     pub announce_url: Option<String>,

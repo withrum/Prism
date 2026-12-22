@@ -33,6 +33,7 @@ export const ru: TranslationDict = {
     pingAll: "Пинг всех серверов",
     listOptions: "Параметры списка",
     sortBy: "Сортировка",
+    sortResetGlobal: "Общая",
     sortAdded: "По добавлению",
     sortName: "По имени",
     sortPing: "По пингу",

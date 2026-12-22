@@ -12,7 +12,9 @@ import type {
   LogEntry,
   PingResult,
   RoutingProfile,
+  ServerSortField,
   SettingsPatch,
+  SortDirection,
   SystemAboutInfo,
   TrafficTick,
 } from "../types/prism";
@@ -57,6 +59,11 @@ export const api = {
     }),
   setSubscriptionHwidOverride: (id: string, sendHwidOverride: boolean | null) =>
     invoke<void>("set_subscription_hwid_override", { id, sendHwidOverride }),
+  setSubscriptionSort: (
+    id: string,
+    sortField: ServerSortField | null,
+    sortDirection: SortDirection | null,
+  ) => invoke<void>("set_subscription_sort", { id, sortField, sortDirection }),
   deleteSubscription: (id: string) => invoke<void>("delete_subscription", { id }),
   refreshSubscription: (id: string) => invoke<ImportReport>("refresh_subscription", { id }),
   refreshAllSubscriptions: () => invoke<number>("refresh_all_subscriptions"),

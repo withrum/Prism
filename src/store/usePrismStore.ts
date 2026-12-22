@@ -8,8 +8,10 @@ import type {
   CoreBackend,
   CoreDownloadProgress,
   LogEntry,
+  ServerSortField,
   SettingsPatch,
   SettingsSection,
+  SortDirection,
   ToastMessage,
   TrafficTick,
 } from "../types/prism";
@@ -111,6 +113,11 @@ interface PrismStore {
     opts?: { hideSettings?: boolean; encrypted?: boolean; allowInsecure?: boolean },
   ) => Promise<void>;
   setSubscriptionHwidOverride: (id: string, sendHwidOverride: boolean | null) => Promise<void>;
+  setSubscriptionSort: (
+    id: string,
+    sortField: ServerSortField | null,
+    sortDirection: SortDirection | null,
+  ) => Promise<void>;
   regenerateHwid: () => Promise<boolean>;
   resetHwid: () => Promise<boolean>;
   deleteSubscription: (id: string) => Promise<void>;
@@ -438,6 +445,14 @@ export const usePrismStore = create<PrismStore>((set, get) => {
     setSubscriptionHwidOverride: async (id, sendHwidOverride) => {
       try {
         await api.setSubscriptionHwidOverride(id, sendHwidOverride);
+      } catch (e) {
+        get().pushToast("error", String(e));
+      }
+    },
+
+    setSubscriptionSort: async (id, sortField, sortDirection) => {
+      try {
+        await api.setSubscriptionSort(id, sortField, sortDirection);
       } catch (e) {
         get().pushToast("error", String(e));
       }

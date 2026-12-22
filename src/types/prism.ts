@@ -96,6 +96,8 @@ export interface Subscription {
   encrypted: boolean;
   allow_insecure: boolean;
   send_hwid_override?: boolean | null;
+  sort_field?: ServerSortField | null;
+  sort_direction?: SortDirection | null;
   announce: string | null;
   announce_url: string | null;
   last_updated_at: number | null;
