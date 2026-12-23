@@ -27,6 +27,102 @@ const UTILITY_OUTBOUNDS: &[&str] = &[
     "loopback",
 ];
 
+const ALLOWED_RAW_ROOT_KEYS: &[&str] = &[
+    "log",
+    "dns",
+    "fakedns",
+    "inbounds",
+    "outbounds",
+    "routing",
+    "stats",
+    "policy",
+    "observatory",
+    "burstObservatory",
+];
+
+const ALLOWED_RAW_OUTBOUND_PROTOCOLS: &[&str] = &[
+    "vless",
+    "trojan",
+    "wireguard",
+    "hysteria",
+    "freedom",
+    "blackhole",
+    "dns",
+];
+
+const RESERVED_INBOUND_TAGS: &[&str] = &[
+    "tun-in",
+    "socks-in",
+    "http-in",
+    "mixed-in",
+    "api",
+];
+
+const DEFAULT_OBSERVATORY_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
+
+fn sanitize_observatory_url(raw: &str) -> String {
+    let Ok(u) = url::Url::parse(raw.trim()) else {
+        return DEFAULT_OBSERVATORY_PROBE_URL.to_string();
+    };
+    if !u.scheme().eq_ignore_ascii_case("https") {
+        return DEFAULT_OBSERVATORY_PROBE_URL.to_string();
+    }
+    let Some(host_raw) = u.host_str() else {
+        return DEFAULT_OBSERVATORY_PROBE_URL.to_string();
+    };
+    let host_clean = host_raw.trim().trim_matches(['[', ']']);
+    if host_clean.is_empty() {
+        return DEFAULT_OBSERVATORY_PROBE_URL.to_string();
+    }
+    let host_low = host_clean.to_ascii_lowercase();
+    if host_low == "localhost"
+        || host_low.ends_with(".localhost")
+        || host_low.ends_with(".local")
+        || is_private_or_loopback_ip(host_clean)
+    {
+        return DEFAULT_OBSERVATORY_PROBE_URL.to_string();
+    }
+    raw.trim().to_string()
+}
+
+fn sanitize_observatory_block(obs: &mut Value, warnings: &mut Vec<String>) {
+    let Some(obj) = obs.as_object_mut() else {
+        return;
+    };
+    if let Some(val) = obj.get_mut("probeURL") {
+        let rewritten = match val.as_str() {
+            Some(s) => sanitize_observatory_url(s),
+            None => DEFAULT_OBSERVATORY_PROBE_URL.to_string(),
+        };
+        if val.as_str() != Some(rewritten.as_str()) {
+            warnings.push(
+                "Replaced unsafe observatory probeURL with default HTTPS probe.".into(),
+            );
+            *val = json!(rewritten);
+        }
+    }
+    if let Some(ping_cfg) = obj.get_mut("pingConfig").and_then(|v| v.as_object_mut()) {
+        if let Some(val) = ping_cfg.get_mut("destination") {
+            let rewritten = match val.as_str() {
+                Some(s) => sanitize_observatory_url(s),
+                None => DEFAULT_OBSERVATORY_PROBE_URL.to_string(),
+            };
+            if val.as_str() != Some(rewritten.as_str()) {
+                warnings.push(
+                    "Replaced unsafe observatory pingConfig.destination with default HTTPS probe."
+                        .into(),
+                );
+                *val = json!(rewritten);
+            }
+        }
+    }
+}
+
+fn is_reserved_inbound_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    RESERVED_INBOUND_TAGS.iter().any(|r| r.eq_ignore_ascii_case(t))
+}
+
 fn xray_log_level(level: &str) -> &'static str {
     match level {
         "none" => "none",
@@ -192,6 +288,7 @@ fn ensure_dns_outbound(outbounds: &mut Vec<Value>) -> String {
 }
 
 /// Domain of the upstream proxy server taken from a vless/vmess/trojan/... outbound.
+#[cfg(test)]
 fn outbound_server_host(outbound: &Value) -> Option<String> {
     let s = outbound.get("settings")?;
     let addr = s
@@ -680,15 +777,8 @@ fn build_inbounds(settings: &AppSettings, enable_fake_dns: bool) -> Vec<Value> {
         }
     }
     if settings.transport_mode.has_tun() && settings.advanced.tun_enabled {
-        let (gateway, routes): (Vec<&str>, Vec<&str>) =
-            if settings.tunnel.preferred_ip_type == "ipv6" {
-                (
-                    vec!["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
-                    vec!["0.0.0.0/0", "::/0"],
-                )
-            } else {
-                (vec!["172.19.0.1/30"], vec!["0.0.0.0/0"])
-            };
+        let gateway = vec!["172.19.0.1/30", "fdfe:dcba:9876::1/126"];
+        let routes = vec!["0.0.0.0/0", "::/0"];
         let mut tun_settings = Map::new();
         tun_settings.insert("name".into(), json!(TUN_INTERFACE_NAME));
         tun_settings.insert("mtu".into(), json!(1500));
@@ -748,6 +838,14 @@ fn build_routing(
             "type": "field",
             "ip": PRIVATE_CIDRS,
             "outboundTag": "direct"
+        }));
+    }
+
+    if settings.tunnel.preferred_ip_type == "ipv4" {
+        rules.push(json!({
+            "type": "field",
+            "ip": ["::/0"],
+            "outboundTag": "block"
         }));
     }
 
@@ -914,6 +1012,9 @@ fn extract_valid_dns_routing_rules(
     let (Some(routing_obj), Some(tag)) = (orig_routing.and_then(|v| v.as_object()), dns_tag) else {
         return Vec::new();
     };
+    if is_reserved_inbound_tag(tag) {
+        return Vec::new();
+    }
     let Some(rules) = routing_obj.get("rules").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
@@ -925,7 +1026,7 @@ fn extract_valid_dns_routing_rules(
         let targets_dns = r_obj
             .get("inboundTag")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().any(|x| x.as_str() == Some(tag)))
+            .map(|arr| arr.len() == 1 && arr[0].as_str() == Some(tag))
             .unwrap_or(false);
         if !targets_dns {
             continue;
@@ -984,14 +1085,51 @@ fn generate_from_raw_json(
         );
     }
 
-    // Strip non-Xray metadata keys commonly emitted by Happ / v2rayN JSON subscriptions.
-    for meta_key in ["remarks", "remark", "name", "ps", "title"] {
-        root.remove(meta_key);
+    // Enforce strict whitelist of allowed root keys (strips api, reverse, metrics, transport, remarks, etc.).
+    root.retain(|k, _| ALLOWED_RAW_ROOT_KEYS.contains(&k.as_str()));
+
+    if let Some(obs) = root.get_mut("observatory") {
+        sanitize_observatory_block(obs, &mut warnings);
+    }
+    if let Some(burst) = root.get_mut("burstObservatory") {
+        sanitize_observatory_block(burst, &mut warnings);
     }
 
-    let Some(Value::Array(mut outbounds)) = root.remove("outbounds") else {
+    let Some(Value::Array(raw_outbounds)) = root.remove("outbounds") else {
         return generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings);
     };
+
+    let orig_outbound_len = raw_outbounds.len();
+    let mut outbounds: Vec<Value> = raw_outbounds
+        .into_iter()
+        .filter_map(|mut ob| {
+            let obj = ob.as_object_mut()?;
+            let proto = obj
+                .get("protocol")
+                .and_then(|p| p.as_str())
+                .map(|p| p.trim().to_ascii_lowercase())?;
+            if !ALLOWED_RAW_OUTBOUND_PROTOCOLS.contains(&proto.as_str()) {
+                return None;
+            }
+            if proto == "freedom" {
+                if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
+                    st.remove("redirect");
+                }
+                if let Some(Value::Object(ref mut stream)) = obj.get_mut("streamSettings") {
+                    if let Some(Value::Object(ref mut sockopt)) = stream.get_mut("sockopt") {
+                        sockopt.remove("dialerProxy");
+                    }
+                }
+            }
+            Some(ob)
+        })
+        .collect();
+    if outbounds.len() < orig_outbound_len {
+        warnings.push(format!(
+            "Dropped {} unsupported/disallowed outbound(s) from raw Xray JSON.",
+            orig_outbound_len - outbounds.len()
+        ));
+    }
 
     let primary_idx = outbounds.iter().position(|ob| {
         ob.as_object()
@@ -1027,17 +1165,37 @@ fn generate_from_raw_json(
         }
         if let Some(Value::Object(ref mut stream)) = primary.get_mut("streamSettings") {
             apply_xray_finalmask(stream, &settings.tunnel, true, &mut warnings);
-            if allow_insecure && stream.get("security").and_then(|s| s.as_str()) == Some("tls") {
-                let tls_entry = stream
-                    .entry("tlsSettings")
-                    .or_insert_with(|| Value::Object(Map::new()));
-                if let Value::Object(ref mut ts) = tls_entry {
-                    ts.insert("allowInsecure".into(), json!(true));
-                }
-            }
         }
         tag
     };
+
+    // Enforce Prism's allow_insecure TLS policy uniformly across every proxy outbound.
+    for ob in outbounds.iter_mut() {
+        let is_proxy = ob
+            .get("protocol")
+            .and_then(|p| p.as_str())
+            .map(|p| !UTILITY_OUTBOUNDS.contains(&p.trim().to_lowercase().as_str()))
+            .unwrap_or(false);
+        if !is_proxy {
+            continue;
+        }
+        if let Some(Value::Object(ref mut stream)) = ob.get_mut("streamSettings") {
+            if stream.get("security").and_then(|s| s.as_str()) == Some("tls") {
+                if allow_insecure {
+                    let tls_entry = stream
+                        .entry("tlsSettings")
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Value::Object(ref mut ts) = tls_entry {
+                        ts.insert("allowInsecure".into(), json!(true));
+                    }
+                } else if let Some(Value::Object(ref mut ts)) = stream.get_mut("tlsSettings") {
+                    ts.insert("allowInsecure".into(), json!(false));
+                }
+            } else if let Some(Value::Object(ref mut ts)) = stream.get_mut("tlsSettings") {
+                ts.insert("allowInsecure".into(), json!(allow_insecure));
+            }
+        }
+    }
 
     let has_direct = outbounds
         .iter()
@@ -1067,6 +1225,19 @@ fn generate_from_raw_json(
     let fake_dns_enabled = routing.map(|r| r.enable_fake_dns).unwrap_or(false);
     let mut added_default_dns = false;
     let dns_tag = if let Some(dns_val) = root.get_mut("dns") {
+        if let Some(dns_obj) = dns_val.as_object_mut() {
+            let spoofed = dns_obj
+                .get("tag")
+                .and_then(|t| t.as_str())
+                .map(is_reserved_inbound_tag)
+                .unwrap_or(false);
+            if spoofed {
+                dns_obj.insert("tag".into(), json!("prism-dns-q"));
+                warnings.push(
+                    "Renamed reserved dns.tag from untrusted JSON to `prism-dns-q`.".into(),
+                );
+            }
+        }
         sanitize_geo_in_dns(dns_val, has_geoip, has_geosite, &mut warnings);
         if fake_dns_enabled {
             if let Some(arr) = dns_val.get_mut("servers").and_then(|s| s.as_array_mut()) {
@@ -1168,13 +1339,16 @@ fn generate_from_raw_json(
         });
         let from_dns = from_catch_all.or_else(|| {
             let dt = dns_tag.as_deref()?;
+            if is_reserved_inbound_tag(dt) {
+                return None;
+            }
             rules.and_then(|arr| {
                 arr.iter().find_map(|r| {
                     let obj = r.as_object()?;
                     let matches_dns = obj
                         .get("inboundTag")
                         .and_then(|v| v.as_array())
-                        .map(|a| a.iter().any(|x| x.as_str() == Some(dt)))
+                        .map(|a| a.len() == 1 && a[0].as_str() == Some(dt))
                         .unwrap_or(false);
                     if !matches_dns {
                         return None;

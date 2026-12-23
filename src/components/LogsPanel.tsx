@@ -54,6 +54,7 @@ export function LogsPanel() {
     snapshot?.settings.routing_enabled,
     snapshot?.settings.active_routing_id,
     snapshot?.settings.log_level,
+    snapshot?.settings.privacy_mode,
     snapshot?.servers.length,
   ]);
 
@@ -99,7 +100,11 @@ export function LogsPanel() {
 
   const copyConfig = async () => {
     if (!config) return;
-    await writeText(config.primary_config);
+    const text = config.primary_config.replace(
+      /([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/gi,
+      "$1***$3",
+    );
+    await writeText(text);
     pushToast("success", t.logs.configCopied);
   };
 

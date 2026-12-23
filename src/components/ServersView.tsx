@@ -670,8 +670,20 @@ export function ServersView() {
                                           </span>
                                         )}
                                       </div>
-                                      <div className="truncate font-mono text-[0.6875rem] text-ink-3">
-                                        {protocolTag(srv)}
+                                      <div className="flex min-w-0 items-center gap-1.5 font-mono text-[0.6875rem] text-ink-3">
+                                        <span className="truncate">{protocolTag(srv)}</span>
+                                        {((srv.config.kind === "vless" || srv.config.kind === "trojan")
+                                          ? srv.config.tls.insecure
+                                          : srv.config.kind === "hysteria2"
+                                            ? srv.config.insecure
+                                            : false) && (
+                                          <span
+                                            title={t.servers.insecureTlsHint}
+                                            className="badge-warn shrink-0 rounded px-1 py-0.2 font-sans text-[0.5625rem] font-semibold tracking-wide"
+                                          >
+                                            INSECURE
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
                                   </div>

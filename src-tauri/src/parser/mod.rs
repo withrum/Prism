@@ -113,6 +113,39 @@ impl RawUri {
     }
 }
 
+/// Validate that a host string is either a valid IP address or a safe RFC-1123 domain name
+/// (never empty, never >253 bytes, never starts with `-`, no whitespace/control chars).
+pub fn is_valid_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.starts_with('-') {
+        return false;
+    }
+    if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.contains("..") {
+        return false;
+    }
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return false;
+        }
+        if !label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn split_uri(input: &str) -> Result<RawUri, String> {
     let input = input.trim();
     let (scheme, rest) = input.split_once("://").ok_or("missing scheme")?;
@@ -155,10 +188,14 @@ pub fn split_uri(input: &str) -> Result<RawUri, String> {
             None => (percent_decode(p), String::new()),
         })
         .collect();
+    let decoded_host = percent_decode(&host);
+    if !is_valid_host(&decoded_host) {
+        return Err("invalid host".into());
+    }
     Ok(RawUri {
         scheme: scheme.to_lowercase(),
         userinfo,
-        host: percent_decode(&host),
+        host: decoded_host,
         port,
         port_spec,
         query,
@@ -501,5 +538,32 @@ mod tests {
         assert_eq!(p.servers.len(), 2);
         assert_eq!(p.errors.len(), 1);
         assert_eq!(p.directives.get("profile-title").unwrap(), "Demo");
+    }
+
+    #[test]
+    fn validates_hosts_and_blocks_option_injection() {
+        assert!(is_valid_host("example.com"));
+        assert!(is_valid_host("sub_1.vpn-node.example.com."));
+        assert!(is_valid_host("198.51.100.42"));
+        assert!(is_valid_host("2001:db8::1"));
+
+        for bad in [
+            "",
+            "-c",
+            "--help",
+            "-1.example.com",
+            "bad-.example.com",
+            "a..b.com",
+            "host name",
+            "host;id",
+            "evil/path",
+            "host\nline",
+        ] {
+            assert!(!is_valid_host(bad), "expected invalid host: {:?}", bad);
+        }
+        let too_long = format!("{}.com", "a".repeat(252));
+        assert!(!is_valid_host(&too_long));
+        assert!(split_uri("vless://u@--evil:443#x").is_err());
+        assert!(split_uri("vless://u@-c%2010:443#x").is_err());
     }
 }

@@ -48,14 +48,41 @@ pick_github_asset() {
 import json, re, sys
 pat = re.compile(sys.argv[1], re.IGNORECASE)
 data = json.load(sys.stdin)
-for asset in data.get("assets", []):
+assets = data.get("assets", [])
+picked = None
+for asset in assets:
     name = asset.get("name", "")
     if pat.search(name):
-        print(data.get("tag_name", "unknown"))
-        print(name)
-        print(asset["browser_download_url"])
-        sys.exit(0)
-sys.exit("No asset matching " + pat.pattern + " in " + str(data.get("tag_name")))
+        picked = asset
+        break
+if not picked:
+    sys.exit("No asset matching " + pat.pattern + " in " + str(data.get("tag_name")))
+name = picked["name"]
+digest = picked.get("digest") or ""
+sha = ""
+m = re.match(r"^sha256:([0-9a-fA-F]{64})$", digest.strip())
+if m:
+    sha = m.group(1).lower()
+cs_url = ""
+target_low = name.lower()
+for sfx in (".dgst", ".sha256", ".sha256sum"):
+    for a in assets:
+        if a.get("name", "").lower() == target_low + sfx:
+            cs_url = a.get("browser_download_url", "")
+            break
+    if cs_url:
+        break
+if not cs_url:
+    for a in assets:
+        al = a.get("name", "").lower()
+        if ("checksums" in al and al.endswith(".txt")) or "sha256sum" in al or al.endswith(".sha256"):
+            cs_url = a.get("browser_download_url", "")
+            break
+print(data.get("tag_name", "unknown"))
+print(name)
+print(picked["browser_download_url"])
+print(sha)
+print(cs_url)
 ' "$pattern"
     return 0
   fi
@@ -74,16 +101,86 @@ import re, sys
 repo, tag, pattern = sys.argv[1], sys.argv[2], sys.argv[3]
 pat = re.compile(pattern, re.IGNORECASE)
 html = sys.stdin.read()
+entries = []
 for m in re.finditer(r"href=\"(/[^\"]+/releases/download/[^\"]+)\"", html):
     href = m.group(1)
-    name = href.rsplit("/", 1)[-1]
-    if pat.search(name):
-        print(tag)
-        print(name)
-        print("https://github.com" + href)
-        sys.exit(0)
-sys.exit(f"No asset matching {pattern} in {repo}@{tag}")
+    entries.append((href.rsplit("/", 1)[-1], "https://github.com" + href))
+picked = next(((n, u) for n, u in entries if pat.search(n)), None)
+if not picked:
+    sys.exit(f"No asset matching {pattern} in {repo}@{tag}")
+name, url = picked
+target_low = name.lower()
+cs_url = ""
+for sfx in (".dgst", ".sha256", ".sha256sum"):
+    for n, u in entries:
+        if n.lower() == target_low + sfx:
+            cs_url = u
+            break
+    if cs_url:
+        break
+if not cs_url:
+    for n, u in entries:
+        nl = n.lower()
+        if ("checksums" in nl and nl.endswith(".txt")) or "sha256sum" in nl or nl.endswith(".sha256"):
+            cs_url = u
+            break
+print(tag)
+print(name)
+print(url)
+print("")
+print(cs_url)
 ' "$repo" "$tag" "$pattern"
+}
+
+verify_sha256() {
+  local file="$1"
+  local expected="$2"
+  local label="$3"
+  expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+  local actual=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$file" | awk '{print tolower($1)}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$file" | awk '{print tolower($1)}')"
+  else
+    actual="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$file")"
+  fi
+  if [[ "$actual" != "$expected" ]]; then
+    echo "ERROR: SHA-256 mismatch for $label (expected $expected, got $actual)" >&2
+    exit 1
+  fi
+  echo "    SHA-256 verified ($label)"
+}
+
+extract_sha256_from_file() {
+  local cs_file="$1"
+  local asset_name="$2"
+  python3 -c '
+import os, re, sys
+cs_file, asset = sys.argv[1], os.path.basename(sys.argv[2]).lower()
+text = open(cs_file, "r", encoding="utf-8", errors="ignore").read()
+for line in text.splitlines():
+    m = re.match(r"^\s*sha2?-?256\s*=\s*([0-9a-fA-F]{64})\s*$", line, re.IGNORECASE)
+    if m:
+        print(m.group(1).lower())
+        sys.exit(0)
+singles = []
+for line in text.splitlines():
+    s = line.strip()
+    if not s or s.startswith("#"):
+        continue
+    parts = s.split()
+    if re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+        if len(parts) >= 2:
+            fn = os.path.basename(parts[1].lstrip("*")).lower()
+            if fn == asset:
+                print(parts[0].lower())
+                sys.exit(0)
+        else:
+            singles.append(parts[0].lower())
+if len(singles) == 1:
+    print(singles[0])
+' "$cs_file" "$asset_name"
 }
 
 fetch_and_extract() {
@@ -97,16 +194,30 @@ fetch_and_extract() {
   echo "==> Fetching $label from $repo ..."
   local info
   info="$(pick_github_asset "$repo" "$pattern")"
-  local tag asset_name url
+  local tag asset_name url expected_sha cs_url
   tag="$(sed -n '1p' <<<"$info")"
   asset_name="$(sed -n '2p' <<<"$info")"
   url="$(sed -n '3p' <<<"$info")"
+  expected_sha="$(sed -n '4p' <<<"$info")"
+  cs_url="$(sed -n '5p' <<<"$info")"
   echo "    Release $tag -> $asset_name"
 
   local archive="$TMP_DIR/$asset_name"
   local work="$TMP_DIR/extract-$(basename "$out_path")"
   mkdir -p "$work"
   curl -4 -fL --connect-timeout 15 --retry 3 --progress-bar -o "$archive" "$url"
+
+  if [[ -z "$expected_sha" && -n "$cs_url" ]]; then
+    local cs_file="$TMP_DIR/checksum-$(basename "$out_path").txt"
+    if curl -4 -fsSL --connect-timeout 10 --max-time 20 -o "$cs_file" "$cs_url"; then
+      expected_sha="$(extract_sha256_from_file "$cs_file" "$asset_name")"
+    fi
+  fi
+  if [[ -n "$expected_sha" ]]; then
+    verify_sha256 "$archive" "$expected_sha" "$asset_name"
+  else
+    echo "    WARN: no SHA-256 digest or checksum file published for $asset_name" >&2
+  fi
 
   case "$archive" in
     *.tar.gz|*.tgz)
@@ -214,7 +325,9 @@ fetch_windows() {
   echo "==> Fetching wintun.dll (0.14.1, amd64)..."
   local wt_zip="$TMP_DIR/wintun.zip"
   local wt_dir="$TMP_DIR/wintun"
+  local wt_sha256="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
   curl -4 -fL --connect-timeout 15 --retry 3 --progress-bar -o "$wt_zip" "https://www.wintun.net/builds/wintun-0.14.1.zip"
+  verify_sha256 "$wt_zip" "$wt_sha256" "wintun-0.14.1.zip"
   mkdir -p "$wt_dir"
   unzip -qo "$wt_zip" -d "$wt_dir"
   cp -f "$wt_dir/wintun/bin/amd64/wintun.dll" "$BIN_DIR/wintun.dll"

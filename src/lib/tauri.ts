@@ -10,9 +10,11 @@ import type {
   ImportReport,
   InstalledApp,
   LogEntry,
+  NetworkDiagnosticsReport,
   PingResult,
   RoutingProfile,
   ServerSortField,
+  ServiceCheckItem,
   SettingsPatch,
   SortDirection,
   SystemAboutInfo,
@@ -122,6 +124,9 @@ export const api = {
     invoke<void>("regenerate_inbound_credentials", { kind }),
   getCoreLogs: () => invoke<LogEntry[]>("get_core_logs"),
   clearCoreLogs: () => invoke<void>("clear_core_logs"),
+  runNetworkDiagnostics: () => invoke<NetworkDiagnosticsReport>("run_network_diagnostics"),
+  checkServiceAvailability: (target?: string | null) =>
+    invoke<ServiceCheckItem[]>("check_service_availability", { target: target ?? null }),
   quitApp: () => invoke<void>("quit_app"),
 };
 

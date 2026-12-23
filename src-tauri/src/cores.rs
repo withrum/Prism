@@ -3,7 +3,9 @@
 
 use crate::core_manager;
 use crate::models::{CoreBackend, CoreBinaryInfo, CoreDownloadProgress, LinuxPrivilegeStatus};
+use crate::storage;
 use futures::StreamExt;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +15,151 @@ use tauri::{AppHandle, Emitter};
 
 /// Serializes all `pkexec` invocations so polkit password dialogs never stack concurrently.
 static PKEXEC_LOCK: Mutex<()> = Mutex::new(());
+
+pub const MAX_CORE_ARCHIVE_BYTES: u64 = 120 * 1024 * 1024;
+pub const MAX_EXTRACTED_FILE_BYTES: u64 = 150 * 1024 * 1024;
+pub const MAX_CHECKSUM_FILE_BYTES: u64 = 256 * 1024;
+pub const TUN_CAPABILITIES: &str = "cap_net_admin+ep";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub download_url: String,
+    pub sha256: Option<String>,
+}
+
+pub fn parse_github_digest(digest: &str) -> Option<String> {
+    let hex = digest
+        .trim()
+        .strip_prefix("sha256:")
+        .or_else(|| digest.trim().strip_prefix("SHA256:"))?;
+    let clean = hex.trim();
+    if clean.len() == 64 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(clean.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+pub fn find_checksum_asset<'a>(
+    asset_name: &str,
+    assets: &'a [ReleaseAsset],
+) -> Option<&'a ReleaseAsset> {
+    let target = asset_name.to_ascii_lowercase();
+    for suffix in [".dgst", ".sha256", ".sha256sum"] {
+        let exact = format!("{}{}", target, suffix);
+        if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase() == exact) {
+            return Some(a);
+        }
+    }
+    assets.iter().find(|a| {
+        let low = a.name.to_ascii_lowercase();
+        (low.contains("checksums") && low.ends_with(".txt"))
+            || low.contains("sha256sum")
+            || low.ends_with(".sha256")
+    })
+}
+
+pub fn parse_sha256_from_checksum_text(text: &str, asset_name: &str) -> Option<String> {
+    let target = Path::new(asset_name)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| asset_name.to_ascii_lowercase());
+
+    let is_hex64 = |s: &str| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit());
+
+    // 1. Xray `.dgst` format: `SHA2-256= <hex>` or `SHA256= <hex>`
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .strip_prefix("sha2-256=")
+            .or_else(|| lower.strip_prefix("sha256="))
+            .or_else(|| lower.strip_prefix("sha2-256 ="))
+            .or_else(|| lower.strip_prefix("sha256 ="))
+        {
+            let h = rest.trim();
+            if is_hex64(h) {
+                return Some(h.to_ascii_lowercase());
+            }
+        }
+    }
+
+    // 2. GNU `sha256sum` format: `<hex>  <filename>` or `<hex> *<filename>`
+    let mut single_hash_candidates: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(first) = parts.next() else { continue };
+        if !is_hex64(first) {
+            continue;
+        }
+        if let Some(name_tok) = parts.next() {
+            let fname_clean = name_tok.trim_start_matches('*');
+            let fname = Path::new(fname_clean)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_else(|| fname_clean.to_ascii_lowercase());
+            if fname == target {
+                return Some(first.to_ascii_lowercase());
+            }
+        } else {
+            single_hash_candidates.push(first.to_ascii_lowercase());
+        }
+    }
+
+    // 3. Bare single-hash `.sha256` file
+    if single_hash_candidates.len() == 1 {
+        return single_hash_candidates.pop();
+    }
+    None
+}
+
+pub fn compute_sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
+}
+
+pub fn verify_sha256(data: &[u8], expected_hex: &str) -> Result<String, String> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid expected SHA-256 checksum format".into());
+    }
+    let actual = compute_sha256_hex(data);
+    if actual == expected {
+        Ok(actual)
+    } else {
+        Err(format!(
+            "SHA-256 checksum mismatch (expected {}, got {})",
+            expected, actual
+        ))
+    }
+}
+
+fn copy_bounded<R: Read, W: Write>(
+    reader: R,
+    writer: &mut W,
+    max_bytes: u64,
+    label: &str,
+) -> Result<u64, String> {
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    let copied = std::io::copy(&mut limited, writer).map_err(|e| format!("extract {}: {}", label, e))?;
+    if copied > max_bytes {
+        return Err(format!(
+            "Extracted file `{}` exceeded maximum allowed size ({} bytes)",
+            label, max_bytes
+        ));
+    }
+    Ok(copied)
+}
 
 pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/49-prism-vpn.rules";
 /// World-readable marker inside `/etc/polkit-1/` (0755), since `rules.d/` is 0750 on Arch/Fedora.
@@ -101,6 +248,20 @@ pub fn select_release_asset(
     assets.iter().find(|(name, _)| matches(name)).cloned()
 }
 
+pub fn select_release_asset_from_list(
+    backend: CoreBackend,
+    os: &str,
+    arch: &str,
+    assets: &[ReleaseAsset],
+) -> Option<ReleaseAsset> {
+    let pairs: Vec<(String, String)> = assets
+        .iter()
+        .map(|a| (a.name.clone(), a.download_url.clone()))
+        .collect();
+    let (name, _) = select_release_asset(backend, os, arch, &pairs)?;
+    assets.iter().find(|a| a.name == name).cloned()
+}
+
 pub async fn download_and_install_core(
     app: &AppHandle,
     data_dir: &Path,
@@ -111,7 +272,15 @@ pub async fn download_and_install_core(
         .user_agent(concat!("Prism-Core-Updater/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(180))
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("Too many redirects");
+            }
+            if !attempt.url().scheme().eq_ignore_ascii_case("https") {
+                return attempt.error("Insecure redirect scheme blocked");
+            }
+            attempt.follow()
+        }))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -132,7 +301,7 @@ pub async fn download_and_install_core(
             msg
         })?;
 
-    let (asset_name, download_url) = select_release_asset(
+    let selected = select_release_asset_from_list(
         backend,
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -148,6 +317,38 @@ pub async fn download_and_install_core(
         emit_progress(app, backend, "error", 0, None, tag.clone(), &msg);
         msg
     })?;
+    let asset_name = selected.name.clone();
+    let download_url = selected.download_url.clone();
+    if !download_url.to_ascii_lowercase().starts_with("https://") {
+        let msg = format!("Refusing insecure download URL for {}", asset_name);
+        emit_progress(app, backend, "error", 0, None, tag.clone(), &msg);
+        return Err(msg);
+    }
+
+    let mut expected_sha256 = selected.sha256.clone();
+    if expected_sha256.is_none() {
+        if let Some(cs_asset) = find_checksum_asset(&asset_name, &assets) {
+            if cs_asset.download_url.to_ascii_lowercase().starts_with("https://") {
+                if let Ok(cs_resp) = client
+                    .get(&cs_asset.download_url)
+                    .timeout(Duration::from_secs(20))
+                    .send()
+                    .await
+                {
+                    if cs_resp.status().is_success() {
+                        if let Ok(cs_bytes) =
+                            read_stream_bounded(cs_resp, MAX_CHECKSUM_FILE_BYTES, "checksum file")
+                                .await
+                        {
+                            let cs_text = String::from_utf8_lossy(&cs_bytes);
+                            expected_sha256 =
+                                parse_sha256_from_checksum_text(&cs_text, &asset_name);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     emit_progress(
         app,
@@ -172,14 +373,35 @@ pub async fn download_and_install_core(
         .map_err(|e| e.to_string())?;
 
     let total = resp.content_length();
+    if let Some(len) = total {
+        if len > MAX_CORE_ARCHIVE_BYTES {
+            let msg = format!(
+                "Core archive `{}` exceeds maximum allowed size ({} > {} bytes)",
+                asset_name, len, MAX_CORE_ARCHIVE_BYTES
+            );
+            emit_progress(app, backend, "error", 0, total, tag.clone(), &msg);
+            return Err(msg);
+        }
+    }
     let mut stream = resp.bytes_stream();
-    let mut bytes: Vec<u8> = Vec::with_capacity(total.unwrap_or(16 * 1024 * 1024) as usize);
+    let cap = total
+        .unwrap_or(16 * 1024 * 1024)
+        .min(MAX_CORE_ARCHIVE_BYTES) as usize;
+    let mut bytes: Vec<u8> = Vec::with_capacity(cap);
     let mut downloaded: u64 = 0;
     let mut last_pct: Option<u8> = None;
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("Stream read failed: {}", e))?;
         downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > MAX_CORE_ARCHIVE_BYTES {
+            let msg = format!(
+                "Download aborted: `{}` exceeded maximum allowed size ({} bytes)",
+                asset_name, MAX_CORE_ARCHIVE_BYTES
+            );
+            emit_progress(app, backend, "error", downloaded, total, tag.clone(), &msg);
+            return Err(msg);
+        }
         bytes.extend_from_slice(&chunk);
         let pct = total
             .filter(|t| *t > 0)
@@ -198,6 +420,14 @@ pub async fn download_and_install_core(
         }
     }
 
+    if let Some(ref exp) = expected_sha256 {
+        if let Err(e) = verify_sha256(&bytes, exp) {
+            let msg = format!("Integrity check failed for {}: {}", asset_name, e);
+            emit_progress(app, backend, "error", downloaded, total, tag.clone(), &msg);
+            return Err(msg);
+        }
+    }
+
     emit_progress(
         app,
         backend,
@@ -209,7 +439,7 @@ pub async fn download_and_install_core(
     );
 
     let cores_dir = data_dir.join("cores");
-    fs::create_dir_all(&cores_dir).map_err(|e| format!("create cores dir: {}", e))?;
+    storage::ensure_private_dir(&cores_dir).map_err(|e| format!("create cores dir: {}", e))?;
     let dest_name = if cfg!(target_os = "windows") {
         format!("{}.exe", backend.label())
     } else {
@@ -240,7 +470,7 @@ pub async fn download_and_install_core(
         let mut perms = fs::metadata(&dest_path)
             .map_err(|e| e.to_string())?
             .permissions();
-        perms.set_mode(0o755);
+        perms.set_mode(0o700);
         fs::set_permissions(&dest_path, perms).map_err(|e| e.to_string())?;
     }
 
@@ -263,10 +493,39 @@ pub async fn download_and_install_core(
     Ok(info)
 }
 
+async fn read_stream_bounded(
+    resp: reqwest::Response,
+    max_bytes: u64,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let content_len = resp.content_length();
+    if let Some(len) = content_len {
+        if len > max_bytes {
+            return Err(format!(
+                "{} exceeds maximum allowed size ({} > {} bytes)",
+                label, len, max_bytes
+            ));
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::with_capacity(content_len.unwrap_or(0).min(max_bytes) as usize);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("Stream read failed for {}: {}", label, e))?;
+        if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+            return Err(format!(
+                "{} exceeded maximum allowed size ({} bytes)",
+                label, max_bytes
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
 async fn fetch_release_assets(
     client: &reqwest::Client,
     repo: &str,
-) -> Result<(Option<String>, Vec<(String, String)>), String> {
+) -> Result<(Option<String>, Vec<ReleaseAsset>), String> {
     let api_url = format!("https://api.github.com/repos/{}/releases/latest", repo);
     if let Ok(resp) = client
         .get(&api_url)
@@ -278,15 +537,24 @@ async fn fetch_release_assets(
         if resp.status().is_success() {
             if let Ok(release) = resp.json::<serde_json::Value>().await {
                 let tag = release.get("tag_name").and_then(|v| v.as_str()).map(|s| s.to_string());
-                let assets: Vec<(String, String)> = release
+                let assets: Vec<ReleaseAsset> = release
                     .get("assets")
                     .and_then(|a| a.as_array())
                     .map(|arr| {
                         arr.iter()
                             .filter_map(|item| {
                                 let name = item.get("name")?.as_str()?.to_string();
-                                let url = item.get("browser_download_url")?.as_str()?.to_string();
-                                Some((name, url))
+                                let download_url =
+                                    item.get("browser_download_url")?.as_str()?.to_string();
+                                let sha256 = item
+                                    .get("digest")
+                                    .and_then(|d| d.as_str())
+                                    .and_then(parse_github_digest);
+                                Some(ReleaseAsset {
+                                    name,
+                                    download_url,
+                                    sha256,
+                                })
                             })
                             .collect()
                     })
@@ -312,15 +580,14 @@ async fn fetch_release_assets(
         .filter(|s| !s.is_empty() && *s != "latest")
         .map(|s| s.to_string())
         .ok_or_else(|| format!("Could not resolve latest release tag from {}", final_url))?;
-    let html = client
+    let html_resp = client
         .get(format!("https://github.com/{}/releases/expanded_assets/{}", repo, tag))
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch release assets: {}", e))?
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Failed to fetch release assets: {}", e))?;
+    let html_bytes = read_stream_bounded(html_resp, 4 * 1024 * 1024, "release HTML").await?;
+    let html = String::from_utf8_lossy(&html_bytes).into_owned();
     let mut assets = Vec::new();
     let marker = "href=\"/";
     let mut rest = html.as_str();
@@ -330,7 +597,11 @@ async fn fetch_release_assets(
         let href = &rest[..end];
         if href.contains("/releases/download/") {
             if let Some(name) = href.rsplit('/').next() {
-                assets.push((name.to_string(), format!("https://github.com{}", href)));
+                assets.push(ReleaseAsset {
+                    name: name.to_string(),
+                    download_url: format!("https://github.com{}", href),
+                    sha256: None,
+                });
             }
         }
         rest = &rest[end..];
@@ -350,63 +621,83 @@ fn extract_binary(
     let low = asset_name.to_lowercase();
     let tmp_path: PathBuf = dest_path.with_extension("tmp-install");
 
-    if low.ends_with(".tar.gz") || low.ends_with(".tgz") {
-        let gz = flate2::read::GzDecoder::new(Cursor::new(data));
-        let mut archive = tar::Archive::new(gz);
-        let mut found = false;
-        for entry in archive.entries().map_err(|e| format!("tar read: {}", e))? {
-            let mut entry = entry.map_err(|e| format!("tar entry: {}", e))?;
-            let path = entry.path().map_err(|e| e.to_string())?;
-            let fname = path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if wanted_names.iter().any(|w| w.to_lowercase() == fname) {
-                let mut out = File::create(&tmp_path).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-                out.sync_all().map_err(|e| e.to_string())?;
-                found = true;
-                break;
+    let extract_res = (|| -> Result<(), String> {
+        if low.ends_with(".tar.gz") || low.ends_with(".tgz") {
+            let gz = flate2::read::GzDecoder::new(Cursor::new(data));
+            let mut archive = tar::Archive::new(gz);
+            let mut found = false;
+            for entry in archive.entries().map_err(|e| format!("tar read: {}", e))? {
+                let entry = entry.map_err(|e| format!("tar entry: {}", e))?;
+                if entry.header().entry_type().is_symlink()
+                    || entry.header().entry_type().is_hard_link()
+                {
+                    continue;
+                }
+                let path = entry.path().map_err(|e| e.to_string())?;
+                let fname = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if wanted_names.iter().any(|w| w.to_lowercase() == fname) {
+                    let mut out = File::create(&tmp_path).map_err(|e| e.to_string())?;
+                    copy_bounded(entry, &mut out, MAX_EXTRACTED_FILE_BYTES, &fname)?;
+                    out.sync_all().map_err(|e| e.to_string())?;
+                    found = true;
+                    break;
+                }
             }
-        }
-        if !found {
-            return Err(format!("Binary not found inside {}", asset_name));
-        }
-    } else if low.ends_with(".zip") {
-        let mut archive =
-            zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("zip read: {}", e))?;
-        let mut found = false;
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i).map_err(|e| format!("zip entry: {}", e))?;
-            if file.is_dir() {
-                continue;
+            if !found {
+                return Err(format!("Binary not found inside {}", asset_name));
             }
-            let fname = Path::new(file.name())
-                .file_name()
-                .map(|s| s.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
-            if wanted_names.iter().any(|w| w.to_lowercase() == fname) {
-                let mut out = File::create(&tmp_path).map_err(|e| e.to_string())?;
-                let mut buf = Vec::new();
-                file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-                out.write_all(&buf).map_err(|e| e.to_string())?;
-                out.sync_all().map_err(|e| e.to_string())?;
-                found = true;
-                break;
+        } else if low.ends_with(".zip") {
+            let mut archive =
+                zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("zip read: {}", e))?;
+            let mut found = false;
+            for i in 0..archive.len() {
+                let file = archive.by_index(i).map_err(|e| format!("zip entry: {}", e))?;
+                if file.is_dir() {
+                    continue;
+                }
+                let fname = Path::new(file.name())
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if wanted_names.iter().any(|w| w.to_lowercase() == fname) {
+                    if file.size() > MAX_EXTRACTED_FILE_BYTES {
+                        return Err(format!(
+                            "Extracted file `{}` exceeds maximum allowed size ({} bytes)",
+                            fname, MAX_EXTRACTED_FILE_BYTES
+                        ));
+                    }
+                    let mut out = File::create(&tmp_path).map_err(|e| e.to_string())?;
+                    copy_bounded(file, &mut out, MAX_EXTRACTED_FILE_BYTES, &fname)?;
+                    out.sync_all().map_err(|e| e.to_string())?;
+                    found = true;
+                    break;
+                }
             }
+            if !found {
+                return Err(format!("Binary not found inside {}", asset_name));
+            }
+        } else {
+            return Err(format!("Unsupported archive format: {}", asset_name));
         }
-        if !found {
-            return Err(format!("Binary not found inside {}", asset_name));
-        }
-    } else {
-        return Err(format!("Unsupported archive format: {}", asset_name));
+        Ok(())
+    })();
+
+    if let Err(e) = extract_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
     }
 
     #[cfg(target_os = "windows")]
     if dest_path.exists() {
         let _ = fs::remove_file(dest_path);
     }
-    fs::rename(&tmp_path, dest_path).map_err(|e| format!("install binary: {}", e))?;
+    fs::rename(&tmp_path, dest_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("install binary: {}", e)
+    })?;
     Ok(())
 }
 
@@ -414,7 +705,7 @@ fn extract_optional_zip_assets(data: &[u8], names: &[&str], dest_dir: &Path) -> 
     let mut archive =
         zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("zip read: {}", e))?;
     for i in 0..archive.len() {
-        let mut file = archive.by_index(i).map_err(|e| format!("zip entry: {}", e))?;
+        let file = archive.by_index(i).map_err(|e| format!("zip entry: {}", e))?;
         if file.is_dir() {
             continue;
         }
@@ -423,19 +714,32 @@ fn extract_optional_zip_assets(data: &[u8], names: &[&str], dest_dir: &Path) -> 
             .map(|s| s.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         if let Some(target) = names.iter().find(|n| n.to_lowercase() == fname) {
+            if file.size() > MAX_EXTRACTED_FILE_BYTES {
+                return Err(format!(
+                    "Extracted asset `{}` exceeds maximum allowed size ({} bytes)",
+                    target, MAX_EXTRACTED_FILE_BYTES
+                ));
+            }
             let dest = dest_dir.join(target);
             let tmp = dest_dir.join(format!("{}.tmp", target));
-            let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            out.write_all(&buf).map_err(|e| e.to_string())?;
-            out.sync_all().map_err(|e| e.to_string())?;
-            drop(out);
+            let res = (|| -> Result<(), String> {
+                let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
+                copy_bounded(file, &mut out, MAX_EXTRACTED_FILE_BYTES, target)?;
+                out.sync_all().map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            if let Err(e) = res {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
             #[cfg(target_os = "windows")]
             if dest.exists() {
                 let _ = fs::remove_file(&dest);
             }
-            fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+            fs::rename(&tmp, &dest).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                e.to_string()
+            })?;
         }
     }
     Ok(())
@@ -512,6 +816,25 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+pub fn validate_cap_target_path(path: &Path) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Core binary not accessible ({}): {}", path.display(), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing to apply capabilities to symbolic link: {}",
+            path.display()
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "Capability target is not a regular file: {}",
+            path.display()
+        ));
+    }
+    fs::canonicalize(path)
+        .map_err(|e| format!("Failed to resolve canonical path for {}: {}", path.display(), e))
+}
+
 pub fn build_batch_setup_script(
     bins_needing_caps: &[PathBuf],
     install_polkit: bool,
@@ -519,11 +842,9 @@ pub fn build_batch_setup_script(
 ) -> Result<String, String> {
     let mut lines: Vec<String> = vec!["set -e".into()];
     for bin in bins_needing_caps {
-        let p = bin.to_string_lossy();
-        lines.push(format!(
-            "setcap 'cap_net_admin,cap_net_bind_service,cap_net_raw+ep' {}",
-            shell_quote(&p)
-        ));
+        let canon = validate_cap_target_path(bin)?;
+        let p = canon.to_string_lossy();
+        lines.push(format!("setcap '{}' {}", TUN_CAPABILITIES, shell_quote(&p)));
     }
     if install_polkit {
         let rule = build_polkit_rule_content(username)?;
@@ -650,28 +971,26 @@ pub fn detect_linux_privilege_status(cores: &[CoreBinaryInfo]) -> LinuxPrivilege
 
 #[cfg(target_os = "linux")]
 pub fn grant_tun_capability(path: &Path) -> Result<String, String> {
-    if core_manager::check_tun_privilege(Some(path)).0 {
-        return Ok(format!("CAP_NET_ADMIN is already granted to {}", path.display()));
+    let canon = validate_cap_target_path(path)?;
+    if core_manager::check_tun_privilege(Some(&canon)).0 {
+        return Ok(format!("CAP_NET_ADMIN is already granted to {}", canon.display()));
     }
     let _guard = PKEXEC_LOCK.lock().map_err(|_| "pkexec lock poisoned".to_string())?;
-    if core_manager::check_tun_privilege(Some(path)).0 {
-        return Ok(format!("CAP_NET_ADMIN is already granted to {}", path.display()));
+    if core_manager::check_tun_privilege(Some(&canon)).0 {
+        return Ok(format!("CAP_NET_ADMIN is already granted to {}", canon.display()));
     }
     let status = std::process::Command::new("pkexec")
-        .args([
-            "setcap",
-            "cap_net_admin,cap_net_bind_service,cap_net_raw+ep",
-            &path.to_string_lossy(),
-        ])
+        .args(["setcap", TUN_CAPABILITIES, &canon.to_string_lossy()])
         .status()
         .map_err(|e| format!("pkexec failed: {} (run setcap manually in terminal)", e))?;
     if status.success() {
-        Ok(format!("Granted CAP_NET_ADMIN to {}", path.display()))
+        Ok(format!("Granted CAP_NET_ADMIN to {}", canon.display()))
     } else {
         Err(format!(
-            "pkexec canceled or failed ({}). Run manually: sudo setcap cap_net_admin,cap_net_bind_service,cap_net_raw+ep \"{}\"",
+            "pkexec canceled or failed ({}). Run manually: sudo setcap {} \"{}\"",
             status,
-            path.display()
+            TUN_CAPABILITIES,
+            canon.display()
         ))
     }
 }
@@ -823,13 +1142,80 @@ mod tests {
 
     #[test]
     fn batch_setup_script_quotes_paths_and_installs_rule_and_meta() {
-        let bins = vec![PathBuf::from("/opt/my'apps/xray")];
-        let script = build_batch_setup_script(&bins, true, "withrum").unwrap();
+        let dir = std::env::temp_dir()
+            .join(format!("prism-cap-{}", uuid::Uuid::new_v4()))
+            .join("my'apps");
+        fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("xray");
+        fs::write(&bin, b"fake").unwrap();
+
+        let script = build_batch_setup_script(&[bin], true, "withrum").unwrap();
         assert!(script.starts_with("set -e\n"));
-        assert!(script.contains("setcap 'cap_net_admin,cap_net_bind_service,cap_net_raw+ep' '/opt/my'\\''apps/xray'"));
+        assert!(
+            script.contains("setcap 'cap_net_admin+ep' ") && script.contains("my'\\''apps/xray'"),
+            "unexpected script: {}",
+            script
+        );
         assert!(script.contains(POLKIT_RULE_PATH));
         assert!(script.contains(POLKIT_META_PATH));
         assert!(script.contains("version=2"));
         assert!(script.contains("user=withrum"));
+
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn batch_setup_script_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!("prism-symlink-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real-xray");
+        let link = dir.join("link-xray");
+        fs::write(&real, b"bin").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert!(validate_cap_target_path(&link).is_err());
+        assert!(build_batch_setup_script(&[link], false, "withrum").is_err());
+        assert!(validate_cap_target_path(&real).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_github_digest_and_checksum_formats() {
+        let h = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51";
+        assert_eq!(parse_github_digest(&format!("sha256:{}", h.to_uppercase())).as_deref(), Some(h));
+        assert!(parse_github_digest("md5:abc").is_none());
+        assert!(parse_github_digest("sha256:short").is_none());
+
+        let dgst = format!("MD5= 1234\nSHA2-256= {}\n", h);
+        assert_eq!(parse_sha256_from_checksum_text(&dgst, "Xray-linux-64.zip").as_deref(), Some(h));
+
+        let other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sums = format!("{}  other.tar.gz\n{} *sing-box-linux-amd64.tar.gz\n", other, h);
+        assert_eq!(
+            parse_sha256_from_checksum_text(&sums, "sing-box-linux-amd64.tar.gz").as_deref(),
+            Some(h)
+        );
+        assert!(parse_sha256_from_checksum_text(&sums, "missing.tar.gz").is_none());
+
+        assert_eq!(parse_sha256_from_checksum_text(h, "any.zip").as_deref(), Some(h));
+    }
+
+    #[test]
+    fn verify_sha256_accepts_match_and_rejects_mismatch() {
+        let data = b"prism-security-test";
+        let expected = compute_sha256_hex(data);
+        assert!(verify_sha256(data, &expected).is_ok());
+        assert!(verify_sha256(b"tampered", &expected).is_err());
+        assert!(verify_sha256(data, "not-a-hash").is_err());
+    }
+
+    #[test]
+    fn copy_bounded_rejects_oversized_stream() {
+        let payload = vec![0u8; 64];
+        let mut out = Vec::new();
+        assert!(copy_bounded(Cursor::new(&payload), &mut out, 64, "ok").is_ok());
+        let mut out2 = Vec::new();
+        assert!(copy_bounded(Cursor::new(&payload), &mut out2, 63, "too-big").is_err());
     }
 }

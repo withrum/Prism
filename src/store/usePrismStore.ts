@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, subscribeBackendEvents } from "../lib/tauri";
+import { runWebRtcLeakCheck } from "../lib/webrtcCheck";
 import type {
   AppSettings,
   AppStateSnapshot,
@@ -8,13 +9,17 @@ import type {
   CoreBackend,
   CoreDownloadProgress,
   LogEntry,
+  NetworkDiagnosticsReport,
   ServerSortField,
+  ServiceCheckItem,
   SettingsPatch,
   SettingsSection,
   SortDirection,
+  StatisticsSection,
   ToastAction,
   ToastMessage,
   TrafficTick,
+  WebRtcLeakResult,
 } from "../types/prism";
 
 const TRAFFIC_HISTORY_LEN = 60;
@@ -88,6 +93,13 @@ interface PrismStore {
   currentTraffic: TrafficTick;
   activeTab: AppTab;
   settingsSection: SettingsSection | null;
+  statisticsSection: StatisticsSection;
+  diagnosticsReport: NetworkDiagnosticsReport | null;
+  webrtcResult: WebRtcLeakResult | null;
+  customServiceResult: ServiceCheckItem | null;
+  isRunningDiagnostics: boolean;
+  isRefreshingServices: boolean;
+  isCheckingCustomService: boolean;
   sidebarCollapsed: boolean;
   collapsedSubs: Set<string>;
   pingingIds: Set<string>;
@@ -106,6 +118,10 @@ interface PrismStore {
   init: () => Promise<() => void>;
   setActiveTab: (tab: AppTab, section?: SettingsSection | null) => void;
   setSettingsSection: (section: SettingsSection | null) => void;
+  setStatisticsSection: (section: StatisticsSection) => void;
+  runNetworkDiagnostics: () => Promise<void>;
+  refreshServiceChecks: () => Promise<void>;
+  checkCustomService: (target: string) => Promise<void>;
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSubCollapsed: (id: string) => void;
@@ -203,6 +219,13 @@ export const usePrismStore = create<PrismStore>((set, get) => {
     currentTraffic: emptyTick,
     activeTab: "servers",
     settingsSection: null,
+    statisticsSection: "traffic",
+    diagnosticsReport: null,
+    webrtcResult: null,
+    customServiceResult: null,
+    isRunningDiagnostics: false,
+    isRefreshingServices: false,
+    isCheckingCustomService: false,
     sidebarCollapsed: false,
     collapsedSubs: new Set<string>(),
     pingingIds: new Set<string>(),
@@ -303,6 +326,55 @@ export const usePrismStore = create<PrismStore>((set, get) => {
     setActiveTab: (tab, section = null) =>
       set({ activeTab: tab, settingsSection: tab === "settings" ? section : null }),
     setSettingsSection: (section) => set({ settingsSection: section }),
+    setStatisticsSection: (section) =>
+      set({ activeTab: "statistics", statisticsSection: section }),
+    runNetworkDiagnostics: async () => {
+      if (get().isRunningDiagnostics) return;
+      set({ isRunningDiagnostics: true });
+      try {
+        const report = await api.runNetworkDiagnostics();
+        const exitIps = [report.ip_geo.ipv4, report.ip_geo.ipv6].filter(
+          (x): x is string => Boolean(x),
+        );
+        const webrtc = await runWebRtcLeakCheck(exitIps, report.vpn_connected);
+        set({ diagnosticsReport: report, webrtcResult: webrtc });
+      } catch (e) {
+        get().pushToast("error", String(e));
+      } finally {
+        set({ isRunningDiagnostics: false });
+      }
+    },
+    refreshServiceChecks: async () => {
+      if (get().isRefreshingServices || get().isRunningDiagnostics) return;
+      set({ isRefreshingServices: true });
+      try {
+        const services = await api.checkServiceAvailability(null);
+        set((s) =>
+          s.diagnosticsReport
+            ? { diagnosticsReport: { ...s.diagnosticsReport, services } }
+            : s,
+        );
+      } catch (e) {
+        get().pushToast("error", String(e));
+      } finally {
+        set({ isRefreshingServices: false });
+      }
+    },
+    checkCustomService: async (target) => {
+      const trimmed = target.trim();
+      if (!trimmed || get().isCheckingCustomService) return;
+      set({ isCheckingCustomService: true });
+      try {
+        const [item] = await api.checkServiceAvailability(trimmed);
+        if (item) {
+          set({ customServiceResult: item });
+        }
+      } catch (e) {
+        get().pushToast("error", String(e));
+      } finally {
+        set({ isCheckingCustomService: false });
+      }
+    },
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
     setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
     toggleSubCollapsed: (id) =>

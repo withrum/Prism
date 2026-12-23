@@ -407,6 +407,59 @@ export interface ToastMessage {
 
 export type AppTab = "servers" | "routing" | "settings" | "statistics" | "logs" | "about";
 
+export type StatisticsSection = "traffic" | "diagnostics";
+
+export interface IpGeoInfo {
+  ipv4: string | null;
+  ipv6: string | null;
+  country: string | null;
+  country_code: string | null;
+  city: string | null;
+  isp: string | null;
+  asn: string | null;
+  error: string | null;
+}
+
+export interface DnsResolverEntry {
+  ip: string;
+  country: string | null;
+  country_code: string | null;
+  isp: string | null;
+}
+
+export interface DnsLeakReport {
+  status: "safe" | "warning" | "leak" | "direct" | "unavailable" | string;
+  resolvers: DnsResolverEntry[];
+  summary: string;
+}
+
+export interface ServiceCheckItem {
+  id: string;
+  name: string;
+  url: string;
+  status: "available" | "restricted" | "blocked" | string;
+  latency_ms: number | null;
+  http_status: number | null;
+  detail: string | null;
+}
+
+export interface NetworkDiagnosticsReport {
+  checked_at: number;
+  route_kind: "http_proxy" | "socks5_proxy" | "tun" | "direct" | string;
+  route_detail: string;
+  vpn_connected: boolean;
+  ip_geo: IpGeoInfo;
+  dns_leak: DnsLeakReport;
+  services: ServiceCheckItem[];
+}
+
+export interface WebRtcLeakResult {
+  status: "protected" | "local_only" | "leak" | "unavailable";
+  publicIps: string[];
+  localIps: string[];
+  detail?: string;
+}
+
 export type SettingsSection =
   | "interface"
   | "tunnel"

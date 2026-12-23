@@ -13,6 +13,47 @@ $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("prism-cores-" + [guid]::
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 
 try {
+  function Assert-Sha256 {
+    param(
+      [string]$Path,
+      [string]$Expected,
+      [string]$Label
+    )
+    $Exp = $Expected.Trim().ToLowerInvariant()
+    $Actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($Actual -ne $Exp) {
+      throw "SHA-256 mismatch for $Label (expected $Exp, got $Actual)"
+    }
+    Write-Host "    SHA-256 verified ($Label)"
+  }
+
+  function Get-Sha256FromChecksumText {
+    param(
+      [string]$Text,
+      [string]$AssetName
+    )
+    $Target = [System.IO.Path]::GetFileName($AssetName).ToLowerInvariant()
+    $Singles = @()
+    foreach ($Line in ($Text -split "`r?`n")) {
+      if ($Line -match '^\s*SHA2?-?256\s*=\s*([0-9a-fA-F]{64})\s*$') {
+        return $Matches[1].ToLowerInvariant()
+      }
+      $Trimmed = $Line.Trim()
+      if (-not $Trimmed -or $Trimmed.StartsWith('#')) { continue }
+      $Parts = $Trimmed -split '\s+'
+      if ($Parts[0] -match '^[0-9a-fA-F]{64}$') {
+        if ($Parts.Count -ge 2) {
+          $Fname = [System.IO.Path]::GetFileName($Parts[1].TrimStart('*')).ToLowerInvariant()
+          if ($Fname -eq $Target) { return $Parts[0].ToLowerInvariant() }
+        } else {
+          $Singles += $Parts[0].ToLowerInvariant()
+        }
+      }
+    }
+    if ($Singles.Count -eq 1) { return $Singles[0] }
+    return $null
+  }
+
   function Fetch-GitHubCore {
     param(
       [string]$Label,
@@ -35,6 +76,35 @@ try {
     $Archive = Join-Path $TmpDir $Asset.name
     $Extract = Join-Path $TmpDir ("extract-" + [guid]::NewGuid().ToString("N"))
     Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $Archive -Headers @{ "User-Agent" = "Prism-Fetch-Cores/0.1" }
+
+    $ExpectedSha = $null
+    if ($Asset.digest -and ($Asset.digest -match '^sha256:([0-9a-fA-F]{64})$')) {
+      $ExpectedSha = $Matches[1].ToLowerInvariant()
+    } else {
+      $TargetLow = $Asset.name.ToLowerInvariant()
+      $CsAsset = $Release.assets | Where-Object {
+        $n = $_.name.ToLowerInvariant()
+        $n -eq "$TargetLow.dgst" -or $n -eq "$TargetLow.sha256" -or $n -eq "$TargetLow.sha256sum"
+      } | Select-Object -First 1
+      if (-not $CsAsset) {
+        $CsAsset = $Release.assets | Where-Object {
+          $n = $_.name.ToLowerInvariant()
+          ($n -like "*checksums*.txt") -or ($n -like "*sha256sum*") -or ($n.EndsWith(".sha256"))
+        } | Select-Object -First 1
+      }
+      if ($CsAsset) {
+        $CsText = Invoke-RestMethod -Uri $CsAsset.browser_download_url -Headers @{ "User-Agent" = "Prism-Fetch-Cores/0.1" }
+        if ($CsText -is [string]) {
+          $ExpectedSha = Get-Sha256FromChecksumText -Text $CsText -AssetName $Asset.name
+        }
+      }
+    }
+    if ($ExpectedSha) {
+      Assert-Sha256 -Path $Archive -Expected $ExpectedSha -Label $Asset.name
+    } else {
+      Write-Warning "No SHA-256 digest or checksum file published for $($Asset.name)"
+    }
+
     Expand-Archive -Path $Archive -DestinationPath $Extract -Force
 
     $Found = $null
@@ -69,7 +139,9 @@ try {
   Write-Host "==> Fetching wintun.dll (0.14.1, amd64)..."
   $WtZip = Join-Path $TmpDir "wintun.zip"
   $WtDir = Join-Path $TmpDir "wintun"
+  $WtSha256 = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
   Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile $WtZip
+  Assert-Sha256 -Path $WtZip -Expected $WtSha256 -Label "wintun-0.14.1.zip"
   Expand-Archive -Path $WtZip -DestinationPath $WtDir -Force
   Copy-Item -Force (Join-Path $WtDir "wintun\bin\amd64\wintun.dll") (Join-Path $BinDir "wintun.dll")
 

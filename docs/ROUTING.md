@@ -48,13 +48,16 @@ It is re-extracted (replaced) on every refresh.
 | `full:x` | `domain: [x]` |
 | `keyword:x` | `domain_keyword` |
 | `regexp:x` | `domain_regex` |
-| `geosite:x` / `geoip:x` | `rule_set` remote `.srs` (`SagerNet/sing-geosite`, `sing-geoip`), `geoip:private` ⇒ `ip_is_private: true` |
+| `geosite:x` / `geoip:x` | `rule_set` remote `.srs` (`SagerNet/sing-geosite`, `sing-geoip`), `geoip:private` ⇒ `ip_is_private: true`; tag suffix restricted to `[a-zA-Z0-9_@-]` without `..` or `/` (invalid tags skipped with warning) |
 | CIDR/IP | `ip_cidr` |
 | `RemoteDNS*` / `DomesticDNS*` | `dns.servers[]` tags `remote` (detour `proxy`) and `local` (direct), supporting `DoH`/`DoT`/`DoU`/`DoQ`/`Local`; `DirectSites` routed to `local` |
 | `EnableFakeDNS` | `dns.servers[]` `type: "fakeip"` (`198.18.0.0/15`, `fc00::/18`) + `query_type: ["A", "AAAA"]` rule + `independent_cache: true` |
 
 ### xray
 Same mapping to `routing.rules[]` (`type: field`, `domain: [...]`, `ip: [...]`, `outboundTag`). `geosite:`/`geoip:` pass through unchanged (requires `geosite.dat`/`geoip.dat` next to the core or downloaded into `data_dir/cores/`). `RemoteDNS*`, `DomesticDNS*` (scoped to `DirectSites`), `DnsHosts`, and `EnableFakeDNS` compile directly into Xray's `dns`, `fakedns`, and `sniffing.destOverride`.
+
+* `download_geo_asset` requires `https://`, applies the same anti-downgrade / anti-SSRF redirect policy as subscriptions, caps downloads at **64 MB**, and writes into `0o700` `<data_dir>/cores/` while preserving sibling `.dat` files.
+* `excluded_routes` entries passed to `sing-box` `route_exclude_address` and `tun2proxy --bypass` are strictly validated as IP addresses or CIDRs (`is_valid_ip_or_cidr`); invalid strings or flag-like tokens (e.g. `--proxy`) are skipped with a warning.
 
 ## 5. Auto-Reconnect
 `save_routing_profile`, `import_routing_profile`, `select_routing_profile`, and deleting the active profile automatically reconnect an active VPN session so rule changes take effect immediately.

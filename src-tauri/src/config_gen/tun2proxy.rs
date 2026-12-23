@@ -125,25 +125,29 @@ pub fn generate_with_bypasses(
         "--verbosity".into(),
         verbosity.into(),
         "--exit-on-fatal-error".into(),
-        "--bypass".into(),
-        bypass_host.clone(),
-        "--bypass".into(),
-        "127.0.0.0/8".into(),
-        "--bypass".into(),
-        "10.0.0.0/8".into(),
-        "--bypass".into(),
-        "172.16.0.0/12".into(),
-        "--bypass".into(),
-        "192.168.0.0/16".into(),
     ];
     let mut seen_bypasses: std::collections::HashSet<String> = std::collections::HashSet::new();
-    seen_bypasses.insert(bypass_host);
+    if is_valid_ip_or_cidr(&bypass_host) || crate::parser::is_valid_host(&bypass_host) {
+        if seen_bypasses.insert(bypass_host.clone()) {
+            cli_args.push("--bypass".into());
+            cli_args.push(bypass_host);
+        }
+    } else {
+        warnings.push(format!(
+            "Skipped invalid server bypass host `{}` for tun2proxy.",
+            bypass_host
+        ));
+    }
+    for static_bypass in ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
+        cli_args.push("--bypass".into());
+        cli_args.push(static_bypass.into());
+    }
     for raw in extra_bypass_ips {
         if seen_bypasses.len() > 96 {
             break;
         }
         let ip = raw.trim();
-        if ip.is_empty() || is_private_or_loopback_ip(ip) {
+        if ip.is_empty() || !is_valid_ip_or_cidr(ip) || is_private_or_loopback_ip(ip) {
             continue;
         }
         if seen_bypasses.insert(ip.to_string()) {
@@ -151,15 +155,22 @@ pub fn generate_with_bypasses(
             cli_args.push(ip.to_string());
         }
     }
-    if settings.tunnel.preferred_ip_type != "ipv4" {
-        cli_args.push("--ipv6-enabled".into());
-    }
+    // Always enable IPv6 inside tun2proxy so host IPv6 routes are captured instead of leaking.
+    cli_args.push("--ipv6-enabled".into());
     for ex in &settings.advanced.excluded_routes {
         let t = ex.trim();
-        if !t.is_empty() {
-            cli_args.push("--bypass".into());
-            cli_args.push(t.to_string());
+        if t.is_empty() {
+            continue;
         }
+        if !is_valid_ip_or_cidr(t) {
+            warnings.push(format!(
+                "Skipped invalid excluded route `{}` (expected IP or CIDR).",
+                t
+            ));
+            continue;
+        }
+        cli_args.push("--bypass".into());
+        cli_args.push(t.to_string());
     }
 
     Ok(GeneratedConfigPreview {

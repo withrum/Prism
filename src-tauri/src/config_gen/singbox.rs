@@ -79,6 +79,15 @@ pub fn generate(
     generate_with_pool(server, &[], settings, routing, api_secret).map(|(p, _)| p)
 }
 
+pub fn is_valid_rule_set_tag(tag_suffix: &str) -> bool {
+    !tag_suffix.is_empty()
+        && tag_suffix.len() <= 128
+        && !tag_suffix.contains("..")
+        && tag_suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '-'))
+}
+
 pub fn generate_with_pool(
     server: &ServerNode,
     pool_servers: &[ServerNode],
@@ -90,8 +99,16 @@ pub fn generate_with_pool(
     let mut rule_sets: Vec<Value> = Vec::new();
     let mut seen_sets: HashSet<String> = HashSet::new();
 
-    let mut add_rule_set = |kind: &str, tag_suffix: &str| -> String {
-        let tag = format!("{}-{}", kind, tag_suffix);
+    let mut add_rule_set = |kind: &str, tag_suffix: &str, warnings: &mut Vec<String>| -> Option<String> {
+        let suffix = tag_suffix.trim();
+        if !is_valid_rule_set_tag(suffix) {
+            warnings.push(format!(
+                "Skipped invalid rule-set tag `{}:{}`.",
+                kind, suffix
+            ));
+            return None;
+        }
+        let tag = format!("{}-{}", kind, suffix);
         if seen_sets.insert(tag.clone()) {
             let repo = if kind == "geosite" { "SagerNet/sing-geosite" } else { "SagerNet/sing-geoip" };
             rule_sets.push(json!({
@@ -102,7 +119,7 @@ pub fn generate_with_pool(
                 "http_client": { "detour": "proxy" }
             }));
         }
-        tag
+        Some(tag)
     };
 
     // ── inbounds ──
@@ -147,13 +164,21 @@ pub fn generate_with_pool(
         tun.insert("auto_route".into(), json!(true));
         tun.insert("strict_route".into(), json!(settings.advanced.tun_config_preset != "minimal"));
         tun.insert("stack".into(), json!(stack));
-        let excluded: Vec<String> = settings
-            .advanced
-            .excluded_routes
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let mut excluded: Vec<String> = Vec::new();
+        for raw in &settings.advanced.excluded_routes {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if !is_valid_ip_or_cidr(t) {
+                warnings.push(format!(
+                    "Skipped invalid excluded route `{}` (expected IP or CIDR).",
+                    t
+                ));
+                continue;
+            }
+            excluded.push(t.to_string());
+        }
         if !excluded.is_empty() {
             tun.insert("route_exclude_address".into(), json!(excluded));
         }
@@ -500,7 +525,9 @@ pub fn generate_with_pool(
                     }
                 }
             } else {
-                d_rs_tags.push(add_rule_set("geosite", gs));
+                if let Some(tag) = add_rule_set("geosite", gs, &mut warnings) {
+                    d_rs_tags.push(tag);
+                }
             }
         }
         if !d_domains.is_empty() {
@@ -620,10 +647,16 @@ pub fn generate_with_pool(
                         }
                     }
                 } else {
-                    rs_tags.push(add_rule_set("geosite", gs));
+                    if let Some(tag) = add_rule_set("geosite", gs, &mut warnings) {
+                        rs_tags.push(tag);
+                    }
                 }
             }
-            for gi in &ci.geoips { rs_tags.push(add_rule_set("geoip", gi)); }
+            for gi in &ci.geoips {
+                if let Some(tag) = add_rule_set("geoip", gi, &mut warnings) {
+                    rs_tags.push(tag);
+                }
+            }
             if !domains.is_empty() {
                 let mut m = Map::new();
                 m.insert("domain".into(), json!(domains));

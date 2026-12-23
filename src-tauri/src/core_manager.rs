@@ -187,26 +187,29 @@ fn exe_suffix(name: &str) -> String {
 ///   `cargo build` / `tauri dev` rebuilds instead of getting wiped in `target/debug/`.
 /// - `<exe_dir>` sidecars (prod bundle / dev fallback) → `bundled`
 /// - `$PATH` → `system`
-pub fn resolve_binary_with_source(
+pub fn resolve_binary_with_source_inner(
     backend: CoreBackend,
     data_dir: &Path,
     custom_paths: &HashMap<CoreBackend, String>,
+    bundled_only: bool,
 ) -> Option<(PathBuf, &'static str)> {
-    if let Some(custom) = custom_paths.get(&backend) {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.is_file() {
-                return Some((p, "custom"));
+    if !bundled_only {
+        if let Some(custom) = custom_paths.get(&backend) {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_file() {
+                    return Some((p, "custom"));
+                }
             }
         }
-    }
 
-    let dl_dir = data_dir.join("cores");
-    for base in backend.binary_names() {
-        let candidate = dl_dir.join(exe_suffix(base));
-        if candidate.is_file() {
-            return Some((candidate, "downloaded"));
+        let dl_dir = data_dir.join("cores");
+        for base in backend.binary_names() {
+            let candidate = dl_dir.join(exe_suffix(base));
+            if candidate.is_file() {
+                return Some((candidate, "downloaded"));
+            }
         }
     }
 
@@ -260,12 +263,26 @@ pub fn resolve_binary_with_source(
         }
     }
 
-    for base in backend.binary_names() {
-        if let Ok(found) = which::which(base) {
-            return Some((found, "system"));
+    if !bundled_only {
+        for base in backend.binary_names() {
+            if let Ok(found) = which::which(base) {
+                return Some((found, "system"));
+            }
         }
     }
     None
+}
+
+pub fn resolve_binary_with_source(
+    backend: CoreBackend,
+    data_dir: &Path,
+    custom_paths: &HashMap<CoreBackend, String>,
+) -> Option<(PathBuf, &'static str)> {
+    #[cfg(target_os = "windows")]
+    let bundled_only = is_windows_elevated();
+    #[cfg(not(target_os = "windows"))]
+    let bundled_only = false;
+    resolve_binary_with_source_inner(backend, data_dir, custom_paths, bundled_only)
 }
 
 pub fn resolve_binary_path(
@@ -324,7 +341,8 @@ pub fn check_tun_privilege(path: Option<&Path>) -> (bool, String) {
         (
             false,
             format!(
-                "For TUN mode grant capability (or click Grant TUN Access): sudo setcap cap_net_admin,cap_net_bind_service,cap_net_raw+ep \"{}\"",
+                "For TUN mode grant capability (or click Grant TUN Access): sudo setcap {} \"{}\"",
+                crate::cores::TUN_CAPABILITIES,
                 p.display()
             ),
         )
@@ -332,14 +350,21 @@ pub fn check_tun_privilege(path: Option<&Path>) -> (bool, String) {
 }
 
 #[cfg(target_os = "windows")]
-pub fn check_tun_privilege(path: Option<&Path>) -> (bool, String) {
-    let elevated = std::process::Command::new("net")
+pub fn is_windows_elevated() -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("net")
         .arg("session")
+        .creation_flags(0x0800_0000)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
-        .unwrap_or(false);
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+pub fn check_tun_privilege(path: Option<&Path>) -> (bool, String) {
+    let elevated = is_windows_elevated();
     let wintun_ok = path
         .and_then(|p| p.parent())
         .map(|d| d.join("wintun.dll").is_file())
@@ -452,6 +477,64 @@ pub fn sync_launch_at_startup(_enabled: bool) -> Result<(), String> {
 
 // ───────────────────────────── orphan cleanup ─────────────────────────────
 
+pub fn windows_tasklist_matches_expected(csv_output: &str, expected_name: &str) -> bool {
+    let expected_stem = expected_name
+        .trim()
+        .to_ascii_lowercase()
+        .strip_suffix(".exe")
+        .unwrap_or_else(|| expected_name.trim())
+        .to_ascii_lowercase();
+    if expected_stem.is_empty() {
+        return false;
+    }
+    let Some(first_line) = csv_output.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return false;
+    };
+    let Some(rest) = first_line.strip_prefix('"') else {
+        return false;
+    };
+    let Some((image_raw, _)) = rest.split_once('"') else {
+        return false;
+    };
+    let image_stem = image_raw
+        .trim()
+        .to_ascii_lowercase();
+    let image_stem = image_stem.strip_suffix(".exe").unwrap_or(&image_stem);
+    let known_core = ["sing-box", "xray", "tun2proxy", "tun2proxy-bin"]
+        .iter()
+        .any(|c| image_stem == *c || image_stem.starts_with(&format!("{}-", c)));
+    known_core
+        && (image_stem == expected_stem
+            || image_stem.starts_with(&format!("{}-", expected_stem)))
+}
+
+pub fn redact_proxy_url_credentials(arg: &str) -> String {
+    let Some(scheme_sep) = arg.find("://") else {
+        return arg.to_string();
+    };
+    let after_scheme = &arg[scheme_sep + 3..];
+    let authority_end = after_scheme
+        .find(|c| matches!(c, '/' | '?' | '#'))
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let Some(at_pos) = authority.rfind('@') else {
+        return arg.to_string();
+    };
+    let userinfo = &authority[..at_pos];
+    let Some((user, _pass)) = userinfo.split_once(':') else {
+        return arg.to_string();
+    };
+    let rest_from_host = &after_scheme[at_pos + 1..];
+    format!("{}://{}:{}@{}", &arg[..scheme_sep], user, "***", rest_from_host)
+}
+
+pub fn redact_cli_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| redact_proxy_url_credentials(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn cleanup_orphaned_processes(data_dir: &Path) {
     let entries = storage::read_core_pids(data_dir);
     if entries.is_empty() {
@@ -474,12 +557,29 @@ pub fn cleanup_orphaned_processes(data_dir: &Path) {
         }
         #[cfg(target_os = "windows")]
         {
-            let _ = expected_name;
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/F"])
-                .stdout(Stdio::null())
+            use std::os::windows::process::CommandExt;
+            let pid_s = pid.to_string();
+            let filter = format!("PID eq {}", pid_s);
+            let matches = std::process::Command::new("tasklist")
+                .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+                .creation_flags(0x0800_0000)
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
-                .status();
+                .output()
+                .ok()
+                .map(|o| {
+                    let stdout = String::from_utf8_lossy(&o.stdout);
+                    windows_tasklist_matches_expected(&stdout, &expected_name)
+                })
+                .unwrap_or(false);
+            if matches {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid_s, "/F"])
+                    .creation_flags(0x0800_0000)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
         }
     }
     storage::clear_core_pids(data_dir);
@@ -743,16 +843,15 @@ async fn resolve_server_ips_for_bypass(
     let mut ordered: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
+    // Only resolve the single active server domain via system DNS to avoid leaking
+    // all inactive subscription domains in plaintext before the tunnel starts.
     for ip in resolve_one_host_ips(&active.address, active.port, include_ipv6).await {
         if seen.insert(ip.clone()) {
             ordered.push(ip);
         }
     }
 
-    let mut host_targets: Vec<(String, u16)> = Vec::new();
-    let mut seen_hosts: HashSet<String> = HashSet::new();
-    seen_hosts.insert(active.address.trim().to_lowercase());
-
+    // For inactive servers, include only addresses that are already IP literals.
     for srv in all_servers {
         let addr = srv.address.trim();
         if addr.is_empty() {
@@ -763,28 +862,6 @@ async fn resolve_server_ips_for_bypass(
                 let s = ip.to_string();
                 if seen.insert(s.clone()) {
                     ordered.push(s);
-                }
-            }
-        } else if seen_hosts.insert(addr.to_lowercase()) && host_targets.len() < 48 {
-            host_targets.push((addr.to_string(), srv.port));
-        }
-    }
-
-    if !host_targets.is_empty() {
-        let batches = tokio::time::timeout(
-            Duration::from_millis(1200),
-            futures::stream::iter(host_targets)
-                .map(|(h, p)| async move { resolve_one_host_ips(&h, p, include_ipv6).await })
-                .buffer_unordered(16)
-                .collect::<Vec<_>>(),
-        )
-        .await;
-        if let Ok(lists) = batches {
-            for list in lists {
-                for ip in list {
-                    if seen.insert(ip.clone()) {
-                        ordered.push(ip);
-                    }
                 }
             }
         }
@@ -874,7 +951,7 @@ async fn hot_swap_paired_proxy_inner(
 
     // Ensure the target server's IP(s) are already in tun2proxy's `--bypass` routes to avoid loops.
     if !skip_bypass_check {
-        let include_ipv6 = settings.tunnel.preferred_ip_type != "ipv4";
+        let include_ipv6 = true;
         let mut target_ips = resolve_one_host_ips(&server.address, server.port, include_ipv6).await;
         if target_ips.is_empty() {
             let fallback = config_gen::resolve_host_ip(&server.address, server.port);
@@ -922,11 +999,11 @@ async fn hot_swap_paired_proxy_inner(
         .ok_or_else(|| missing_binary_message(proxy_backend))?;
 
     let runtime_dir = data_dir.join("runtime");
-    std::fs::create_dir_all(&runtime_dir).map_err(|e| format!("create runtime dir: {}", e))?;
+    storage::ensure_private_dir(&runtime_dir).map_err(|e| format!("create runtime dir: {}", e))?;
     let proxy_cfg_text = preview.secondary_config.as_deref().unwrap_or(&preview.primary_config);
     let proxy_cfg_name = preview.secondary_name.as_deref().unwrap_or(&preview.primary_name);
     let proxy_cfg_path = runtime_dir.join(proxy_cfg_name);
-    std::fs::write(&proxy_cfg_path, proxy_cfg_text)
+    storage::write_private_file(&proxy_cfg_path, proxy_cfg_text.as_bytes())
         .map_err(|e| format!("write {}: {}", proxy_cfg_name, e))?;
 
     // Kill ONLY the unprivileged paired proxy; keep tun2proxy (`prism0`, routes, DNS) running.
@@ -1156,7 +1233,7 @@ pub async fn start_connection(
             tun2proxy_bypass_ips = resolve_server_ips_for_bypass(
                 server,
                 all_servers,
-                settings.tunnel.preferred_ip_type != "ipv4",
+                true,
             )
             .await;
             let mut p = config_gen::tun2proxy::generate_with_bypasses(
@@ -1215,7 +1292,7 @@ pub async fn start_connection(
     }
 
     let runtime_dir = data_dir.join("runtime");
-    std::fs::create_dir_all(&runtime_dir)
+    storage::ensure_private_dir(&runtime_dir)
         .map_err(|e| err_pack(format!("create runtime dir: {}", e), false))?;
 
     let mut spawned: Vec<RunningProcess> = Vec::new();
@@ -1241,7 +1318,7 @@ pub async fn start_connection(
                 }
             }
             let cfg_path = runtime_dir.join("sing-box.json");
-            std::fs::write(&cfg_path, &preview.primary_config)
+            storage::write_private_file(&cfg_path, preview.primary_config.as_bytes())
                 .map_err(|e| err_pack(format!("write sing-box.json: {}", e), false))?;
             let args = vec![
                 "run".into(),
@@ -1293,7 +1370,7 @@ pub async fn start_connection(
                 }
             }
             let cfg_path = runtime_dir.join("xray.json");
-            std::fs::write(&cfg_path, &preview.primary_config)
+            storage::write_private_file(&cfg_path, preview.primary_config.as_bytes())
                 .map_err(|e| err_pack(format!("write xray.json: {}", e), false))?;
             let args = vec!["run".into(), "-c".into(), cfg_path.to_string_lossy().to_string()];
             push_log(app, &runtime.logs, "info", "prism", format!("Starting xray: {}", bin.display()));
@@ -1341,7 +1418,7 @@ pub async fn start_connection(
             let proxy_cfg_text = preview.secondary_config.as_deref().unwrap_or(&preview.primary_config);
             let proxy_cfg_name = preview.secondary_name.as_deref().unwrap_or(&preview.primary_name);
             let proxy_cfg_path = runtime_dir.join(proxy_cfg_name);
-            std::fs::write(&proxy_cfg_path, proxy_cfg_text)
+            storage::write_private_file(&proxy_cfg_path, proxy_cfg_text.as_bytes())
                 .map_err(|e| err_pack(format!("write {}: {}", proxy_cfg_name, e), false))?;
             let mut proxy_args = vec!["run".into()];
             if proxy_backend == CoreBackend::SingBox {
@@ -1393,7 +1470,11 @@ pub async fn start_connection(
                     &runtime.logs,
                     "info",
                     "prism",
-                    format!("Starting tun2proxy: {} {}", t2p_path.display(), preview.cli_args.join(" ")),
+                    format!(
+                        "Starting tun2proxy: {} {}",
+                        t2p_path.display(),
+                        redact_cli_args(&preview.cli_args)
+                    ),
                 );
                 let mut t2p_proc = match spawn_child(
                     &t2p_path,
@@ -1925,5 +2006,102 @@ mod tests {
         assert_ne!(proxy_pid_after, orig_proxy_pid, "paired proxy PID must be replaced");
         assert!(proxy_alive, "new paired proxy must be alive and listening");
         assert_eq!(server_after.as_deref(), Some(s2.id.as_str()));
+    }
+
+    #[test]
+    fn windows_tasklist_matching_verifies_core_image_name() {
+        assert!(windows_tasklist_matches_expected(
+            "\"sing-box.exe\",\"1234\",\"Console\",\"1\",\"20,000 K\"\r\n",
+            "sing-box"
+        ));
+        assert!(windows_tasklist_matches_expected(
+            "\"xray.exe\",\"5678\",\"Console\",\"1\",\"10,000 K\"",
+            "xray"
+        ));
+        assert!(windows_tasklist_matches_expected(
+            "\"tun2proxy-x86_64-pc-windows-msvc.exe\",\"999\",\"Console\",\"1\",\"5,000 K\"",
+            "tun2proxy"
+        ));
+        assert!(!windows_tasklist_matches_expected(
+            "\"notepad.exe\",\"1234\",\"Console\",\"1\",\"20,000 K\"",
+            "sing-box"
+        ));
+        assert!(!windows_tasklist_matches_expected(
+            "\"xray.exe\",\"1234\",\"Console\",\"1\",\"20,000 K\"",
+            "sing-box"
+        ));
+        assert!(!windows_tasklist_matches_expected(
+            "INFO: No tasks are running which match the specified criteria.",
+            "xray"
+        ));
+    }
+
+    #[test]
+    fn bundled_only_mode_ignores_custom_and_downloaded_binaries() {
+        let dir = std::env::temp_dir().join(format!("prism-elev-{}", uuid::Uuid::new_v4()));
+        let cores_dir = dir.join("cores");
+        std::fs::create_dir_all(&cores_dir).unwrap();
+        let custom_bin = dir.join("evil-sing-box");
+        let dl_bin = cores_dir.join(exe_suffix("sing-box"));
+        std::fs::write(&custom_bin, b"evil").unwrap();
+        std::fs::write(&dl_bin, b"evil").unwrap();
+
+        let mut custom = HashMap::new();
+        custom.insert(CoreBackend::SingBox, custom_bin.to_string_lossy().to_string());
+
+        let normal = resolve_binary_with_source_inner(CoreBackend::SingBox, &dir, &custom, false).unwrap();
+        assert_eq!(normal.1, "custom");
+
+        let bundled = resolve_binary_with_source_inner(CoreBackend::SingBox, &dir, &custom, true).unwrap();
+        assert_eq!(bundled.1, "bundled");
+        assert_ne!(bundled.0, custom_bin);
+        assert_ne!(bundled.0, dl_bin);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redact_cli_args_masks_proxy_passwords_only() {
+        let args = vec![
+            "--setup".into(),
+            "--proxy".into(),
+            "socks5://prism:s3cr3tP%40ss@127.0.0.1:10808".into(),
+            "--tun".into(),
+            "prism0".into(),
+        ];
+        let redacted = redact_cli_args(&args);
+        assert_eq!(
+            redacted,
+            "--setup --proxy socks5://prism:***@127.0.0.1:10808 --tun prism0"
+        );
+        assert!(!redacted.contains("s3cr3t"));
+    }
+
+    #[tokio::test]
+    async fn resolve_server_ips_for_bypass_skips_inactive_domains() {
+        let active = crate::parser::parse_uri(
+            "trojan://pw@198.51.100.10:443?security=tls&sni=example.com#Active",
+            None,
+        )
+        .unwrap();
+        let inactive_ip = crate::parser::parse_uri(
+            "trojan://pw@203.0.113.20:443?security=tls&sni=example.com#InactiveIP",
+            None,
+        )
+        .unwrap();
+        let inactive_dom = crate::parser::parse_uri(
+            "trojan://pw@should-not-resolve.invalid:443?security=tls&sni=example.com#InactiveDom",
+            None,
+        )
+        .unwrap();
+        let ips = resolve_server_ips_for_bypass(
+            &active,
+            &[active.clone(), inactive_ip, inactive_dom],
+            true,
+        )
+        .await;
+        assert!(ips.contains(&"198.51.100.10".to_string()));
+        assert!(ips.contains(&"203.0.113.20".to_string()));
+        assert_eq!(ips.len(), 2);
     }
 }

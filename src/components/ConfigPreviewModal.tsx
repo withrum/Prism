@@ -29,11 +29,15 @@ export function ConfigPreviewModal() {
       .previewCoreConfig(serverId)
       .then(setPreview)
       .catch((e) => setErr(String(e)));
-  }, [open, serverId]);
+  }, [open, serverId, privacy]);
 
   const copy = async () => {
     if (!preview) return;
-    await writeText(preview.primary_config);
+    const text = preview.primary_config.replace(
+      /([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/gi,
+      "$1***$3",
+    );
+    await writeText(text);
     pushToast("success", t.configModal.copied);
   };
 

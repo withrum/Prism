@@ -3,6 +3,7 @@
 use crate::config_gen;
 use crate::core_manager::{self, CoreRuntime};
 use crate::cores;
+use crate::diagnostics;
 use crate::models::*;
 use crate::parser;
 use crate::pinger;
@@ -321,12 +322,112 @@ pub async fn select_server_internal(
     Ok(())
 }
 
+pub fn enforce_lan_inbound_auth(tun: &mut TunnelSettings) -> bool {
+    if !tun.allow_lan {
+        return false;
+    }
+    let mut changed = false;
+    for (mode, user, pass) in [
+        (&mut tun.socks.auth_mode, &mut tun.socks.username, &mut tun.socks.password),
+        (&mut tun.http.auth_mode, &mut tun.http.username, &mut tun.http.password),
+    ] {
+        if *mode == InboundAuthMode::None
+            || (*mode == InboundAuthMode::Custom
+                && (user.trim().is_empty() || pass.trim().is_empty()))
+        {
+            *mode = InboundAuthMode::Auto;
+            changed = true;
+        }
+        if *mode == InboundAuthMode::Auto {
+            if user.trim().is_empty() {
+                *user = "prism".into();
+                changed = true;
+            }
+            if pass.trim().is_empty() {
+                *pass = uuid::Uuid::new_v4().simple().to_string()[..16].to_string();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+pub fn enforce_subscription_tls_policy(server: &mut ServerNode, sub_allow_insecure: bool) {
+    match &mut server.config {
+        ProtocolConfig::Vless(v) => v.tls.insecure = sub_allow_insecure,
+        ProtocolConfig::Trojan(t) => t.tls.insecure = sub_allow_insecure,
+        ProtocolConfig::Hysteria2(h) => h.insecure = sub_allow_insecure,
+        ProtocolConfig::WireGuard(_) => {}
+    }
+}
+
+fn redact_json_secrets(val: &mut serde_json::Value, inside_users: bool) {
+    const SECRET_KEYS: &[&str] = &[
+        "password",
+        "pass",
+        "secret",
+        "secretKey",
+        "private_key",
+        "preSharedKey",
+        "pre_shared_key",
+        "auth",
+        "uuid",
+    ];
+    match val {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if SECRET_KEYS.contains(&k.as_str()) || (inside_users && k == "id") {
+                    if let serde_json::Value::String(s) = v {
+                        if !s.is_empty() {
+                            *s = "***".into();
+                        }
+                        continue;
+                    }
+                }
+                redact_json_secrets(v, k == "users");
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                redact_json_secrets(item, inside_users);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_config_text(text: &str) -> String {
+    if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(text) {
+        redact_json_secrets(&mut json, false);
+        if let Ok(pretty) = serde_json::to_string_pretty(&json) {
+            return pretty;
+        }
+    }
+    text.split_whitespace()
+        .map(core_manager::redact_proxy_url_credentials)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn redact_config_preview(preview: &mut GeneratedConfigPreview) {
+    preview.cli_args = preview
+        .cli_args
+        .iter()
+        .map(|a| core_manager::redact_proxy_url_credentials(a))
+        .collect();
+    preview.primary_config = redact_config_text(&preview.primary_config);
+    if let Some(ref sec) = preview.secondary_config {
+        preview.secondary_config = Some(redact_config_text(sec));
+    }
+}
+
 pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Result<(), String> {
     let st = app.state::<AppState>();
     let mut notify_scheduler = false;
     let mut rescan_cores = false;
     let mut reconnect = false;
     let mut startup_change: Option<bool> = None;
+    let mut lan_auth_auto_enabled = false;
 
     {
         let mut p = st.persisted.write().await;
@@ -448,6 +549,9 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
             if tun.http.auth_mode == InboundAuthMode::Auto && tun.http.password.is_empty() {
                 tun.http.password = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
             }
+            if enforce_lan_inbound_auth(&mut tun) {
+                lan_auth_auto_enabled = true;
+            }
             if tun.socks.port >= 1024 {
                 s.mixed_port = tun.socks.port;
             }
@@ -483,6 +587,9 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
         if let Err(e) = core_manager::sync_launch_at_startup(enabled) {
             emit_toast(app, "warn", &format!("Autostart update failed: {}", e));
         }
+    }
+    if lan_auth_auto_enabled {
+        emit_toast(app, "info", "LAN proxy authentication enabled automatically");
     }
     if notify_scheduler {
         st.scheduler_notify.notify_waiters();
@@ -533,14 +640,7 @@ async fn apply_fetched_subscription(
 
     let mut added = 0usize;
     for mut s in fetched.payload.servers {
-        if sub_allow_insecure {
-            match &mut s.config {
-                ProtocolConfig::Vless(v) => v.tls.insecure = true,
-                ProtocolConfig::Trojan(t) => t.tls.insecure = true,
-                ProtocolConfig::Hysteria2(h) => h.insecure = true,
-                ProtocolConfig::WireGuard(_) => {}
-            }
-        }
+        enforce_subscription_tls_policy(&mut s, sub_allow_insecure);
         if dedup && !existing_keys.insert(s.duplicate_key()) {
             continue;
         }
@@ -1319,8 +1419,8 @@ pub async fn download_geo_asset(
     };
     let url_clean = url.trim().to_string();
     let parsed = url::Url::parse(&url_clean).map_err(|e| format!("Invalid URL: {}", e))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("Geo asset URL must use http:// or https://".into());
+    if parsed.scheme() != "https" {
+        return Err("Geo asset URL must use https://".into());
     }
 
     let (ua, data_dir, custom_paths) = {
@@ -1333,8 +1433,17 @@ pub async fn download_geo_asset(
         )
     };
 
+    const MAX_GEO_ASSET_BYTES: usize = 64 * 1024 * 1024;
+    let initial = parsed.clone();
+    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+        match subscription::validate_redirect_target(&initial, attempt.previous(), attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(msg) => attempt.error(msg),
+        }
+    });
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
+        .redirect(redirect_policy)
         .user_agent(ua)
         .build()
         .map_err(|e| e.to_string())?;
@@ -1346,16 +1455,38 @@ pub async fn download_geo_asset(
     if !resp.status().is_success() {
         return Err(format!("Failed to download {}: HTTP {}", file_name, resp.status()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed to read {} body: {}", file_name, e))?;
+    let content_len = resp.content_length();
+    if let Some(len) = content_len {
+        if len > MAX_GEO_ASSET_BYTES as u64 {
+            return Err(format!(
+                "Geo asset {} exceeds maximum allowed size ({} > {} bytes)",
+                file_name, len, MAX_GEO_ASSET_BYTES
+            ));
+        }
+    }
+    use futures::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut bytes = Vec::with_capacity(
+        content_len
+            .unwrap_or(0)
+            .min(MAX_GEO_ASSET_BYTES as u64) as usize,
+    );
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("Failed to read {} body: {}", file_name, e))?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_GEO_ASSET_BYTES {
+            return Err(format!(
+                "Geo asset {} exceeded maximum allowed size ({} bytes)",
+                file_name, MAX_GEO_ASSET_BYTES
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     if bytes.len() < 1024 {
         return Err(format!("Downloaded {} looks too small ({} bytes)", file_name, bytes.len()));
     }
 
     let cores_dir = data_dir.join("cores");
-    std::fs::create_dir_all(&cores_dir).map_err(|e| e.to_string())?;
+    storage::ensure_private_dir(&cores_dir).map_err(|e| e.to_string())?;
 
     // Preserve the sibling `.dat` file so `find_xray_asset_dir` returning `data_dir/cores` never hides it.
     let sibling_dest = cores_dir.join(sibling_name);
@@ -1475,13 +1606,17 @@ pub async fn preview_core_config(
         &p.settings.custom_core_paths,
     );
     let asset_dir = config_gen::find_xray_asset_dir(&st.data_dir, xray_bin.as_deref());
-    config_gen::generate_config(
+    let mut preview = config_gen::generate_config(
         &server,
         &p.settings,
         routing_opt,
         "<generated-at-connect>",
         asset_dir.as_deref(),
-    )
+    )?;
+    if p.settings.privacy_mode {
+        redact_config_preview(&mut preview);
+    }
+    Ok(preview)
 }
 
 #[tauri::command]
@@ -1516,9 +1651,16 @@ pub async fn grant_tun_privilege(app: AppHandle, backend: CoreBackend) -> Result
     let st = app.state::<AppState>();
     let custom = st.persisted.read().await.settings.custom_core_paths.clone();
     let data_dir = st.data_dir.clone();
-    let path = core_manager::resolve_binary_path(backend, &data_dir, &custom)
+    let (path, source) = core_manager::resolve_binary_with_source(backend, &data_dir, &custom)
         .ok_or_else(|| format!("{} binary not found", backend.label()))?;
-    let msg = tokio::task::spawn_blocking(move || cores::grant_tun_capability(&path))
+    if source == "custom" {
+        return Err(
+            "Automatic TUN privilege elevation is disabled for custom core paths (`custom`) for security reasons. Apply setcap manually if you trust this binary."
+                .into(),
+        );
+    }
+    let canon = cores::validate_cap_target_path(&path)?;
+    let msg = tokio::task::spawn_blocking(move || cores::grant_tun_capability(&canon))
         .await
         .map_err(|e| e.to_string())??;
     let detected = core_manager::detect_core_binaries(&data_dir, &custom);
@@ -1534,11 +1676,18 @@ pub async fn setup_linux_privileges(app: AppHandle) -> Result<String, String> {
     let custom = st.persisted.read().await.settings.custom_core_paths.clone();
     let data_dir = st.data_dir.clone();
     let current = core_manager::detect_core_binaries(&data_dir, &custom);
-    let bins: Vec<PathBuf> = current
-        .iter()
-        .filter(|c| c.available && !c.has_tun_privilege)
-        .filter_map(|c| c.path.as_ref().map(PathBuf::from))
-        .collect();
+    let mut bins: Vec<PathBuf> = Vec::new();
+    for c in current.iter().filter(|c| c.available && !c.has_tun_privilege) {
+        if c.source == "custom" {
+            return Err(format!(
+                "Automatic TUN privilege elevation is disabled for custom core paths (`custom`) for security reasons ({}). Remove the custom override or apply setcap manually.",
+                c.backend.label()
+            ));
+        }
+        if let Some(ref p) = c.path {
+            bins.push(cores::validate_cap_target_path(&PathBuf::from(p))?);
+        }
+    }
     let need_polkit = !cores::check_dns_polkit_rule_installed();
     let msg = tokio::task::spawn_blocking(move || cores::install_linux_privileges_once(&bins, need_polkit))
         .await
@@ -1724,7 +1873,125 @@ pub async fn clear_core_logs(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn run_network_diagnostics(
+    app: AppHandle,
+) -> Result<diagnostics::NetworkDiagnosticsReport, String> {
+    let (target, vpn_connected) = {
+        let st = app.state::<AppState>();
+        let p = st.persisted.read().await;
+        let rt = st.runtime.lock().await;
+        let active_server = rt
+            .connection
+            .server_id
+            .as_deref()
+            .and_then(|sid| p.servers.iter().find(|s| s.id == sid));
+        let target = resolve_active_proxy_ping_target(
+            &p.settings,
+            &rt.connection,
+            None,
+            active_server,
+        );
+        let connected = rt.connection.status == ConnectionStatus::Connected;
+        (target, connected)
+    };
+    diagnostics::run_full_diagnostics(target, vpn_connected).await
+}
+
+#[tauri::command]
+pub async fn check_service_availability(
+    app: AppHandle,
+    target: Option<String>,
+) -> Result<Vec<diagnostics::ServiceCheckItem>, String> {
+    let proxy_target = {
+        let st = app.state::<AppState>();
+        let p = st.persisted.read().await;
+        let rt = st.runtime.lock().await;
+        let active_server = rt
+            .connection
+            .server_id
+            .as_deref()
+            .and_then(|sid| p.servers.iter().find(|s| s.id == sid));
+        resolve_active_proxy_ping_target(
+            &p.settings,
+            &rt.connection,
+            None,
+            active_server,
+        )
+    };
+    diagnostics::check_services(proxy_target, target).await
+}
+
+#[tauri::command]
 pub async fn quit_app(app: AppHandle) -> Result<(), String> {
     quit_internal(&app).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_subscription_tls_policy_and_resets_insecure() {
+        let mut node = parser::parse_uri(
+            "trojan://pw@t.example.com:443?security=tls&allowInsecure=1#T",
+            Some("sub1"),
+        )
+        .unwrap();
+        assert!(matches!(&node.config, ProtocolConfig::Trojan(t) if t.tls.insecure));
+        enforce_subscription_tls_policy(&mut node, false);
+        assert!(matches!(&node.config, ProtocolConfig::Trojan(t) if !t.tls.insecure));
+        enforce_subscription_tls_policy(&mut node, true);
+        assert!(matches!(&node.config, ProtocolConfig::Trojan(t) if t.tls.insecure));
+    }
+
+    #[test]
+    fn enforces_auto_auth_when_allow_lan_is_enabled() {
+        let mut tun = TunnelSettings::default();
+        tun.allow_lan = true;
+        tun.socks.auth_mode = InboundAuthMode::None;
+        tun.http.auth_mode = InboundAuthMode::None;
+        let changed = enforce_lan_inbound_auth(&mut tun);
+        assert!(changed);
+        assert_eq!(tun.socks.auth_mode, InboundAuthMode::Auto);
+        assert!(!tun.socks.password.is_empty());
+        assert_eq!(tun.http.auth_mode, InboundAuthMode::Auto);
+        assert!(!tun.http.password.is_empty());
+    }
+
+    #[test]
+    fn redacts_config_preview_secrets_and_proxy_urls() {
+        let mut preview = GeneratedConfigPreview {
+            backend: CoreBackend::Tun2Proxy,
+            effective_backend: CoreBackend::Tun2Proxy,
+            auto_fallback_reason: None,
+            mode: TransportMode::TunProxy,
+            primary_name: "tun2proxy CLI".into(),
+            primary_config: "tun2proxy --proxy socks5://prism:topsecret@127.0.0.1:10808 --tun prism0".into(),
+            secondary_name: Some("sing-box.json".into()),
+            secondary_config: Some(
+                serde_json::json!({
+                    "outbounds": [{
+                        "type": "trojan",
+                        "password": "my-real-password",
+                        "uuid": "11111111-1111-1111-1111-111111111111"
+                    }],
+                    "inbounds": [{
+                        "users": [{ "username": "prism", "password": "inbound-password" }]
+                    }]
+                })
+                .to_string(),
+            ),
+            cli_args: vec!["--proxy".into(), "socks5://prism:topsecret@127.0.0.1:10808".into()],
+            warnings: vec![],
+        };
+        redact_config_preview(&mut preview);
+        assert!(!preview.primary_config.contains("topsecret"));
+        assert!(preview.primary_config.contains("socks5://prism:***@127.0.0.1:10808"));
+        assert!(!preview.cli_args[1].contains("topsecret"));
+        let sec = preview.secondary_config.unwrap();
+        assert!(!sec.contains("my-real-password"));
+        assert!(!sec.contains("inbound-password"));
+        assert!(!sec.contains("11111111-1111-1111-1111-111111111111"));
+    }
 }

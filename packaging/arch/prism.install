@@ -2,7 +2,7 @@ _apply_caps() {
   if command -v setcap >/dev/null 2>&1; then
     for bin in /opt/prism/sing-box /opt/prism/xray /opt/prism/tun2proxy; do
       if [ -f "$bin" ]; then
-        setcap cap_net_admin,cap_net_bind_service,cap_net_raw+ep "$bin" 2>/dev/null || true
+        setcap cap_net_admin+ep "$bin" 2>/dev/null || true
       fi
     done
   fi

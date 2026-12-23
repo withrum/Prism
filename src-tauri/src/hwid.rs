@@ -77,12 +77,13 @@ pub fn read_or_create_fallback_id(data_dir: &Path) -> String {
     if let Ok(existing) = std::fs::read_to_string(&path) {
         let trimmed = existing.trim();
         if !trimmed.is_empty() {
+            let _ = crate::storage::tighten_file_permissions(&path);
             return trimmed.to_string();
         }
     }
     let id = uuid::Uuid::new_v4().to_string();
-    let _ = std::fs::create_dir_all(data_dir);
-    let _ = std::fs::write(&path, &id);
+    let _ = crate::storage::ensure_private_dir(data_dir);
+    let _ = crate::storage::write_private_file(&path, id.as_bytes());
     id
 }
 

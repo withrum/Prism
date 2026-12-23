@@ -3,8 +3,81 @@
 use crate::models::*;
 use crate::parser::{self, ParsedPayload};
 use crate::routing;
+use futures::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
+
+pub const MAX_SUBSCRIPTION_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+pub fn is_local_or_private_url(u: &url::Url) -> bool {
+    let Some(host_raw) = u.host_str() else {
+        return true;
+    };
+    let host = host_raw.trim().trim_matches(['[', ']']);
+    if host.is_empty() {
+        return true;
+    }
+    let low = host.to_ascii_lowercase();
+    low == "localhost"
+        || low.ends_with(".localhost")
+        || crate::config_gen::is_private_or_loopback_ip(host)
+}
+
+pub fn validate_redirect_target(
+    initial_url: &url::Url,
+    previous_urls: &[url::Url],
+    next_url: &url::Url,
+) -> Result<(), String> {
+    if previous_urls.len() >= 8 {
+        return Err("Too many redirects (max 8)".into());
+    }
+    let next_scheme = next_url.scheme().to_ascii_lowercase();
+    if !matches!(next_scheme.as_str(), "http" | "https") {
+        return Err(format!("Blocked redirect to disallowed scheme `{}`", next_scheme));
+    }
+    let ever_https = initial_url.scheme().eq_ignore_ascii_case("https")
+        || previous_urls
+            .iter()
+            .any(|u| u.scheme().eq_ignore_ascii_case("https"));
+    if ever_https && next_scheme == "http" {
+        return Err("Blocked insecure HTTPS -> HTTP redirect downgrade".into());
+    }
+    if !is_local_or_private_url(initial_url) && is_local_or_private_url(next_url) {
+        return Err("Blocked redirect to private or loopback address".into());
+    }
+    Ok(())
+}
+
+async fn read_bounded_bytes(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let content_len = resp.content_length();
+    if let Some(len) = content_len {
+        if len > max_bytes as u64 {
+            return Err(format!(
+                "{} exceeds maximum allowed size ({} > {} bytes)",
+                label, len, max_bytes
+            ));
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let cap = content_len.unwrap_or(0).min(max_bytes as u64) as usize;
+    let mut buf = Vec::with_capacity(cap);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("Reading {} failed: {}", label, e))?;
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "{} exceeded maximum allowed size ({} bytes)",
+                label, max_bytes
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
 
 // Default User-Agent sent on subscription requests.
 // Panels checking a specific client UA can be overridden via Settings -> Tunnel -> User-Agent Preset.
@@ -291,11 +364,18 @@ async fn fetch_once(
     ua: &str,
     opts: &FetchOptions,
 ) -> Result<FetchedSubscription, String> {
+    let initial = parsed.clone();
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        match validate_redirect_target(&initial, attempt.previous(), attempt.url()) {
+            Ok(()) => attempt.follow(),
+            Err(msg) => attempt.error(msg),
+        }
+    });
     let mut builder = reqwest::Client::builder()
         .user_agent(ua)
         .danger_accept_invalid_certs(opts.allow_insecure)
         .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::limited(8));
+        .redirect(policy);
     if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]")) {
         builder = builder.no_proxy();
     }
@@ -309,7 +389,10 @@ async fn fetch_once(
         .map_err(|e| format!("Request failed: {}", e))?;
     let status = resp.status();
     if !status.is_success() {
-        let err_body = resp.text().await.unwrap_or_default();
+        let err_bytes = read_bounded_bytes(resp, MAX_ERROR_BODY_BYTES, "error response")
+            .await
+            .unwrap_or_default();
+        let err_body = String::from_utf8_lossy(&err_bytes);
         return Err(format_http_error(status, &err_body));
     }
     let mut headers = HashMap::new();
@@ -318,7 +401,8 @@ async fn fetch_once(
             headers.insert(k.as_str().to_lowercase(), v.to_string());
         }
     }
-    let body = resp.text().await.map_err(|e| format!("Reading body failed: {}", e))?;
+    let body_bytes = read_bounded_bytes(resp, MAX_SUBSCRIPTION_BYTES, "subscription body").await?;
+    let body = String::from_utf8_lossy(&body_bytes);
     process_response(&headers, &body, subscription_id)
 }
 
@@ -651,5 +735,68 @@ mod tests {
         assert!(err_400.contains("HWID rejected"), "got: {}", err_400);
         assert!(!err_400.contains("supersecret123"), "leaked token: {}", err_400);
         assert!(!err_400.contains("abcdef0123456789abcdef0123456789"), "leaked bearer: {}", err_400);
+    }
+
+    #[test]
+    fn redirect_policy_blocks_https_downgrade_and_ssrf_targets() {
+        let initial_https = url::Url::parse("https://provider.example/sub").unwrap();
+        let http_down = url::Url::parse("http://provider.example/sub2").unwrap();
+        assert!(validate_redirect_target(&initial_https, &[], &http_down).is_err());
+
+        let prev_https = vec![url::Url::parse("https://cdn.provider.example/sub").unwrap()];
+        assert!(validate_redirect_target(&initial_https, &prev_https, &http_down).is_err());
+
+        for ssrf in [
+            "https://127.0.0.1/secret",
+            "https://10.0.0.1/secret",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://192.168.1.1/admin",
+            "https://[::1]/secret",
+            "https://localhost/secret",
+            "https://[::ffff:127.0.0.1]/secret",
+        ] {
+            let next = url::Url::parse(ssrf).unwrap();
+            assert!(
+                validate_redirect_target(&initial_https, &[], &next).is_err(),
+                "expected SSRF redirect blocked: {}",
+                ssrf
+            );
+        }
+
+        let public_https = url::Url::parse("https://cdn2.provider.example/sub").unwrap();
+        assert!(validate_redirect_target(&initial_https, &[], &public_https).is_ok());
+
+        // Local test server redirecting to itself remains allowed.
+        let local_init = url::Url::parse("http://127.0.0.1:8080/a").unwrap();
+        let local_next = url::Url::parse("http://127.0.0.1:8080/b").unwrap();
+        assert!(validate_redirect_target(&local_init, &[], &local_next).is_ok());
+
+        // Max 8 redirects enforced.
+        let eight: Vec<url::Url> = (0..8)
+            .map(|i| url::Url::parse(&format!("https://r{}.example/s", i)).unwrap())
+            .collect();
+        assert!(validate_redirect_target(&initial_https, &eight, &public_https).is_err());
+    }
+
+    #[tokio::test]
+    async fn fetch_rejects_oversized_subscription_body() {
+        let oversized_len = MAX_SUBSCRIPTION_BYTES + 1024;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                oversized_len
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        });
+        let err = fetch_subscription(&format!("http://127.0.0.1:{}/sub", port), "big")
+            .await
+            .unwrap_err();
+        let _ = server.await;
+        assert!(err.contains("maximum allowed size"), "unexpected err: {}", err);
     }
 }

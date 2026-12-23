@@ -1,11 +1,55 @@
 //! Atomic, mutex-serialized persistence for `state.json` and core PID tracking (`core.pid`).
 
-use crate::models::{PersistedState, ProtocolConfig, ProtocolKind, RoutingProfile};
-use std::fs::{self, File};
+use crate::models::{InboundAuthMode, PersistedState, ProtocolConfig, ProtocolKind, RoutingProfile};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+pub fn tighten_file_permissions(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+pub fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(data)?;
+    f.flush()?;
+    f.sync_all()?;
+    drop(f);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
 
 static STATE_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -23,8 +67,11 @@ pub fn pid_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn load_state(data_dir: &Path) -> PersistedState {
-    let _ = fs::create_dir_all(data_dir);
+    let _ = ensure_private_dir(data_dir);
     let path = state_path(data_dir);
+    if path.is_file() {
+        let _ = tighten_file_permissions(&path);
+    }
     let mut state = match fs::read_to_string(&path) {
         Ok(raw) => match serde_json::from_str::<PersistedState>(&raw) {
             Ok(s) => s,
@@ -79,6 +126,32 @@ fn ensure_defaults(state: &mut PersistedState) {
         state.settings.interface.language = "en".into();
     }
     state.settings.tunnel.sanitize();
+    if state.settings.tunnel.allow_lan {
+        for (mode, user, pass) in [
+            (
+                &mut state.settings.tunnel.socks.auth_mode,
+                &mut state.settings.tunnel.socks.username,
+                &mut state.settings.tunnel.socks.password,
+            ),
+            (
+                &mut state.settings.tunnel.http.auth_mode,
+                &mut state.settings.tunnel.http.username,
+                &mut state.settings.tunnel.http.password,
+            ),
+        ] {
+            if *mode == InboundAuthMode::None || (*mode == InboundAuthMode::Custom && (user.trim().is_empty() || pass.trim().is_empty())) {
+                *mode = InboundAuthMode::Auto;
+            }
+            if *mode == InboundAuthMode::Auto {
+                if user.trim().is_empty() {
+                    *user = "prism".into();
+                }
+                if pass.trim().is_empty() {
+                    *pass = uuid::Uuid::new_v4().simple().to_string()[..16].to_string();
+                }
+            }
+        }
+    }
     // Auto-repair legacy Hysteria2 JSON nodes stored with empty auth before `hysteriaSettings.auth` parsing existed.
     for server in &mut state.servers {
         if server.protocol != ProtocolKind::Hysteria2
@@ -111,23 +184,16 @@ pub fn save_state(data_dir: &Path, state: &PersistedState) -> Result<(), String>
     let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = state_path(data_dir);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create data dir: {}", e))?;
+        ensure_private_dir(parent).map_err(|e| format!("create data dir: {}", e))?;
     } else {
-        fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {}", e))?;
+        ensure_private_dir(data_dir).map_err(|e| format!("create data dir: {}", e))?;
     }
 
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = data_dir.join(format!("state.json.{}.{}.tmp", std::process::id(), seq));
     let json = serde_json::to_vec_pretty(state).map_err(|e| format!("serialize state: {}", e))?;
 
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut f = File::create(&tmp)?;
-        f.write_all(&json)?;
-        f.flush()?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
+    if let Err(e) = write_private_file(&tmp, &json) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("write temp state: {}", e));
     }
@@ -145,13 +211,14 @@ pub fn save_state(data_dir: &Path, state: &PersistedState) -> Result<(), String>
 }
 
 pub fn write_core_pids(data_dir: &Path, entries: &[(u32, String)]) -> Result<(), String> {
-    fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {}", e))?;
+    ensure_private_dir(data_dir).map_err(|e| format!("create data dir: {}", e))?;
     let content = entries
         .iter()
         .map(|(pid, name)| format!("{}:{}", pid, name))
         .collect::<Vec<_>>()
         .join("\n");
-    fs::write(pid_path(data_dir), content).map_err(|e| format!("write core.pid: {}", e))
+    write_private_file(&pid_path(data_dir), content.as_bytes())
+        .map_err(|e| format!("write core.pid: {}", e))
 }
 
 pub fn read_core_pids(data_dir: &Path) -> Vec<(u32, String)> {
@@ -291,6 +358,28 @@ mod tests {
             }
             _ => panic!("expected hysteria2"),
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_file_and_dir_permissions_enforced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("prism-perms-test-{}", uuid::Uuid::new_v4()));
+        let s = PersistedState::default();
+        save_state(&dir, &s).unwrap();
+        write_core_pids(&dir, &[(123, "xray".into())]).unwrap();
+
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(state_path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(pid_path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Simulate a legacy world-readable state.json and confirm load_state tightens it.
+        fs::set_permissions(state_path(&dir), fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(fs::metadata(state_path(&dir)).unwrap().permissions().mode() & 0o777, 0o644);
+        let _ = load_state(&dir);
+        assert_eq!(fs::metadata(state_path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

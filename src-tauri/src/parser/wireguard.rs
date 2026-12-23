@@ -147,6 +147,9 @@ pub fn parse_ini(text: &str) -> Result<ServerNode, String> {
         let (h, p) = endpoint.rsplit_once(':').ok_or("Endpoint must be host:port")?;
         (h.to_string(), p.parse::<u16>().map_err(|_| "bad endpoint port")?)
     };
+    if !is_valid_host(&host) {
+        return Err("invalid endpoint host".into());
+    }
     let awg = awg_from_pairs(|k| iface.get(k).cloned());
     let protocol = if awg.is_some() { ProtocolKind::AmneziaWG } else { ProtocolKind::WireGuard };
     let list = |m: &HashMap<String, String>, k: &str| m.get(k).map(|s| split_csv(s)).unwrap_or_default();

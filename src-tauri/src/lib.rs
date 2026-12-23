@@ -2,6 +2,7 @@ pub mod commands;
 pub mod config_gen;
 pub mod core_manager;
 pub mod cores;
+pub mod diagnostics;
 pub mod hwid;
 pub mod models;
 pub mod parser;
@@ -25,7 +26,7 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("prism-vpn"));
-            let _ = std::fs::create_dir_all(&data_dir);
+            let _ = storage::ensure_private_dir(&data_dir);
 
             core_manager::cleanup_orphaned_processes(&data_dir);
 
@@ -104,6 +105,8 @@ pub fn run() {
             commands::regenerate_inbound_credentials,
             commands::get_core_logs,
             commands::clear_core_logs,
+            commands::run_network_diagnostics,
+            commands::check_service_availability,
             commands::quit_app,
         ])
         .run(tauri::generate_context!())

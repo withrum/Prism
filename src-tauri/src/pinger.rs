@@ -40,7 +40,11 @@ pub async fn probe(host: &str, port: u16, protocol: ProtocolKind) -> Result<u32,
 }
 
 pub async fn probe_icmp(host: &str) -> Result<u32, String> {
-    let host = host.to_string();
+    let trimmed = host.trim();
+    if !crate::parser::is_valid_host(trimmed) {
+        return Err("Invalid host for ICMP ping".into());
+    }
+    let host = trimmed.to_string();
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "windows")]
         let out = std::process::Command::new("ping")
@@ -49,7 +53,7 @@ pub async fn probe_icmp(host: &str) -> Result<u32, String> {
             .map_err(|e| format!("ICMP failed: {}", e))?;
         #[cfg(not(target_os = "windows"))]
         let out = std::process::Command::new("ping")
-            .args(["-c", "1", "-W", "3", &host])
+            .args(["-c", "1", "-W", "3", "--", &host])
             .output()
             .map_err(|e| format!("ICMP failed: {}", e))?;
 
@@ -304,7 +308,7 @@ async fn handle_http_to_socks5_conn(
     }
 }
 
-async fn spawn_http_to_socks5_relay(
+pub(crate) async fn spawn_http_to_socks5_relay(
     socks_port: u16,
     auth: Option<(String, String)>,
 ) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
@@ -784,5 +788,13 @@ mod tests {
             assert!(res.ping_ms.is_some(), "error: {:?}", res.ping_error);
             assert_eq!(res.ping_method.as_deref(), Some(expected_method));
         }
+    }
+
+    #[tokio::test]
+    async fn icmp_rejects_option_injection_hosts() {
+        assert!(probe_icmp("-c 100 127.0.0.1").await.is_err());
+        assert!(probe_icmp("--help").await.is_err());
+        assert!(probe_icmp("-I eth0").await.is_err());
+        assert!(probe_icmp("").await.is_err());
     }
 }

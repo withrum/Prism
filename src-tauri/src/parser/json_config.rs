@@ -741,6 +741,10 @@ pub fn parse_config_object(
         }
     };
 
+    if !is_valid_host(&address) {
+        return Err("invalid server host".into());
+    }
+
     let remarks = non_empty_str(obj, &["remarks", "remark", "name", "ps", "title"]);
     let tag_name = non_empty_str(outbound, &["tag"])
         .filter(|tag| !GENERIC_TAGS.contains(&tag.to_lowercase().as_str()));

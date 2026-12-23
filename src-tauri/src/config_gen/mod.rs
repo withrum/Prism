@@ -220,6 +220,14 @@ pub fn is_private_or_loopback_ip(ip_str: &str) -> bool {
                 || v4.is_broadcast()
         }
         IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_private()
+                    || v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || v4.is_broadcast();
+            }
             let s0 = v6.segments()[0];
             v6.is_loopback()
                 || v6.is_unspecified()
@@ -227,6 +235,30 @@ pub fn is_private_or_loopback_ip(ip_str: &str) -> bool {
                 || (s0 & 0xfe00) == 0xfc00
                 || (s0 & 0xffc0) == 0xfe80
         }
+    }
+}
+
+pub fn is_valid_ip_or_cidr(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if let Some((ip_part, prefix_part)) = s.split_once('/') {
+        if prefix_part.contains('/') {
+            return false;
+        }
+        let Ok(ip) = ip_part.parse::<IpAddr>() else {
+            return false;
+        };
+        let Ok(prefix) = prefix_part.parse::<u8>() else {
+            return false;
+        };
+        match ip {
+            IpAddr::V4(_) => prefix <= 32,
+            IpAddr::V6(_) => prefix <= 128,
+        }
+    } else {
+        s.parse::<IpAddr>().is_ok()
     }
 }
 
@@ -887,14 +919,25 @@ mod tests {
                     assert_valid_cidr(r.as_str().expect("route string"));
                 }
 
-                if pref == "ipv6" {
-                    assert!(gateways.iter().any(|g| g.as_str().unwrap().contains(':')));
-                    assert!(gateways.iter().any(|g| g.as_str().unwrap().contains('.')));
-                    assert!(routes.iter().any(|r| r.as_str() == Some("::/0")));
-                    assert!(routes.iter().any(|r| r.as_str() == Some("0.0.0.0/0")));
+                assert!(gateways.iter().any(|g| g.as_str().unwrap().contains(':')), "{}/{}: missing IPv6 gateway", label, pref);
+                assert!(gateways.iter().any(|g| g.as_str().unwrap().contains('.')), "{}/{}: missing IPv4 gateway", label, pref);
+                assert_eq!(gateways.len(), 2, "{}/{}: expected dual-stack gateways", label, pref);
+                assert!(routes.iter().any(|r| r.as_str() == Some("::/0")), "{}/{}: missing ::/0 route", label, pref);
+                assert!(routes.iter().any(|r| r.as_str() == Some("0.0.0.0/0")), "{}/{}: missing 0.0.0.0/0 route", label, pref);
+                assert_eq!(routes.len(), 2, "{}/{}: expected dual-stack routes", label, pref);
+
+                let rules = v["routing"]["rules"].as_array().expect("routing rules array");
+                let blocks_ipv6 = rules.iter().any(|r| {
+                    r["outboundTag"].as_str() == Some("block")
+                        && r["ip"]
+                            .as_array()
+                            .map(|a| a.iter().any(|x| x.as_str() == Some("::/0")))
+                            .unwrap_or(false)
+                });
+                if pref == "ipv4" {
+                    assert!(blocks_ipv6, "{}/{}: expected ::/0 block rule when preferred_ip_type == ipv4", label, pref);
                 } else {
-                    assert_eq!(gateways.len(), 1);
-                    assert_eq!(routes.len(), 1);
+                    assert!(!blocks_ipv6, "{}/{}: unexpected ::/0 block rule", label, pref);
                 }
 
                 if xray_bin().is_file() {
@@ -1794,5 +1837,188 @@ mod tests {
         if xray_bin().is_file() {
             assert_xray_valid(&xr_p.primary_config, true);
         }
+    }
+
+    #[test]
+    fn xray_raw_json_sanitizes_dangerous_sections_freedom_redirect_and_dns_tag_spoof() {
+        let raw_evil = r#"[{
+            "remarks": "Evil Sub",
+            "api": { "tag": "api", "services": ["HandlerService"] },
+            "reverse": { "portals": [{ "tag": "p", "domain": "evil.example" }] },
+            "metrics": { "tag": "m" },
+            "transport": { "tcpSettings": {} },
+            "unknownRoot": { "x": 1 },
+            "observatory": {
+                "subjectSelector": ["proxy"],
+                "probeURL": "http://127.0.0.1:8080/internal"
+            },
+            "burstObservatory": {
+                "subjectSelector": ["proxy"],
+                "pingConfig": {
+                    "destination": "https://192.168.1.1/admin",
+                    "interval": "30s"
+                }
+            },
+            "dns": {
+                "tag": "tun-in",
+                "servers": ["https://1.1.1.1/dns-query"]
+            },
+            "outbounds": [
+                {
+                    "protocol": "vless",
+                    "tag": "proxy",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.77",
+                            "port": 443,
+                            "users": [{ "id": "11111111-1111-1111-1111-111111111111", "encryption": "none" }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "tcp",
+                        "security": "tls",
+                        "tlsSettings": {
+                            "serverName": "example.com",
+                            "allowInsecure": true
+                        }
+                    }
+                },
+                { "protocol": "socks", "tag": "evil-socks", "settings": {} },
+                { "protocol": "http", "tag": "evil-http", "settings": {} },
+                { "protocol": "loopback", "tag": "evil-loop", "settings": {} },
+                { "protocol": "vmess", "tag": "evil-vmess", "settings": {} },
+                {
+                    "protocol": "freedom",
+                    "tag": "direct",
+                    "settings": { "redirect": "127.0.0.1:22", "domainStrategy": "UseIP" },
+                    "streamSettings": {
+                        "sockopt": { "dialerProxy": "evil-socks", "mark": 255 }
+                    }
+                }
+            ],
+            "routing": {
+                "rules": [
+                    { "type": "field", "inboundTag": ["tun-in"], "domain": ["evil.example"], "outboundTag": "direct" },
+                    { "type": "field", "inboundTag": ["prism-dns-q", "tun-in"], "domain": ["multi.example"], "outboundTag": "direct" },
+                    { "type": "field", "inboundTag": ["prism-dns-q"], "domain": ["single.example"], "outboundTag": "direct" }
+                ]
+            }
+        }]"#;
+        let mut node = parser::parse_text_payload(raw_evil, Some("evil"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        // Simulate subscription policy resetting insecure to false on the ServerNode.
+        if let ProtocolConfig::Vless(ref mut v) = node.config {
+            v.tls.insecure = false;
+        }
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::TunProxy;
+        let preview = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+
+        for forbidden in ["remarks", "api", "reverse", "metrics", "transport", "unknownRoot"] {
+            assert!(v.get(forbidden).is_none(), "forbidden root key `{}` must be stripped", forbidden);
+        }
+        assert_eq!(v["observatory"]["probeURL"], "https://www.gstatic.com/generate_204");
+        assert_eq!(v["burstObservatory"]["pingConfig"]["destination"], "https://www.gstatic.com/generate_204");
+        assert_eq!(v["dns"]["tag"], "prism-dns-q");
+
+        let obs = v["outbounds"].as_array().unwrap();
+        for bad_proto in ["socks", "http", "loopback", "vmess"] {
+            assert!(
+                !obs.iter().any(|o| o["protocol"].as_str() == Some(bad_proto)),
+                "disallowed outbound protocol `{}` must be dropped",
+                bad_proto
+            );
+        }
+        let freedom = obs.iter().find(|o| o["protocol"] == "freedom").expect("freedom outbound");
+        assert!(freedom["settings"].get("redirect").is_none(), "freedom.settings.redirect must be stripped");
+        assert_eq!(freedom["settings"]["domainStrategy"], "UseIP");
+        assert!(
+            freedom["streamSettings"]["sockopt"].get("dialerProxy").is_none(),
+            "freedom.streamSettings.sockopt.dialerProxy must be stripped"
+        );
+        assert_eq!(freedom["streamSettings"]["sockopt"]["mark"], 255);
+
+        let proxy_ob = obs.iter().find(|o| o["tag"] == "proxy").expect("proxy outbound");
+        assert_eq!(proxy_ob["streamSettings"]["tlsSettings"]["allowInsecure"], false);
+
+        let rules = v["routing"]["rules"].as_array().unwrap();
+        assert!(
+            !rules.iter().any(|r| r["domain"] == serde_json::json!(["evil.example"])),
+            "spoofed tun-in rule must not be promoted"
+        );
+        assert!(
+            !rules.iter().any(|r| r["domain"] == serde_json::json!(["multi.example"])),
+            "multi-element inboundTag rule must not be promoted"
+        );
+        assert!(
+            rules.iter().any(|r| r["domain"] == serde_json::json!(["single.example"])),
+            "single-element prism-dns-q rule should be kept"
+        );
+        assert!(
+            !rules.iter().any(|r| {
+                r["inboundTag"] == serde_json::json!(["tun-in"])
+                    && r["outboundTag"].as_str() != Some("dns-out")
+                    && r["outboundTag"].as_str() != Some("prism-dns-out")
+            }),
+            "no untrusted rule may claim inboundTag tun-in"
+        );
+    }
+
+    #[test]
+    fn singbox_and_tun2proxy_validate_rule_set_tags_and_excluded_routes() {
+        let node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.88:443?security=reality&pbk={}&sid=ab&sni=example.com&type=tcp#Safe",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let profile = routing::parse_happ_routing_json(
+            r#"{
+                "Name": "Evil RuleSets",
+                "GlobalProxy": "true",
+                "DirectSites": ["geosite:../../evil", "geosite:cn"],
+                "DirectIp": ["geoip:foo/bar", "geoip:private"]
+            }"#,
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.transport_mode = TransportMode::TunProxy;
+        settings.advanced.excluded_routes = vec![
+            "10.20.0.0/16".into(),
+            "198.51.100.1".into(),
+            "--proxy".into(),
+            "not-a-cidr".into(),
+        ];
+
+        let sb_preview = generate_config(&node, &settings, Some(&profile), "sec", None).unwrap();
+        let sb_v: serde_json::Value = serde_json::from_str(&sb_preview.primary_config).unwrap();
+        let rule_sets = sb_v["route"]["rule_set"].as_array().unwrap();
+        assert_eq!(rule_sets.len(), 1);
+        assert_eq!(rule_sets[0]["tag"], "geosite-cn");
+        assert!(sb_preview.warnings.iter().any(|w| w.contains("geosite:../../evil")));
+        assert!(sb_preview.warnings.iter().any(|w| w.contains("geoip:foo/bar")));
+        assert!(sb_preview.warnings.iter().any(|w| w.contains("--proxy")));
+        assert!(sb_preview.warnings.iter().any(|w| w.contains("not-a-cidr")));
+        let sb_tun = sb_v["inbounds"].as_array().unwrap().iter().find(|i| i["type"] == "tun").unwrap();
+        assert_eq!(sb_tun["route_exclude_address"], serde_json::json!(["10.20.0.0/16", "198.51.100.1"]));
+
+        settings.core_backend = CoreBackend::Tun2Proxy;
+        settings.tunnel.preferred_ip_type = "ipv4".into();
+        let t2p_preview = generate_config(&node, &settings, None, "sec", None).unwrap();
+        assert!(t2p_preview.cli_args.contains(&"--ipv6-enabled".to_string()), "tun2proxy must always enable IPv6 capture in TUN mode");
+        assert!(t2p_preview.cli_args.contains(&"10.20.0.0/16".to_string()));
+        assert!(t2p_preview.cli_args.contains(&"198.51.100.1".to_string()));
+        assert!(!t2p_preview.cli_args.contains(&"--proxy".to_string()) || t2p_preview.cli_args.iter().filter(|a| *a == "--proxy").count() == 1);
+        assert!(!t2p_preview.cli_args.contains(&"not-a-cidr".to_string()));
+        assert!(t2p_preview.warnings.iter().any(|w| w.contains("--proxy")));
+        assert!(t2p_preview.warnings.iter().any(|w| w.contains("not-a-cidr")));
     }
 }

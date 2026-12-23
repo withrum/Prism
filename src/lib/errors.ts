@@ -54,6 +54,8 @@ export function formatBackendMessage(raw: string, t: TranslationDict): string {
       return t.toasts.routingEnabled;
     case "Routing rules bypassed":
       return t.toasts.routingBypassed;
+    case "LAN proxy authentication enabled automatically":
+      return t.toasts.lanAuthAutoEnabled;
   }
 
   const savedProfileMatch = msg.match(/^Saved routing profile `([\s\S]+)`$/);
