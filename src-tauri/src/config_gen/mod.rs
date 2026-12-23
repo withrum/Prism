@@ -113,6 +113,79 @@ pub fn generate_config(
     Ok(preview)
 }
 
+pub(crate) struct ServerResolverDomain {
+    pub scheme: String, // "https" | "tls" | "quic" | "h3"
+    pub host: String,
+    pub port: Option<u16>,
+    pub path: Option<String>,
+}
+
+pub(crate) struct ServerResolverSpec {
+    pub ip: Option<IpAddr>,
+    pub domain: Option<ServerResolverDomain>,
+}
+
+/// Parse optional user-configured DNS IP / DNS Domain used specifically to resolve VPN server
+/// hostnames before the tunnel comes up. Returns `None` when `enable_server_resolving` is off or
+/// when neither a valid IP nor domain/URL is configured.
+pub(crate) fn parse_server_resolver(adv: &AdvancedSettings) -> Option<ServerResolverSpec> {
+    if !adv.enable_server_resolving {
+        return None;
+    }
+    let ip = adv.server_resolving_dns_ip.trim().parse::<IpAddr>().ok();
+    let domain_raw = adv.server_resolving_dns_domain.trim();
+    let domain = if domain_raw.is_empty() {
+        None
+    } else if domain_raw.contains("://") {
+        url::Url::parse(domain_raw).ok().and_then(|u| {
+            let scheme = u.scheme().to_ascii_lowercase();
+            if !matches!(scheme.as_str(), "https" | "tls" | "quic" | "h3") {
+                return None;
+            }
+            let host = u.host_str()?.trim().trim_matches(['[', ']']).to_string();
+            if host.is_empty() {
+                return None;
+            }
+            let port = u.port();
+            let path = if matches!(scheme.as_str(), "https" | "h3") {
+                let p = u.path();
+                if p.is_empty() || p == "/" {
+                    Some("/dns-query".to_string())
+                } else {
+                    Some(p.to_string())
+                }
+            } else {
+                None
+            };
+            Some(ServerResolverDomain {
+                scheme,
+                host,
+                port,
+                path,
+            })
+        })
+    } else {
+        let valid_host = !domain_raw.chars().any(|c| c.is_whitespace() || c == '/')
+            && domain_raw.contains('.')
+            && domain_raw.parse::<IpAddr>().is_err();
+        if valid_host {
+            Some(ServerResolverDomain {
+                scheme: "https".to_string(),
+                host: domain_raw.to_string(),
+                port: None,
+                path: Some("/dns-query".to_string()),
+            })
+        } else {
+            None
+        }
+    };
+
+    if ip.is_none() && domain.is_none() {
+        return None;
+    }
+    Some(ServerResolverSpec { ip, domain })
+}
+
 pub fn resolve_host_ip(host: &str, port: u16) -> String {
     if host.parse::<IpAddr>().is_ok() {
         return host.to_string();
@@ -1467,5 +1540,259 @@ mod tests {
                     .map(|a| a.iter().any(|x| x == "full:node.example.invalid"))
                     .unwrap_or(false)
         }));
+    }
+
+    #[test]
+    fn singbox_server_resolving_dns_ip_and_domain_passes_live_check() {
+        let node = crate::parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@srv.example.invalid:443?security=reality&pbk={}&sid=ab&sni=srv.example.invalid&type=tcp#SB",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+
+        // 1. IP + bare domain (DoH pinned to IP)
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.transport_mode = TransportMode::TunProxy;
+        settings.advanced.enable_server_resolving = true;
+        settings.advanced.server_resolving_dns_ip = "1.1.1.1".into();
+        settings.advanced.server_resolving_dns_domain = "cloudflare-dns.com".into();
+
+        let p_both = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_both: serde_json::Value = serde_json::from_str(&p_both.primary_config).unwrap();
+        assert_eq!(v_both["route"]["default_domain_resolver"], "server_resolver");
+        let sr_both = v_both["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "server_resolver")
+            .expect("server_resolver missing");
+        assert_eq!(sr_both["type"], "https");
+        assert_eq!(sr_both["server"], "1.1.1.1");
+        assert_eq!(sr_both["path"], "/dns-query");
+        assert_eq!(sr_both["tls"]["server_name"], "cloudflare-dns.com");
+        assert!(v_both["dns"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["server"] == "server_resolver"));
+        assert!(v_both["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["outbound"] == "direct"
+                && r["ip_cidr"]
+                    .as_array()
+                    .map(|a| a.iter().any(|x| x == "1.1.1.1/32"))
+                    .unwrap_or(false)));
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&p_both.primary_config);
+        }
+
+        // 2. IP only (direct UDP)
+        settings.advanced.server_resolving_dns_domain.clear();
+        let p_ip = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_ip: serde_json::Value = serde_json::from_str(&p_ip.primary_config).unwrap();
+        let sr_ip = v_ip["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "server_resolver")
+            .unwrap();
+        assert_eq!(sr_ip["type"], "udp");
+        assert_eq!(sr_ip["server"], "1.1.1.1");
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&p_ip.primary_config);
+        }
+
+        // 3. Domain only (full tls:// URL)
+        settings.advanced.server_resolving_dns_ip.clear();
+        settings.advanced.server_resolving_dns_domain = "tls://dns.quad9.net".into();
+        let p_dom = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_dom: serde_json::Value = serde_json::from_str(&p_dom.primary_config).unwrap();
+        let sr_dom = v_dom["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "server_resolver")
+            .unwrap();
+        assert_eq!(sr_dom["type"], "tls");
+        assert_eq!(sr_dom["server"], "dns.quad9.net");
+        assert_eq!(sr_dom["domain_resolver"], "local");
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&p_dom.primary_config);
+        }
+
+        // 4. Disabled: falls back to local resolver
+        settings.advanced.enable_server_resolving = false;
+        settings.advanced.server_resolving_dns_ip = "1.1.1.1".into();
+        let p_off = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_off: serde_json::Value = serde_json::from_str(&p_off.primary_config).unwrap();
+        assert_eq!(v_off["route"]["default_domain_resolver"], "local");
+        assert!(v_off["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["tag"] != "server_resolver"));
+    }
+
+    #[test]
+    fn xray_server_resolving_dns_ip_and_domain_passes_live_check() {
+        let node = crate::parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@srv.example.invalid:443?security=reality&pbk={}&sid=ab&sni=srv.example.invalid&type=xhttp&path=%2Fx#XR",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+
+        // 1. IP + domain (https+local pinned via dns.hosts)
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::TunProxy;
+        settings.advanced.enable_server_resolving = true;
+        settings.advanced.server_resolving_dns_ip = "1.1.1.1".into();
+        settings.advanced.server_resolving_dns_domain = "https://cloudflare-dns.com/dns-query".into();
+
+        let p_both = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_both: serde_json::Value = serde_json::from_str(&p_both.primary_config).unwrap();
+        assert_eq!(v_both["dns"]["hosts"]["cloudflare-dns.com"], "1.1.1.1");
+        assert_eq!(
+            v_both["dns"]["servers"][0]["address"],
+            "https+local://cloudflare-dns.com/dns-query"
+        );
+        assert!(v_both["dns"]["servers"][0]["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == "full:srv.example.invalid"));
+        assert!(v_both["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["outboundTag"] == "direct"
+                && r["ip"]
+                    .as_array()
+                    .map(|a| a.iter().any(|x| x == "1.1.1.1"))
+                    .unwrap_or(false)));
+        if xray_bin().is_file() {
+            assert_xray_valid(&p_both.primary_config, true);
+        }
+
+        // 2. IP only
+        settings.advanced.server_resolving_dns_domain.clear();
+        let p_ip = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_ip: serde_json::Value = serde_json::from_str(&p_ip.primary_config).unwrap();
+        assert_eq!(v_ip["dns"]["servers"][0]["address"], "1.1.1.1");
+        if xray_bin().is_file() {
+            assert_xray_valid(&p_ip.primary_config, true);
+        }
+
+        // 3. Domain only (bare host -> https+local)
+        settings.advanced.server_resolving_dns_ip.clear();
+        settings.advanced.server_resolving_dns_domain = "dns.google".into();
+        let p_dom = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_dom: serde_json::Value = serde_json::from_str(&p_dom.primary_config).unwrap();
+        assert_eq!(
+            v_dom["dns"]["servers"][0]["address"],
+            "https+local://dns.google/dns-query"
+        );
+        assert!(v_dom["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["outboundTag"] == "direct"
+                && r["domain"]
+                    .as_array()
+                    .map(|a| a.iter().any(|x| x == "full:dns.google"))
+                    .unwrap_or(false)));
+        if xray_bin().is_file() {
+            assert_xray_valid(&p_dom.primary_config, true);
+        }
+
+        // 4. Disabled
+        settings.advanced.enable_server_resolving = false;
+        settings.advanced.server_resolving_dns_ip = "1.1.1.1".into();
+        let p_off = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v_off: serde_json::Value = serde_json::from_str(&p_off.primary_config).unwrap();
+        assert!(v_off["dns"]["servers"][0].is_string());
+    }
+
+    #[test]
+    fn routing_profile_dns_hosts_and_fakedns_pass_live_checks() {
+        let profile = routing::parse_happ_routing_json(
+            r#"{
+                "Name": "Happ Full",
+                "GlobalProxy": "true",
+                "RouteOrder": ["block", "direct", "proxy"],
+                "DomainStrategy": "IPIfNonMatch",
+                "EnableFakeDNS": "true",
+                "RemoteDNSType": "DoH",
+                "RemoteDNSDomain": "https://cloudflare-dns.com/dns-query",
+                "RemoteDNSIP": "1.1.1.1",
+                "DomesticDNSType": "DoH",
+                "DomesticDNSDomain": "https://dns.google/dns-query",
+                "DomesticDNSIP": "8.8.8.8",
+                "DnsHosts": {"my.local": "10.0.0.5"},
+                "DirectSites": ["domain:ru"],
+                "DirectIp": ["geoip:private"],
+                "BlockSites": ["domain:ads.example"]
+            }"#,
+        )
+        .unwrap();
+        assert!(profile.enable_fake_dns);
+
+        let sb_node = crate::parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@srv.example.invalid:443?security=reality&pbk={}&sid=ab&sni=srv.example.invalid&type=tcp#SB",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let mut sb_settings = AppSettings::default();
+        sb_settings.core_backend = CoreBackend::SingBox;
+        sb_settings.transport_mode = TransportMode::TunProxy;
+        let sb_p = generate_config(&sb_node, &sb_settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+        let sb_v: serde_json::Value = serde_json::from_str(&sb_p.primary_config).unwrap();
+        let sb_servers = sb_v["dns"]["servers"].as_array().unwrap();
+        assert!(sb_servers.iter().any(|s| s["tag"] == "remote" && s["server"] == "1.1.1.1" && s["tls"]["server_name"] == "cloudflare-dns.com"));
+        assert!(sb_servers.iter().any(|s| s["tag"] == "local" && s["server"] == "8.8.8.8" && s["tls"]["server_name"] == "dns.google"));
+        assert!(sb_servers.iter().any(|s| s["tag"] == "fakeip" && s["type"] == "fakeip"));
+        assert_eq!(sb_v["dns"]["independent_cache"], true);
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&sb_p.primary_config);
+        }
+
+        let xr_node = crate::parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@srv.example.invalid:443?security=reality&pbk={}&sid=ab&sni=srv.example.invalid&type=xhttp&path=%2Fx#XR",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let mut xr_settings = AppSettings::default();
+        xr_settings.core_backend = CoreBackend::Xray;
+        xr_settings.transport_mode = TransportMode::TunProxy;
+        let xr_p = generate_config(&xr_node, &xr_settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+        let xr_v: serde_json::Value = serde_json::from_str(&xr_p.primary_config).unwrap();
+        assert_eq!(xr_v["dns"]["hosts"]["my.local"], "10.0.0.5");
+        assert_eq!(xr_v["dns"]["hosts"]["cloudflare-dns.com"], "1.1.1.1");
+        assert_eq!(xr_v["dns"]["hosts"]["dns.google"], "8.8.8.8");
+        assert!(xr_v["fakedns"].is_array());
+        assert!(xr_v["dns"]["servers"].as_array().unwrap().iter().any(|s| s == "fakedns"));
+        assert!(xr_v["inbounds"][0]["sniffing"]["destOverride"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "fakedns"));
+        if xray_bin().is_file() {
+            assert_xray_valid(&xr_p.primary_config, true);
+        }
     }
 }

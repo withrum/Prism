@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ClipboardPaste, Eye, EyeOff, Minus, Square, X } from "lucide-react";
 import { motion } from "framer-motion";
@@ -9,9 +10,46 @@ export function TitleBar() {
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const { t } = useI18n();
+  const [isMaximized, setIsMaximized] = useState(false);
 
   const privacy = snapshot?.settings.privacy_mode ?? false;
   const status = snapshot?.connection.status ?? "disconnected";
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    const syncMax = async () => {
+      try {
+        const w = getCurrentWindow();
+        const max = await w.isMaximized();
+        if (!cancelled) setIsMaximized(max);
+      } catch {
+        // ignore in non-Tauri preview
+      }
+    };
+    void syncMax();
+    try {
+      const w = getCurrentWindow();
+      w.onResized(() => {
+        void syncMax();
+      })
+        .then((fn) => {
+          if (cancelled) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // ignore
+    }
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.maximized = isMaximized ? "true" : "false";
+  }, [isMaximized]);
 
   const statusMeta =
     status === "connected"
@@ -51,10 +89,12 @@ export function TitleBar() {
 
       <div className="flex items-center gap-0.5">
         <motion.button
+          type="button"
           whileTap={{ scale: 0.94 }}
           onClick={() => updateSettings({ privacy_mode: !privacy }, true)}
           title={privacy ? t.titlebar.showSensitive : t.titlebar.hideSensitive}
           aria-label={privacy ? t.titlebar.showSensitive : t.titlebar.hideSensitive}
+          aria-pressed={privacy}
           className={`hit-target flex items-center justify-center rounded-full transition-colors ${
             privacy ? "badge-info" : "text-ink-2 hover:bg-surface-hover hover:text-ink"
           }`}
@@ -62,6 +102,7 @@ export function TitleBar() {
           {privacy ? <EyeOff className="h-4 w-4" strokeWidth={1.85} /> : <Eye className="h-4 w-4" strokeWidth={1.85} />}
         </motion.button>
         <motion.button
+          type="button"
           whileTap={{ scale: 0.94 }}
           onClick={importFromClipboard}
           title={t.titlebar.importClipboard}
@@ -74,6 +115,7 @@ export function TitleBar() {
         <div className="mx-1 h-4 w-px bg-line" />
 
         <motion.button
+          type="button"
           whileTap={{ scale: 0.94 }}
           onClick={() => win().minimize()}
           aria-label={t.titlebar.minimize}
@@ -83,15 +125,29 @@ export function TitleBar() {
           <Minus className="h-4 w-4" strokeWidth={1.85} />
         </motion.button>
         <motion.button
+          type="button"
           whileTap={{ scale: 0.94 }}
           onClick={() => win().toggleMaximize()}
-          aria-label={t.titlebar.maximize}
-          title={t.titlebar.maximize}
+          aria-label={isMaximized ? t.titlebar.restore : t.titlebar.maximize}
+          title={isMaximized ? t.titlebar.restore : t.titlebar.maximize}
           className="hit-target flex items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink"
         >
-          <Square className="h-3.5 w-3.5" strokeWidth={1.85} />
+          {isMaximized ? (
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <rect x="2.5" y="5" width="8.5" height="8.5" rx="1.4" stroke="currentColor" strokeWidth="1.6" />
+              <path
+                d="M5.5 5V3.9C5.5 3.1268 6.1268 2.5 6.9 2.5H12.1C12.8732 2.5 13.5 3.1268 13.5 3.9V9.1C13.5 9.8732 12.8732 10.5 12.1 10.5H11"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              />
+            </svg>
+          ) : (
+            <Square className="h-3.5 w-3.5" strokeWidth={1.85} />
+          )}
         </motion.button>
         <motion.button
+          type="button"
           whileTap={{ scale: 0.94 }}
           onClick={() => win().close()}
           aria-label={t.titlebar.close}

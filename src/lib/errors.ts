@@ -7,8 +7,8 @@ function truncateDetail(s: string, maxLen = 140): string {
 }
 
 /**
- * Translate structured Rust subscription error prefixes (`[sub:*]`) into localized EN/RU text
- * and compact legacy persisted error blobs so large JSON payloads never dump into toasts/banners.
+ * Translate structured Rust subscription error prefixes (`[sub:*]`) and known backend toast
+ * messages into localized EN/RU text, compacting large JSON payloads so they never flood the UI.
  */
 export function formatBackendMessage(raw: string, t: TranslationDict): string {
   const msg = raw.trim();
@@ -38,6 +38,55 @@ export function formatBackendMessage(raw: string, t: TranslationDict): string {
     const match = msg.match(/\(([\s\S]*)\)$/);
     const inner = match?.[1]?.trim();
     return inner ? `${t.errors.subNoServers} (${truncateDetail(inner, 100)})` : t.errors.subNoServers;
+  }
+
+  // Known backend toast messages
+  switch (msg) {
+    case "User data cleared":
+      return t.toasts.userDataCleared;
+    case "Settings reset to defaults":
+      return t.toasts.settingsReset;
+    case "TUN configuration reset":
+      return t.toasts.tunReset;
+    case "Background core service restarted":
+      return t.toasts.serviceRestarted;
+    case "Routing rules enabled":
+      return t.toasts.routingEnabled;
+    case "Routing rules bypassed":
+      return t.toasts.routingBypassed;
+  }
+
+  const savedProfileMatch = msg.match(/^Saved routing profile `([\s\S]+)`$/);
+  if (savedProfileMatch) {
+    return t.toasts.savedRoutingProfile.replace("{name}", savedProfileMatch[1]);
+  }
+  const importedProfileMatch = msg.match(/^Imported routing profile `([\s\S]+)`$/);
+  if (importedProfileMatch) {
+    return t.toasts.importedRoutingProfile.replace("{name}", importedProfileMatch[1]);
+  }
+  const updatedGeoMatch = msg.match(/^Updated (geoip\.dat|geosite\.dat)$/);
+  if (updatedGeoMatch) {
+    return t.toasts.updatedGeoAsset.replace("{file}", updatedGeoMatch[1]);
+  }
+  const refreshedMatch = msg.match(/^Refreshed (\d+) subscription\(s\)$/);
+  if (refreshedMatch) {
+    return t.toasts.refreshedSubs.replace("{count}", refreshedMatch[1]);
+  }
+  const autoUpdatedMatch = msg.match(/^Auto-updated (\d+) subscription\(s\)$/);
+  if (autoUpdatedMatch) {
+    return t.toasts.autoUpdatedSubs.replace("{count}", autoUpdatedMatch[1]);
+  }
+  if (msg.startsWith("Autostart update failed:")) {
+    return t.toasts.autostartFailed.replace(
+      "{detail}",
+      truncateDetail(msg.slice("Autostart update failed:".length), 140),
+    );
+  }
+  if (msg.startsWith("Failed to save state:")) {
+    return t.toasts.saveStateFailed.replace(
+      "{detail}",
+      truncateDetail(msg.slice("Failed to save state:".length), 140),
+    );
   }
 
   return truncateDetail(msg, 320);

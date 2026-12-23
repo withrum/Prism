@@ -266,12 +266,133 @@ fn bootstrap_server_resolution(
         return;
     }
     direct_domains.insert(format!("full:{}", host));
-    if settings.transport_mode.has_tun() && settings.advanced.tun_enabled {
+    let has_custom_resolver = parse_server_resolver(&settings.advanced).is_some();
+    if settings.transport_mode.has_tun()
+        && settings.advanced.tun_enabled
+        && settings.advanced.enable_server_resolving
+        && !has_custom_resolver
+    {
         let ip = resolve_host_ip(&host, port);
         if is_ip(&ip) && !is_private_or_loopback_ip(&ip) {
             direct_ips.insert(ip.clone());
         }
         pin_server_domain(root, outbound, &host, &ip);
+    }
+}
+
+fn apply_custom_server_resolver(
+    root: &mut Map<String, Value>,
+    outbounds: &mut [Value],
+    settings: &AppSettings,
+    direct_ips: &mut BTreeSet<String>,
+    direct_domains: &mut BTreeSet<String>,
+) {
+    let Some(spec) = parse_server_resolver(&settings.advanced) else {
+        return;
+    };
+    if direct_domains.is_empty() {
+        return;
+    }
+    let server_domains: Vec<String> = direct_domains.iter().cloned().collect();
+
+    for ob in outbounds.iter_mut() {
+        let is_proxy = ob
+            .get("protocol")
+            .and_then(|p| p.as_str())
+            .map(|p| !UTILITY_OUTBOUNDS.contains(&p.trim().to_lowercase().as_str()))
+            .unwrap_or(false);
+        if !is_proxy {
+            continue;
+        }
+        if let Some(obj) = ob.as_object_mut() {
+            let stream = obj
+                .entry("streamSettings")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Value::Object(st) = stream {
+                let sock = st
+                    .entry("sockopt")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Value::Object(so) = sock {
+                    so.entry("domainStrategy").or_insert_with(|| json!("UseIP"));
+                }
+            }
+        }
+    }
+
+    let dns_obj = root
+        .entry("dns")
+        .or_insert_with(|| json!({ "tag": "dns-query", "servers": [] }));
+    let Some(dns_map) = dns_obj.as_object_mut() else {
+        return;
+    };
+
+    let address = match (&spec.ip, &spec.domain) {
+        (Some(ip), Some(dom)) => {
+            let ip_str = ip.to_string();
+            if !is_private_or_loopback_ip(&ip_str) {
+                direct_ips.insert(ip_str.clone());
+            }
+            let hosts = dns_map
+                .entry("hosts")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Value::Object(h) = hosts {
+                h.insert(dom.host.clone(), json!(ip_str));
+            }
+            let host_fmt = if dom.host.contains(':') {
+                format!("[{}]", dom.host)
+            } else {
+                dom.host.clone()
+            };
+            let port_suffix = dom.port.map(|p| format!(":{}", p)).unwrap_or_default();
+            match dom.scheme.as_str() {
+                "tls" => format!("tls+local://{}{}", host_fmt, port_suffix),
+                "quic" => format!("quic+local://{}{}", host_fmt, port_suffix),
+                _ => format!(
+                    "https+local://{}{}{}",
+                    host_fmt,
+                    port_suffix,
+                    dom.path.as_deref().unwrap_or("/dns-query")
+                ),
+            }
+        }
+        (Some(ip), None) => {
+            let ip_str = ip.to_string();
+            if !is_private_or_loopback_ip(&ip_str) {
+                direct_ips.insert(ip_str.clone());
+            }
+            ip_str
+        }
+        (None, Some(dom)) => {
+            direct_domains.insert(format!("full:{}", dom.host));
+            let host_fmt = if dom.host.contains(':') {
+                format!("[{}]", dom.host)
+            } else {
+                dom.host.clone()
+            };
+            let port_suffix = dom.port.map(|p| format!(":{}", p)).unwrap_or_default();
+            match dom.scheme.as_str() {
+                "tls" => format!("tls+local://{}{}", host_fmt, port_suffix),
+                "quic" => format!("quic+local://{}{}", host_fmt, port_suffix),
+                _ => format!(
+                    "https+local://{}{}{}",
+                    host_fmt,
+                    port_suffix,
+                    dom.path.as_deref().unwrap_or("/dns-query")
+                ),
+            }
+        }
+        (None, None) => return,
+    };
+
+    let scoped = json!({
+        "address": address,
+        "domains": server_domains
+    });
+    let servers = dns_map
+        .entry("servers")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Value::Array(arr) = servers {
+        arr.insert(0, scoped);
     }
 }
 
@@ -295,6 +416,8 @@ fn push_server_direct_rules(
             if !already_tracked
                 && settings.transport_mode.has_tun()
                 && settings.advanced.tun_enabled
+                && settings.advanced.enable_server_resolving
+                && parse_server_resolver(&settings.advanced).is_none()
             {
                 let ip = resolve_host_ip(s_host, server.port);
                 if is_ip(&ip) && !is_private_or_loopback_ip(&ip) {
@@ -331,23 +454,167 @@ fn build_tun_dns_rule(dns_outbound_tag: &str) -> Value {
     })
 }
 
-fn default_xray_dns(routing: Option<&RoutingProfile>) -> Value {
-    let ip = routing
-        .map(|r| r.remote_dns_ip.trim())
-        .filter(|s| s.parse::<IpAddr>().is_ok())
-        .unwrap_or("1.1.1.1");
-    let server = if ip.contains(':') {
-        format!("https://[{}]/dns-query", ip)
-    } else {
-        format!("https://{}/dns-query", ip)
-    };
-    json!({
-        "tag": "dns-query",
-        "servers": [server]
-    })
+fn format_xray_dns_address(
+    dns_type: &str,
+    domain_raw: &str,
+    ip_raw: &str,
+    hosts: &mut Map<String, Value>,
+    is_domestic: bool,
+) -> Option<String> {
+    let dt = dns_type.trim().to_ascii_lowercase();
+    let ip_clean = ip_raw.trim();
+    let valid_ip = ip_clean.parse::<IpAddr>().ok();
+    let dom_clean = domain_raw.trim();
+
+    if dt == "local" {
+        return Some("localhost".to_string());
+    }
+
+    if !dom_clean.is_empty() {
+        let parsed = if dom_clean.contains("://") {
+            url::Url::parse(dom_clean).ok().and_then(|u| {
+                let host = u.host_str()?.trim().trim_matches(['[', ']']).to_string();
+                if host.is_empty() {
+                    return None;
+                }
+                let scheme = u.scheme().to_ascii_lowercase();
+                let path = if matches!(scheme.as_str(), "https" | "h3") {
+                    let p = u.path();
+                    Some(if p.is_empty() || p == "/" { "/dns-query".into() } else { p.to_string() })
+                } else {
+                    None
+                };
+                Some((scheme, host, u.port(), path))
+            })
+        } else if !dom_clean.chars().any(|c| c.is_whitespace() || c == '/') && dom_clean.contains('.') {
+            let scheme = match dt.as_str() {
+                "dot" | "tls" => "tls",
+                "doq" | "quic" => "quic",
+                "dou" | "udp" => "udp",
+                _ => "https",
+            };
+            let path = if scheme == "https" {
+                Some("/dns-query".into())
+            } else {
+                None
+            };
+            Some((scheme.into(), dom_clean.to_string(), None, path))
+        } else {
+            None
+        };
+
+        if let Some((scheme, host, port, path)) = parsed {
+            if let Some(ip) = valid_ip {
+                hosts.entry(host.clone()).or_insert_with(|| json!(ip.to_string()));
+            }
+            let host_fmt = if host.contains(':') {
+                format!("[{}]", host)
+            } else {
+                host
+            };
+            let port_suffix = port.map(|p| format!(":{}", p)).unwrap_or_default();
+            let suffix = if is_domestic { "+local" } else { "" };
+            return Some(match scheme.as_str() {
+                "tls" => format!("tls{}://{}{}", suffix, host_fmt, port_suffix),
+                "quic" => format!("quic{}://{}{}", suffix, host_fmt, port_suffix),
+                "udp" => valid_ip
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_else(|| format!("{}{}", host_fmt, port_suffix)),
+                _ => format!(
+                    "https{}://{}{}{}",
+                    suffix,
+                    host_fmt,
+                    port_suffix,
+                    path.as_deref().unwrap_or("/dns-query")
+                ),
+            });
+        }
+    }
+
+    if let Some(ip) = valid_ip {
+        let ip_s = ip.to_string();
+        let ip_fmt = if ip_s.contains(':') {
+            format!("[{}]", ip_s)
+        } else {
+            ip_s.clone()
+        };
+        return Some(match dt.as_str() {
+            "dou" | "udp" => ip_s,
+            "dot" | "tls" => format!("tls{}://{}", if is_domestic { "+local" } else { "" }, ip_fmt),
+            "doq" | "quic" => format!("quic{}://{}", if is_domestic { "+local" } else { "" }, ip_fmt),
+            _ => {
+                if is_domestic {
+                    ip_s
+                } else {
+                    format!("https://{}/dns-query", ip_fmt)
+                }
+            }
+        });
+    }
+
+    None
 }
 
-fn build_inbounds(settings: &AppSettings) -> Vec<Value> {
+fn default_xray_dns(routing: Option<&RoutingProfile>, has_geosite: bool) -> Value {
+    let mut hosts = Map::new();
+    let mut servers: Vec<Value> = Vec::new();
+    let fake_dns_enabled = routing.map(|r| r.enable_fake_dns).unwrap_or(false);
+
+    if let Some(r) = routing {
+        for (k, v) in &r.dns_hosts {
+            hosts.insert(k.clone(), json!(v));
+        }
+
+        let direct_domains: Vec<String> = r
+            .direct_sites
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && (has_geosite || !s.starts_with("geosite:")))
+            .collect();
+
+        if !direct_domains.is_empty() {
+            let dom_addr = format_xray_dns_address(
+                &r.domestic_dns_type,
+                &r.domestic_dns_domain,
+                &r.domestic_dns_ip,
+                &mut hosts,
+                true,
+            );
+            if let Some(addr) = dom_addr {
+                servers.push(json!({
+                    "address": addr,
+                    "domains": direct_domains
+                }));
+            }
+        }
+
+        let remote_addr = format_xray_dns_address(
+            &r.remote_dns_type,
+            &r.remote_dns_domain,
+            &r.remote_dns_ip,
+            &mut hosts,
+            false,
+        )
+        .unwrap_or_else(|| "https://1.1.1.1/dns-query".into());
+        servers.push(json!(remote_addr));
+    } else {
+        servers.push(json!("https://1.1.1.1/dns-query"));
+    }
+
+    if fake_dns_enabled {
+        servers.push(json!("fakedns"));
+    }
+
+    let mut dns_obj = Map::new();
+    dns_obj.insert("tag".into(), json!("dns-query"));
+    dns_obj.insert("servers".into(), Value::Array(servers));
+    if !hosts.is_empty() {
+        dns_obj.insert("hosts".into(), Value::Object(hosts));
+    }
+    Value::Object(dns_obj)
+}
+
+fn build_inbounds(settings: &AppSettings, enable_fake_dns: bool) -> Vec<Value> {
     let listen_addr = if settings.tunnel.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
     let socks_port = if settings.tunnel.socks.port >= 1024 {
         settings.tunnel.socks.port
@@ -360,9 +627,14 @@ fn build_inbounds(settings: &AppSettings) -> Vec<Value> {
         settings.http_port
     };
     let mut inbounds: Vec<Value> = Vec::new();
+    let dest_override = if enable_fake_dns {
+        json!(["http", "tls", "quic", "fakedns"])
+    } else {
+        json!(["http", "tls", "quic"])
+    };
     let sniffing = json!({
-        "enabled": settings.advanced.packet_sniffing,
-        "destOverride": ["http", "tls", "quic"],
+        "enabled": settings.advanced.packet_sniffing || enable_fake_dns,
+        "destOverride": dest_override,
         "metadataOnly": false
     });
     if settings.transport_mode.has_proxy() {
@@ -792,20 +1064,34 @@ fn generate_from_raw_json(
         .filter_map(|o| o.get("tag").and_then(|t| t.as_str()).map(|s| s.to_string()))
         .collect();
 
+    let fake_dns_enabled = routing.map(|r| r.enable_fake_dns).unwrap_or(false);
     let mut added_default_dns = false;
     let dns_tag = if let Some(dns_val) = root.get_mut("dns") {
         sanitize_geo_in_dns(dns_val, has_geoip, has_geosite, &mut warnings);
+        if fake_dns_enabled {
+            if let Some(arr) = dns_val.get_mut("servers").and_then(|s| s.as_array_mut()) {
+                if !arr.iter().any(|x| x.as_str() == Some("fakedns")) {
+                    arr.push(json!("fakedns"));
+                }
+            }
+        }
         dns_val
             .get("tag")
             .and_then(|t| t.as_str())
             .map(|s| s.to_string())
-    } else if need_tun_dns {
-        root.insert("dns".into(), default_xray_dns(routing));
+    } else if need_tun_dns || fake_dns_enabled {
+        root.insert("dns".into(), default_xray_dns(routing, has_geosite));
         added_default_dns = true;
         Some("dns-query".to_string())
     } else {
         None
     };
+    if fake_dns_enabled && !root.contains_key("fakedns") {
+        root.insert(
+            "fakedns".into(),
+            json!([{ "ipPool": "198.18.0.0/15", "poolSize": 65535 }]),
+        );
+    }
 
     let mut direct_ips: BTreeSet<String> = BTreeSet::new();
     let mut direct_domains: BTreeSet<String> = BTreeSet::new();
@@ -833,6 +1119,13 @@ fn generate_from_raw_json(
             );
         }
     }
+    apply_custom_server_resolver(
+        &mut root,
+        &mut outbounds,
+        settings,
+        &mut direct_ips,
+        &mut direct_domains,
+    );
 
     let orig_routing = root.remove("routing");
     let balancers: Option<Vec<Value>> = orig_routing
@@ -955,7 +1248,7 @@ fn generate_from_raw_json(
             s_obj.insert("statsOutboundDownlink".into(), json!(true));
         }
     }
-    root.insert("inbounds".into(), Value::Array(build_inbounds(settings)));
+    root.insert("inbounds".into(), Value::Array(build_inbounds(settings, fake_dns_enabled)));
     root.insert("outbounds".into(), Value::Array(outbounds));
     root.insert(
         "routing".into(),
@@ -1071,7 +1364,8 @@ fn generate_from_structured(
     };
 
     // ── inbounds, DNS & routing ──
-    let inbounds = build_inbounds(settings);
+    let fake_dns_enabled = routing.map(|r| r.enable_fake_dns).unwrap_or(false);
+    let inbounds = build_inbounds(settings, fake_dns_enabled);
     let xray_log = xray_log_level(&settings.log_level);
 
     let supports_mux_and_finalmask = matches!(
@@ -1096,16 +1390,18 @@ fn generate_from_structured(
     ];
 
     let mut prefix_rules: Vec<Value> = Vec::new();
-    let dns_block = if tun_dns_enabled(settings) {
+    let dns_block = if tun_dns_enabled(settings) || fake_dns_enabled {
         let dns_ob = ensure_dns_outbound(&mut outbounds);
-        prefix_rules.push(build_tun_dns_rule(&dns_ob));
+        if tun_dns_enabled(settings) {
+            prefix_rules.push(build_tun_dns_rule(&dns_ob));
+        }
         let dns_egress = if settings.advanced.use_local_dns { "direct" } else { "proxy" };
         prefix_rules.push(json!({
             "type": "field",
             "inboundTag": ["dns-query"],
             "outboundTag": dns_egress
         }));
-        Some(default_xray_dns(routing))
+        Some(default_xray_dns(routing, has_geosite))
     } else {
         None
     };
@@ -1115,6 +1411,12 @@ fn generate_from_structured(
     if let Some(dns) = dns_block {
         root_map.insert("dns".into(), dns);
     }
+    if fake_dns_enabled {
+        root_map.insert(
+            "fakedns".into(),
+            json!([{ "ipPool": "198.18.0.0/15", "poolSize": 65535 }]),
+        );
+    }
     let mut direct_ips: BTreeSet<String> = BTreeSet::new();
     let mut direct_domains: BTreeSet<String> = BTreeSet::new();
     bootstrap_server_resolution(
@@ -1122,6 +1424,13 @@ fn generate_from_structured(
         &mut outbounds[0],
         settings,
         server.port,
+        &mut direct_ips,
+        &mut direct_domains,
+    );
+    apply_custom_server_resolver(
+        &mut root_map,
+        &mut outbounds,
+        settings,
         &mut direct_ips,
         &mut direct_domains,
     );

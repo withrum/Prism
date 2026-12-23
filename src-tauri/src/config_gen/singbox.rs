@@ -245,8 +245,11 @@ pub fn generate_with_pool(
         record_server_addr(&server.address);
         append_server_outbound(server, "proxy", settings, enable_frag, &mut outbounds, &mut endpoints, &mut warnings);
     }
+    let custom_resolver = parse_server_resolver(&settings.advanced);
     if settings.transport_mode.has_tun()
         && settings.advanced.tun_enabled
+        && settings.advanced.enable_server_resolving
+        && custom_resolver.is_none()
         && !server.address.trim().is_empty()
         && !is_ip(server.address.trim())
     {
@@ -258,35 +261,208 @@ pub fn generate_with_pool(
 
     outbounds.push(json!({ "type": "direct", "tag": "direct" }));
 
-    // ── dns (sing-box 1.14 compliant: neutral `local` resolver + `type: "hosts"`) ──
-    let remote_dns_ip = routing
-        .map(|r| r.remote_dns_ip.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("1.1.1.1");
-    let domestic_dns_ip = routing
-        .map(|r| r.domestic_dns_ip.trim())
-        .filter(|s| !s.is_empty() && *s != "223.5.5.5");
+    // ── dns (sing-box 1.14 compliant: RemoteDNS, DomesticDNS, FakeIP, Hosts) ──
+    let build_singbox_dns = |tag: &str,
+                             dns_type: &str,
+                             domain_raw: &str,
+                             ip_raw: &str,
+                             detour: Option<&str>,
+                             is_domestic: bool|
+     -> Value {
+        let dt = dns_type.trim().to_ascii_lowercase();
+        let ip_clean = ip_raw.trim();
+        let valid_ip = ip_clean.parse::<IpAddr>().ok().map(|x| x.to_string());
+        let dom_clean = domain_raw.trim();
 
-    let local_server = match domestic_dns_ip {
-        Some(ip) => json!({ "tag": "local", "type": "udp", "server": ip }),
-        None => json!({ "tag": "local", "type": "local" }),
+        let parsed_dom = if dom_clean.is_empty() {
+            None
+        } else if dom_clean.contains("://") {
+            url::Url::parse(dom_clean).ok().and_then(|u| {
+                let host = u.host_str()?.trim().trim_matches(['[', ']']).to_string();
+                if host.is_empty() {
+                    return None;
+                }
+                let scheme = u.scheme().to_ascii_lowercase();
+                let path = if matches!(scheme.as_str(), "https" | "h3") {
+                    let p = u.path();
+                    Some(if p.is_empty() || p == "/" { "/dns-query".into() } else { p.to_string() })
+                } else {
+                    None
+                };
+                Some((scheme, host, u.port(), path))
+            })
+        } else if !dom_clean.chars().any(|c| c.is_whitespace() || c == '/') && dom_clean.contains('.') {
+            let scheme = match dt.as_str() {
+                "dot" | "tls" => "tls",
+                "doq" | "quic" => "quic",
+                "dou" | "udp" => "udp",
+                _ => "https",
+            };
+            let path = if scheme == "https" {
+                Some("/dns-query".to_string())
+            } else {
+                None
+            };
+            Some((scheme.to_string(), dom_clean.to_string(), None, path))
+        } else {
+            None
+        };
+
+        if dt == "local" || (is_domestic && valid_ip.is_none() && parsed_dom.is_none()) {
+            return json!({ "tag": tag, "type": "local" });
+        }
+
+        let sb_type: String = match dt.as_str() {
+            "dot" | "tls" => "tls".into(),
+            "doq" | "quic" => "quic".into(),
+            "dou" | "udp" => "udp".into(),
+            "doh" | "https" | "" => {
+                if parsed_dom.is_none() && valid_ip.is_some() && is_domestic {
+                    "udp".into()
+                } else if let Some((ref s, _, _, _)) = parsed_dom {
+                    s.clone()
+                } else {
+                    "https".into()
+                }
+            }
+            _ => "https".into(),
+        };
+
+        let mut obj = Map::new();
+        obj.insert("tag".into(), json!(tag));
+        obj.insert("type".into(), json!(sb_type));
+
+        match (valid_ip, parsed_dom) {
+            (Some(ip), Some((_, host, port, path))) => {
+                obj.insert("server".into(), json!(ip));
+                if let Some(p) = port {
+                    obj.insert("server_port".into(), json!(p));
+                }
+                if matches!(sb_type.as_str(), "https" | "h3") {
+                    obj.insert("path".into(), json!(path.unwrap_or_else(|| "/dns-query".into())));
+                }
+                if matches!(sb_type.as_str(), "https" | "tls" | "quic" | "h3") {
+                    obj.insert("tls".into(), json!({ "enabled": true, "server_name": host }));
+                }
+            }
+            (Some(ip), None) => {
+                obj.insert("server".into(), json!(ip));
+                if sb_type == "https" {
+                    obj.insert("path".into(), json!("/dns-query"));
+                }
+            }
+            (None, Some((_, host, port, path))) => {
+                obj.insert("server".into(), json!(host));
+                if let Some(p) = port {
+                    obj.insert("server_port".into(), json!(p));
+                }
+                if matches!(sb_type.as_str(), "https" | "h3") {
+                    obj.insert("path".into(), json!(path.unwrap_or_else(|| "/dns-query".into())));
+                }
+                if !is_domestic {
+                    obj.insert("domain_resolver".into(), json!("local"));
+                }
+            }
+            (None, None) => {
+                if is_domestic {
+                    return json!({ "tag": tag, "type": "local" });
+                }
+                obj.insert("server".into(), json!("1.1.1.1"));
+            }
+        }
+
+        if let Some(d) = detour {
+            obj.insert("detour".into(), json!(d));
+        }
+        Value::Object(obj)
     };
 
-    let mut dns_servers = vec![
-        json!({
-            "tag": "remote",
-            "type": "https",
-            "server": remote_dns_ip,
-            "detour": "proxy"
-        }),
-        local_server,
-    ];
+    let (remote_type, remote_dom, remote_ip, dom_type, dom_dom, dom_ip, fake_dns_enabled) = match routing {
+        Some(r) => (
+            r.remote_dns_type.as_str(),
+            r.remote_dns_domain.as_str(),
+            if r.remote_dns_ip.trim().is_empty() && r.remote_dns_domain.trim().is_empty() {
+                "1.1.1.1"
+            } else {
+                r.remote_dns_ip.as_str()
+            },
+            r.domestic_dns_type.as_str(),
+            r.domestic_dns_domain.as_str(),
+            r.domestic_dns_ip.as_str(),
+            r.enable_fake_dns,
+        ),
+        None => ("DoH", "", "1.1.1.1", "Local", "", "", false),
+    };
+
+    let remote_server = build_singbox_dns("remote", remote_type, remote_dom, remote_ip, Some("proxy"), false);
+    let local_server = build_singbox_dns("local", dom_type, dom_dom, dom_ip, None, true);
+
+    let mut dns_servers = vec![remote_server, local_server];
+    let mut default_resolver_tag = "local";
     let mut dns_rules: Vec<Value> = Vec::new();
-    if !server_domains.is_empty() {
-        let domains: Vec<&String> = server_domains.iter().collect();
+    let mut custom_resolver_host: Option<String> = None;
+    if let Some(ref spec) = custom_resolver {
+        let mut sr = Map::new();
+        sr.insert("tag".into(), json!("server_resolver"));
+        match (&spec.ip, &spec.domain) {
+            (Some(ip), Some(dom)) => {
+                let ip_str = ip.to_string();
+                sr.insert("type".into(), json!(dom.scheme));
+                sr.insert("server".into(), json!(ip_str));
+                if let Some(port) = dom.port {
+                    sr.insert("server_port".into(), json!(port));
+                }
+                if let Some(ref path) = dom.path {
+                    sr.insert("path".into(), json!(path));
+                }
+                sr.insert(
+                    "tls".into(),
+                    json!({ "enabled": true, "server_name": dom.host }),
+                );
+                if !is_private_or_loopback_ip(&ip_str) {
+                    server_ip_cidrs.insert(ip_cidr(&ip_str));
+                }
+            }
+            (Some(ip), None) => {
+                let ip_str = ip.to_string();
+                sr.insert("type".into(), json!("udp"));
+                sr.insert("server".into(), json!(ip_str));
+                if !is_private_or_loopback_ip(&ip_str) {
+                    server_ip_cidrs.insert(ip_cidr(&ip_str));
+                }
+            }
+            (None, Some(dom)) => {
+                sr.insert("type".into(), json!(dom.scheme));
+                sr.insert("server".into(), json!(dom.host));
+                if let Some(port) = dom.port {
+                    sr.insert("server_port".into(), json!(port));
+                }
+                if let Some(ref path) = dom.path {
+                    sr.insert("path".into(), json!(path));
+                }
+                sr.insert("domain_resolver".into(), json!("local"));
+                custom_resolver_host = Some(dom.host.clone());
+                server_domains.insert(dom.host.clone());
+            }
+            (None, None) => {}
+        }
+        dns_servers.push(Value::Object(sr));
+        default_resolver_tag = "server_resolver";
+    }
+    if let Some(ref rh) = custom_resolver_host {
         dns_rules.push(json!({
-            "domain": domains,
+            "domain": [rh],
             "server": "local"
+        }));
+    }
+    let vpn_domains: Vec<&String> = server_domains
+        .iter()
+        .filter(|d| custom_resolver_host.as_deref() != Some(d.as_str()))
+        .collect();
+    if !vpn_domains.is_empty() {
+        dns_rules.push(json!({
+            "domain": vpn_domains,
+            "server": default_resolver_tag
         }));
     }
     if let Some(r) = routing {
@@ -306,6 +482,54 @@ pub fn generate_with_pool(
                 "server": "hosts"
             }));
         }
+        // Route DirectSites domains through Domestic DNS (`local`).
+        let direct_cs = classify_sites(&r.direct_sites);
+        let mut d_domains = direct_cs.domains;
+        let mut d_suffixes = direct_cs.domain_suffixes;
+        let mut d_rs_tags = Vec::new();
+        for gs in &direct_cs.geosites {
+            if gs.eq_ignore_ascii_case("private") {
+                for d in PRIVATE_DOMAINS {
+                    if !d_domains.iter().any(|x| x.eq_ignore_ascii_case(d)) {
+                        d_domains.push((*d).to_string());
+                    }
+                }
+                for sfx in PRIVATE_DOMAIN_SUFFIXES {
+                    if !d_suffixes.iter().any(|x| x.eq_ignore_ascii_case(sfx)) {
+                        d_suffixes.push((*sfx).to_string());
+                    }
+                }
+            } else {
+                d_rs_tags.push(add_rule_set("geosite", gs));
+            }
+        }
+        if !d_domains.is_empty() {
+            dns_rules.push(json!({ "domain": d_domains, "server": "local" }));
+        }
+        if !d_suffixes.is_empty() {
+            dns_rules.push(json!({ "domain_suffix": d_suffixes, "server": "local" }));
+        }
+        if !direct_cs.keywords.is_empty() {
+            dns_rules.push(json!({ "domain_keyword": direct_cs.keywords, "server": "local" }));
+        }
+        if !direct_cs.regexes.is_empty() {
+            dns_rules.push(json!({ "domain_regex": direct_cs.regexes, "server": "local" }));
+        }
+        if !d_rs_tags.is_empty() {
+            dns_rules.push(json!({ "rule_set": d_rs_tags, "server": "local" }));
+        }
+    }
+    if fake_dns_enabled {
+        dns_servers.push(json!({
+            "tag": "fakeip",
+            "type": "fakeip",
+            "inet4_range": "198.18.0.0/15",
+            "inet6_range": "fc00::/18"
+        }));
+        dns_rules.push(json!({
+            "query_type": ["A", "AAAA"],
+            "server": "fakeip"
+        }));
     }
 
     // ── route rules (1.14 action-based + mandatory default_domain_resolver) ──
@@ -440,7 +664,7 @@ pub fn generate_with_pool(
 
     let mut route = Map::new();
     route.insert("auto_detect_interface".into(), json!(true));
-    route.insert("default_domain_resolver".into(), json!("local"));
+    route.insert("default_domain_resolver".into(), json!(default_resolver_tag));
     if !rule_sets.is_empty() {
         route.insert("rule_set".into(), json!(rule_sets));
     }
@@ -464,6 +688,9 @@ pub fn generate_with_pool(
     dns_obj.insert("servers".into(), json!(dns_servers));
     dns_obj.insert("rules".into(), json!(dns_rules));
     dns_obj.insert("final".into(), json!(if settings.advanced.use_local_dns { "local" } else { "remote" }));
+    if fake_dns_enabled {
+        dns_obj.insert("independent_cache".into(), json!(true));
+    }
     if settings.tunnel.preferred_ip_type == "ipv6" {
         dns_obj.insert("strategy".into(), json!("prefer_ipv6"));
     } else if settings.tunnel.preferred_ip_type == "ipv4" {

@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { motion } from "framer-motion";
 import { CheckCircle2, Copy, Download, Info, RefreshCw, Shield, ShieldAlert } from "lucide-react";
 import { useI18n } from "../i18n";
+import { maskSensitive } from "../lib/format";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
 import type { SystemAboutInfo } from "../types/prism";
@@ -20,6 +21,7 @@ const LICENSES = [
 export function AboutView() {
   const pushToast = usePrismStore((s) => s.pushToast);
   const setActiveTab = usePrismStore((s) => s.setActiveTab);
+  const privacy = usePrismStore((s) => s.snapshot?.settings.privacy_mode ?? false);
   const [info, setInfo] = useState<SystemAboutInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const { t } = useI18n();
@@ -60,8 +62,9 @@ export function AboutView() {
           </div>
         </div>
         <button
+          type="button"
           onClick={load}
-          className="hit-target inline-flex items-center gap-2 rounded-full border border-line bg-surface-subtle px-4 text-[0.75rem] font-medium text-ink hover:bg-surface-hover"
+          className="btn-secondary hit-target inline-flex items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           {t.about.refresh}
@@ -79,12 +82,13 @@ export function AboutView() {
           <span className="text-[0.6875rem] text-ink-3">{t.about.hwid}</span>
           <div className="mt-1 flex items-center justify-between gap-2">
             <code className="selectable font-mono text-[0.875rem] font-semibold tracking-wider text-ink">
-              {info?.hwid ?? "…"}
+              {info ? maskSensitive(info.hwid, privacy, "••••••••••••") : "…"}
             </code>
             <button
+              type="button"
               onClick={copyHwid}
               disabled={!info}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 text-[0.6875rem] font-medium text-ink hover:bg-surface-hover disabled:opacity-40"
+              className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-medium"
             >
               <Copy className="h-3.5 w-3.5" />
               {t.about.copy}
@@ -97,9 +101,10 @@ export function AboutView() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[0.875rem] font-semibold text-ink">{t.about.installedCores}</h2>
           <motion.button
+            type="button"
             whileTap={{ scale: 0.95 }}
             onClick={() => setActiveTab("settings", "cores")}
-            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-accent-border bg-accent-soft px-3.5 text-[0.6875rem] font-medium text-ink hover:opacity-90"
+            className="btn-tonal-primary inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.6875rem] font-semibold"
           >
             <Download className="h-3.5 w-3.5" />
             {t.about.manageCores}

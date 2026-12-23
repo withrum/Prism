@@ -16,9 +16,22 @@ export function formatSpeed(bps: number): string {
   return `${formatBytes(bps)}/s`;
 }
 
-export function formatRelativeTime(tsMs: number | null, neverLabel = "Never"): string {
+export function formatRelativeTime(
+  tsMs: number | null,
+  neverLabel = "Never",
+  lang: "en" | "ru" = "en",
+): string {
   if (!tsMs) return neverLabel;
   const deltaSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+  if (lang === "ru") {
+    if (deltaSec < 60) return `${deltaSec} с назад`;
+    const min = Math.floor(deltaSec / 60);
+    if (min < 60) return `${min} мин назад`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} ч назад`;
+    const d = Math.floor(hr / 24);
+    return `${d} дн назад`;
+  }
   if (deltaSec < 60) return `${deltaSec}s ago`;
   const min = Math.floor(deltaSec / 60);
   if (min < 60) return `${min}m ago`;
@@ -28,18 +41,27 @@ export function formatRelativeTime(tsMs: number | null, neverLabel = "Never"): s
   return `${d}d ago`;
 }
 
-export function formatExpire(unixSec: number | null): string {
+export function formatExpire(unixSec: number | null, lang: "en" | "ru" = "en"): string {
   if (!unixSec || unixSec <= 0) return "∞";
   const d = new Date(unixSec * 1000);
-  if (Number.isNaN(d.getTime())) return "Unknown";
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  if (Number.isNaN(d.getTime())) return lang === "ru" ? "Неизвестно" : "Unknown";
+  return d.toLocaleDateString(lang === "ru" ? "ru-RU" : "en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
 }
 
-export function formatInterval(minutes: number, offLabel = "Off"): string {
+export function formatInterval(
+  minutes: number,
+  offLabel = "Off",
+  lang: "en" | "ru" = "en",
+): string {
   if (minutes === 0) return offLabel;
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60) return lang === "ru" ? `${minutes} мин` : `${minutes}m`;
   const hrs = minutes / 60;
-  return Number.isInteger(hrs) ? `${hrs}h` : `${minutes}m`;
+  if (Number.isInteger(hrs)) return lang === "ru" ? `${hrs} ч` : `${hrs}h`;
+  return lang === "ru" ? `${minutes} мин` : `${minutes}m`;
 }
 
 export function formatUptime(connectedAtMs: number | null, nowMs = Date.now()): string {
@@ -114,7 +136,12 @@ export function pingTone(pingMs: number | null, error: string | null): "green" |
   return "neutral";
 }
 
-export function formatTime(tsMs: number): string {
+export function formatTime(tsMs: number, lang: "en" | "ru" = "en"): string {
   const d = new Date(tsMs);
-  return d.toLocaleTimeString(undefined, { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return d.toLocaleTimeString(lang === "ru" ? "ru-RU" : undefined, {
+    hour12: false,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }

@@ -574,6 +574,11 @@ fn default_true() -> bool {
     true
 }
 
+pub const DEFAULT_GEOIP_URL: &str =
+    "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat";
+pub const DEFAULT_GEOSITE_URL: &str =
+    "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RoutingProfile {
     #[serde(default, rename = "id", deserialize_with = "de_string_or_null")]
@@ -605,6 +610,18 @@ pub struct RoutingProfile {
     pub domestic_dns_domain: String,
     #[serde(default, rename = "DomesticDNSIP", deserialize_with = "de_string_or_null")]
     pub domestic_dns_ip: String,
+    #[serde(
+        default,
+        rename = "EnableFakeDNS",
+        alias = "FakeDNS",
+        deserialize_with = "de_bool_flexible",
+        serialize_with = "ser_bool_string"
+    )]
+    pub enable_fake_dns: bool,
+    #[serde(default)]
+    pub geoip_updated_at: Option<i64>,
+    #[serde(default)]
+    pub geosite_updated_at: Option<i64>,
     #[serde(default, rename = "Geoipurl", deserialize_with = "de_string_or_null")]
     pub geoip_url: String,
     #[serde(default, rename = "Geositeurl", deserialize_with = "de_string_or_null")]
@@ -640,6 +657,9 @@ impl RoutingProfile {
             domestic_dns_type: "Local".into(),
             domestic_dns_domain: String::new(),
             domestic_dns_ip: String::new(),
+            enable_fake_dns: false,
+            geoip_updated_at: None,
+            geosite_updated_at: None,
             geoip_url: String::new(),
             geosite_url: String::new(),
             dns_hosts: BTreeMap::new(),
@@ -1007,6 +1027,8 @@ pub struct AdvancedSettings {
     pub use_local_dns: bool,
     pub use_dns_from_json: bool,
     pub enable_server_resolving: bool,
+    pub server_resolving_dns_ip: String,
+    pub server_resolving_dns_domain: String,
     pub packet_sniffing: bool,
     pub launch_at_startup: bool,
     pub system_proxy: bool,
@@ -1027,6 +1049,8 @@ impl Default for AdvancedSettings {
             use_local_dns: false,
             use_dns_from_json: false,
             enable_server_resolving: true,
+            server_resolving_dns_ip: String::new(),
+            server_resolving_dns_domain: String::new(),
             packet_sniffing: true,
             launch_at_startup: false,
             system_proxy: false,

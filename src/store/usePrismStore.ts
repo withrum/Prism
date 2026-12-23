@@ -12,6 +12,7 @@ import type {
   SettingsPatch,
   SettingsSection,
   SortDirection,
+  ToastAction,
   ToastMessage,
   TrafficTick,
 } from "../types/prism";
@@ -27,7 +28,32 @@ let initGeneration = 0;
 let pendingSettingsPatch: SettingsPatch = {};
 let settingsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let flushInFlight = false;
-let toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const toastRemainingMs = new Map<string, number>();
+const toastStartedAt = new Map<string, number>();
+const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const TOAST_DEFAULT_MS = 4500;
+const TOAST_ACTION_MS = 5000;
+
+function mergeSettingsPatch(base: SettingsPatch, incoming: SettingsPatch): SettingsPatch {
+  return {
+    ...base,
+    ...incoming,
+    custom_core_paths: incoming.custom_core_paths
+      ? { ...(base.custom_core_paths ?? {}), ...incoming.custom_core_paths }
+      : base.custom_core_paths,
+  };
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => {
+    for (const [id, timer] of pendingDeleteTimers.entries()) {
+      clearTimeout(timer);
+      pendingDeleteTimers.delete(id);
+      void api.deleteServer(id);
+    }
+  });
+}
 
 function mergeSettingsLocal(cur: AppSettings, patch: SettingsPatch): AppSettings {
   return {
@@ -69,6 +95,8 @@ interface PrismStore {
   isConnecting: boolean;
   isSettingUpPrivileges: boolean;
   addModalOpen: boolean;
+  editingSubscriptionId: string | null;
+  pendingDeletedServerIds: Set<string>;
   previewServerId: string | null;
   previewOpen: boolean;
   downloadProgress: Partial<Record<CoreBackend, CoreDownloadProgress>>;
@@ -79,17 +107,22 @@ interface PrismStore {
   setActiveTab: (tab: AppTab, section?: SettingsSection | null) => void;
   setSettingsSection: (section: SettingsSection | null) => void;
   toggleSidebar: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSubCollapsed: (id: string) => void;
   setAllSubsCollapsed: (ids: string[], collapsed: boolean) => void;
   setAddModalOpen: (open: boolean) => void;
+  setEditingSubscriptionId: (id: string | null) => void;
   openConfigPreview: (serverId?: string | null) => void;
   closeConfigPreview: () => void;
-  pushToast: (level: ToastMessage["level"], message: string) => void;
+  pushToast: (level: ToastMessage["level"], message: string, action?: ToastAction) => void;
   dismissToast: (id: string) => void;
+  pauseToast: (id: string) => void;
+  resumeToast: (id: string) => void;
 
   toggleConnect: () => Promise<void>;
   selectServer: (id: string | null, smartSelect: boolean) => Promise<void>;
-  deleteServer: (id: string) => Promise<void>;
+  deleteServer: (id: string, undoMessage?: string, undoLabel?: string) => Promise<void>;
+  undoDeleteServer: (id: string) => void;
   pingServer: (id: string) => Promise<void>;
   pingAll: (subscriptionId?: string | null) => Promise<void>;
   importFromText: (input: string) => Promise<boolean>;
@@ -177,6 +210,8 @@ export const usePrismStore = create<PrismStore>((set, get) => {
     isConnecting: false,
     isSettingUpPrivileges: false,
     addModalOpen: false,
+    editingSubscriptionId: null,
+    pendingDeletedServerIds: new Set<string>(),
     previewServerId: null,
     previewOpen: false,
     downloadProgress: {},
@@ -269,6 +304,7 @@ export const usePrismStore = create<PrismStore>((set, get) => {
       set({ activeTab: tab, settingsSection: tab === "settings" ? section : null }),
     setSettingsSection: (section) => set({ settingsSection: section }),
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+    setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
     toggleSubCollapsed: (id) =>
       set((s) => {
         const next = new Set(s.collapsedSubs);
@@ -279,28 +315,36 @@ export const usePrismStore = create<PrismStore>((set, get) => {
     setAllSubsCollapsed: (ids, collapsed) =>
       set({ collapsedSubs: collapsed ? new Set(ids) : new Set() }),
     setAddModalOpen: (open) => set({ addModalOpen: open }),
+    setEditingSubscriptionId: (id) => set({ editingSubscriptionId: id }),
     openConfigPreview: (serverId = null) => set({ previewServerId: serverId, previewOpen: true }),
     closeConfigPreview: () => set({ previewOpen: false, previewServerId: null }),
 
-    pushToast: (level, message) => {
-      const existing = get().toasts.find((t) => t.level === level && t.message === message);
+    pushToast: (level, message, action) => {
+      const duration = action ? TOAST_ACTION_MS : TOAST_DEFAULT_MS;
+      const existing = !action
+        ? get().toasts.find((t) => t.level === level && t.message === message && !t.action)
+        : undefined;
       if (existing) {
         const oldTimer = toastTimers.get(existing.id);
         if (oldTimer) clearTimeout(oldTimer);
         set((s) => ({
           toasts: s.toasts.map((t) => (t.id === existing.id ? { ...t, count: t.count + 1 } : t)),
         }));
+        toastRemainingMs.set(existing.id, duration);
+        toastStartedAt.set(existing.id, Date.now());
         toastTimers.set(
           existing.id,
-          setTimeout(() => get().dismissToast(existing.id), 4500),
+          setTimeout(() => get().dismissToast(existing.id), duration),
         );
         return;
       }
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, level, message, count: 1 }] }));
+      set((s) => ({ toasts: [...s.toasts.slice(-3), { id, level, message, count: 1, action }] }));
+      toastRemainingMs.set(id, duration);
+      toastStartedAt.set(id, Date.now());
       toastTimers.set(
         id,
-        setTimeout(() => get().dismissToast(id), 4500),
+        setTimeout(() => get().dismissToast(id), duration),
       );
     },
     dismissToast: (id) => {
@@ -309,7 +353,28 @@ export const usePrismStore = create<PrismStore>((set, get) => {
         clearTimeout(tm);
         toastTimers.delete(id);
       }
+      toastRemainingMs.delete(id);
+      toastStartedAt.delete(id);
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    },
+    pauseToast: (id) => {
+      const tm = toastTimers.get(id);
+      if (!tm) return;
+      clearTimeout(tm);
+      toastTimers.delete(id);
+      const started = toastStartedAt.get(id) ?? Date.now();
+      const prev = toastRemainingMs.get(id) ?? TOAST_DEFAULT_MS;
+      toastRemainingMs.set(id, Math.max(800, prev - (Date.now() - started)));
+    },
+    resumeToast: (id) => {
+      if (toastTimers.has(id)) return;
+      if (!get().toasts.some((t) => t.id === id)) return;
+      const remaining = toastRemainingMs.get(id) ?? TOAST_DEFAULT_MS;
+      toastStartedAt.set(id, Date.now());
+      toastTimers.set(
+        id,
+        setTimeout(() => get().dismissToast(id), remaining),
+      );
     },
 
     toggleConnect: async () => {
@@ -333,12 +398,53 @@ export const usePrismStore = create<PrismStore>((set, get) => {
       }
     },
 
-    deleteServer: async (id) => {
-      try {
-        await api.deleteServer(id);
-      } catch (e) {
-        get().pushToast("error", String(e));
+    deleteServer: async (id, undoMessage, undoLabel) => {
+      if (!undoMessage || !undoLabel) {
+        try {
+          await api.deleteServer(id);
+        } catch (e) {
+          get().pushToast("error", String(e));
+        }
+        return;
       }
+      if (pendingDeleteTimers.has(id)) return;
+      set((s) => {
+        const next = new Set(s.pendingDeletedServerIds);
+        next.add(id);
+        return { pendingDeletedServerIds: next };
+      });
+      const timer = setTimeout(async () => {
+        pendingDeleteTimers.delete(id);
+        try {
+          await api.deleteServer(id);
+        } catch (e) {
+          get().pushToast("error", String(e));
+        } finally {
+          set((s) => {
+            const next = new Set(s.pendingDeletedServerIds);
+            next.delete(id);
+            return { pendingDeletedServerIds: next };
+          });
+        }
+      }, TOAST_ACTION_MS);
+      pendingDeleteTimers.set(id, timer);
+      get().pushToast("info", undoMessage, {
+        label: undoLabel,
+        onClick: () => get().undoDeleteServer(id),
+      });
+    },
+
+    undoDeleteServer: (id) => {
+      const timer = pendingDeleteTimers.get(id);
+      if (timer) {
+        clearTimeout(timer);
+        pendingDeleteTimers.delete(id);
+      }
+      set((s) => {
+        const next = new Set(s.pendingDeletedServerIds);
+        next.delete(id);
+        return { pendingDeletedServerIds: next };
+      });
     },
 
     pingServer: async (id) => {
@@ -406,10 +512,7 @@ export const usePrismStore = create<PrismStore>((set, get) => {
         };
       });
 
-      pendingSettingsPatch = {
-        ...pendingSettingsPatch,
-        ...patch,
-      };
+      pendingSettingsPatch = mergeSettingsPatch(pendingSettingsPatch, patch);
       if (settingsDebounceTimer) {
         clearTimeout(settingsDebounceTimer);
         settingsDebounceTimer = null;

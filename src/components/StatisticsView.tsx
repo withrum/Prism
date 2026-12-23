@@ -69,7 +69,7 @@ export function StatisticsView() {
       <section className="content-card flex shrink-0 flex-col gap-3 p-5">
         <h2 className="text-[0.8125rem] font-semibold text-ink">{t.stats.sessionDetails}</h2>
         <div className="grid grid-cols-2 gap-3 text-[0.75rem] sm:grid-cols-4">
-          <Detail label={t.stats.statusLabel} value={connection.status.toUpperCase()} />
+          <Detail label={t.stats.statusLabel} value={t.status[connection.status]} />
           <Detail
             label={t.stats.serverLabel}
             value={connection.server_name ? maskSensitive(connection.server_name, privacy) : "—"}

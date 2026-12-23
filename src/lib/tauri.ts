@@ -76,8 +76,27 @@ export const api = {
   connectVpn: () => invoke<void>("connect_vpn"),
   disconnectVpn: () => invoke<void>("disconnect_vpn"),
   updateSettings: (patch: SettingsPatch) => invoke<void>("update_settings", { patch }),
-  saveRoutingProfile: (jsonStr: string, profileId?: string | null) =>
-    invoke<RoutingProfile>("save_routing_profile", { jsonStr, profileId: profileId ?? null }),
+  saveRoutingProfile: (
+    jsonStr: string,
+    profileId?: string | null,
+    subscriptionId?: string | null,
+  ) =>
+    invoke<RoutingProfile>("save_routing_profile", {
+      jsonStr,
+      profileId: profileId ?? null,
+      subscriptionId: subscriptionId ?? null,
+    }),
+  importRoutingProfile: (raw: string, subscriptionId?: string | null) =>
+    invoke<RoutingProfile>("import_routing_profile", {
+      raw,
+      subscriptionId: subscriptionId ?? null,
+    }),
+  downloadGeoAsset: (kind: "geoip" | "geosite", url: string, profileId?: string | null) =>
+    invoke<number>("download_geo_asset", {
+      kind,
+      url,
+      profileId: profileId ?? null,
+    }),
   deleteRoutingProfile: (profileId: string) =>
     invoke<void>("delete_routing_profile", { profileId }),
   selectRoutingProfile: (profileId: string) =>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -8,7 +8,6 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
-  ChevronRight,
   ClipboardPaste,
   Copy,
   Download,
@@ -17,6 +16,7 @@ import {
   Info,
   Lock,
   MoreHorizontal,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -49,8 +49,10 @@ import type {
   Subscription,
   TransportMode,
 } from "../types/prism";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ConnectHeroButton } from "./ui/ConnectHeroButton";
 import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/ExpressiveShape";
+import { FloatingMenu } from "./ui/FloatingMenu";
 
 const CORES: { id: CoreBackend; label: string }[] = [
   { id: "sing-box", label: "Sing-box" },
@@ -62,6 +64,7 @@ export function ServersView() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const currentTraffic = usePrismStore((s) => s.currentTraffic);
   const pingingIds = usePrismStore((s) => s.pingingIds);
+  const pendingDeletedIds = usePrismStore((s) => s.pendingDeletedServerIds);
   const isPingingAll = usePrismStore((s) => s.isPingingAll);
   const isConnecting = usePrismStore((s) => s.isConnecting);
   const collapsedSubs = usePrismStore((s) => s.collapsedSubs);
@@ -77,6 +80,7 @@ export function ServersView() {
   const deleteSubscription = usePrismStore((s) => s.deleteSubscription);
   const setSubscriptionSort = usePrismStore((s) => s.setSubscriptionSort);
   const setAddModalOpen = usePrismStore((s) => s.setAddModalOpen);
+  const setEditingSubscriptionId = usePrismStore((s) => s.setEditingSubscriptionId);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const openConfigPreview = usePrismStore((s) => s.openConfigPreview);
   const setActiveTab = usePrismStore((s) => s.setActiveTab);
@@ -84,7 +88,7 @@ export function ServersView() {
   const setupLinuxPrivileges = usePrismStore((s) => s.setupLinuxPrivileges);
   const isSettingUpPrivileges = usePrismStore((s) => s.isSettingUpPrivileges);
   const pushToast = usePrismStore((s) => s.pushToast);
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const theme = useAppTheme();
   const tokens = useMotionTokens();
 
@@ -93,7 +97,12 @@ export function ServersView() {
   const [subMenuId, setSubMenuId] = useState<string | null>(null);
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [deleteSubTarget, setDeleteSubTarget] = useState<Subscription | null>(null);
   const [now, setNow] = useState(Date.now());
+
+  const listBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const subBtnRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
   const connectedAt = snapshot?.connection.connected_at ?? null;
   const isConnected = snapshot?.connection.status === "connected";
@@ -104,11 +113,67 @@ export function ServersView() {
     return () => clearInterval(timer);
   }, [isConnected]);
 
+  const rawServers = snapshot?.servers ?? [];
+  const subscriptions = snapshot?.subscriptions ?? [];
+  const sortField = snapshot?.settings.sort_field ?? "added";
+  const sortDir = snapshot?.settings.sort_direction ?? "asc";
+  const q = query.trim().toLowerCase();
+
+  const visibleServers = useMemo(
+    () => rawServers.filter((s) => !pendingDeletedIds.has(s.id)),
+    [rawServers, pendingDeletedIds],
+  );
+
+  const grouped = useMemo(() => {
+    const sortServers = (list: ServerNode[], field: ServerSortField, direction: SortDirection) => {
+      const dir = direction === "asc" ? 1 : -1;
+      return [...list].sort((a, b) => {
+        switch (field) {
+          case "name":
+            return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * dir;
+          case "ping": {
+            const ap = a.ping_ms ?? Number.MAX_SAFE_INTEGER;
+            const bp = b.ping_ms ?? Number.MAX_SAFE_INTEGER;
+            return (ap - bp) * dir;
+          }
+          case "protocol":
+            return protocolTag(a).localeCompare(protocolTag(b)) * dir;
+          case "added":
+          default:
+            return (a.added_at - b.added_at) * dir;
+        }
+      });
+    };
+
+    const matchSearch = (srv: ServerNode) =>
+      !q ||
+      srv.name.toLowerCase().includes(q) ||
+      srv.address.toLowerCase().includes(q) ||
+      protocolTag(srv).toLowerCase().includes(q);
+
+    const groups: { key: string; sub: Subscription | null; items: ServerNode[] }[] = subscriptions.map(
+      (sub) => ({
+        key: sub.id,
+        sub,
+        items: sortServers(
+          visibleServers.filter((s) => s.subscription_id === sub.id && matchSearch(s)),
+          sub.sort_field ?? sortField,
+          sub.sort_direction ?? sortDir,
+        ),
+      }),
+    );
+    const manual = sortServers(
+      visibleServers.filter((s) => s.subscription_id === null && matchSearch(s)),
+      sortField,
+      sortDir,
+    );
+    if (manual.length > 0) groups.push({ key: "manual", sub: null, items: manual });
+    return groups;
+  }, [visibleServers, subscriptions, q, sortField, sortDir]);
+
   if (!snapshot) return null;
-  const { servers, subscriptions, settings, connection, cores, platform } = snapshot;
+  const { settings, connection, cores, platform } = snapshot;
   const privacy = settings.privacy_mode;
-  const sortField = settings.sort_field;
-  const sortDir = settings.sort_direction;
   const pingDisplay = settings.ping.display_mode;
 
   const modes: { id: TransportMode; label: string; desc: string }[] = [
@@ -129,57 +194,11 @@ export function ServersView() {
           ? t.servers.sortPing
           : t.servers.sortProtocol;
 
-  const sortServers = (list: ServerNode[], field: ServerSortField, direction: SortDirection) => {
-    const dir = direction === "asc" ? 1 : -1;
-    return [...list].sort((a, b) => {
-      switch (field) {
-        case "name":
-          return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * dir;
-        case "ping": {
-          const ap = a.ping_ms ?? Number.MAX_SAFE_INTEGER;
-          const bp = b.ping_ms ?? Number.MAX_SAFE_INTEGER;
-          return (ap - bp) * dir;
-        }
-        case "protocol":
-          return protocolTag(a).localeCompare(protocolTag(b)) * dir;
-        case "added":
-        default:
-          return (a.added_at - b.added_at) * dir;
-      }
-    });
-  };
-
-  const q = query.trim().toLowerCase();
-  const matchSearch = (srv: ServerNode) =>
-    !q ||
-    srv.name.toLowerCase().includes(q) ||
-    srv.address.toLowerCase().includes(q) ||
-    protocolTag(srv).toLowerCase().includes(q);
-
-  const grouped = useMemo(() => {
-    const groups: { key: string; sub: Subscription | null; items: ServerNode[] }[] = subscriptions.map(
-      (sub) => ({
-        key: sub.id,
-        sub,
-        items: sortServers(
-          servers.filter((s) => s.subscription_id === sub.id && matchSearch(s)),
-          sub.sort_field ?? sortField,
-          sub.sort_direction ?? sortDir,
-        ),
-      }),
-    );
-    const manual = sortServers(
-      servers.filter((s) => s.subscription_id === null && matchSearch(s)),
-      sortField,
-      sortDir,
-    );
-    if (manual.length > 0) groups.push({ key: "manual", sub: null, items: manual });
-    return groups;
-  }, [servers, subscriptions, q, sortField, sortDir]);
-
   const activeServer = settings.smart_select
-    ? [...servers].filter((s) => s.ping_ms !== null).sort((a, b) => (a.ping_ms ?? 9e9) - (b.ping_ms ?? 9e9))[0] ?? servers[0]
-    : servers.find((s) => s.id === settings.active_server_id) ?? servers[0];
+    ? [...visibleServers]
+        .filter((s) => s.ping_ms !== null)
+        .sort((a, b) => (a.ping_ms ?? 9e9) - (b.ping_ms ?? 9e9))[0] ?? visibleServers[0]
+    : visibleServers.find((s) => s.id === settings.active_server_id) ?? visibleServers[0];
 
   const activeUsesXhttp =
     activeServer?.config.kind === "vless" || activeServer?.config.kind === "trojan"
@@ -193,10 +212,11 @@ export function ServersView() {
 
   const selectedCoreInfo = cores.find((c) => c.backend === effectiveCorePreview);
   const connecting = connection.status === "connecting" || isConnecting;
+  const tunConflict = settings.transport_mode !== "proxy_only" && !settings.advanced.tun_enabled;
 
   const connectedServer =
     isConnected && connection.server_id
-      ? servers.find((s) => s.id === connection.server_id) ?? null
+      ? visibleServers.find((s) => s.id === connection.server_id) ?? null
       : null;
   const targetPingServer = connectedServer ?? activeServer ?? null;
   const isTargetPinging = targetPingServer ? pingingIds.has(targetPingServer.id) : false;
@@ -241,10 +261,20 @@ export function ServersView() {
     setRefreshingSubId(null);
   };
 
+  const handleDoubleClickConnect = async (srvId: string) => {
+    const isAlreadyConnectedHere = isConnected && connection.server_id === srvId;
+    if (isAlreadyConnectedHere) return;
+    await selectServer(srvId, false);
+    if (!isConnected && !connecting) {
+      await toggleConnect();
+    }
+  };
+
   const allGroupIds = grouped.map((g) => g.key);
+  const activeMenuSub = subMenuId ? subscriptions.find((s) => s.id === subMenuId) ?? null : null;
 
   return (
-    <div className="grid h-full min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_19.5rem] lg:grid-rows-[minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto] gap-4 md:grid-cols-[minmax(0,1fr)_clamp(15.5rem,28vw,19.5rem)] md:grid-rows-[minmax(0,1fr)]">
       {/* ── LEFT COLUMN: Search + Scrollable Subscription Cards & Server Rows ── */}
       <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
         <div className="flex shrink-0 items-center gap-2">
@@ -254,13 +284,15 @@ export function ServersView() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.servers.searchPlaceholder}
+              aria-label={t.servers.searchPlaceholder}
               className="content-input h-11 w-full pl-10 pr-3 text-[0.8125rem] placeholder:text-ink-3"
             />
           </div>
 
           <motion.button
+            type="button"
             whileTap={{ scale: 0.94, transition: tokens.spatialFast }}
-            disabled={isPingingAll || servers.length === 0}
+            disabled={isPingingAll || visibleServers.length === 0}
             onClick={() => pingAll(null)}
             title={t.servers.pingAll}
             aria-label={t.servers.pingAll}
@@ -273,101 +305,96 @@ export function ServersView() {
             )}
           </motion.button>
 
-          <div className="relative shrink-0">
-            <motion.button
-              whileTap={{ scale: 0.94 }}
-              onClick={() => setListMenuOpen((v) => !v)}
-              title={t.servers.listOptions}
-              aria-label={t.servers.listOptions}
-              className="hit-target flex h-11 w-11 items-center justify-center rounded-row border border-line bg-surface-row text-ink-2 transition-colors hover:bg-surface-row-hover hover:text-ink"
-            >
-              <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
-            </motion.button>
+          <motion.button
+            ref={listBtnRef}
+            type="button"
+            whileTap={{ scale: 0.94 }}
+            onClick={() => setListMenuOpen((v) => !v)}
+            title={t.servers.listOptions}
+            aria-label={t.servers.listOptions}
+            aria-haspopup="menu"
+            aria-expanded={listMenuOpen}
+            className="hit-target flex h-11 w-11 shrink-0 items-center justify-center rounded-row border border-line bg-surface-row text-ink-2 transition-colors hover:bg-surface-row-hover hover:text-ink"
+          >
+            <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
+          </motion.button>
 
-            <AnimatePresence>
-              {listMenuOpen && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setListMenuOpen(false)} />
-                  <motion.div
-                    initial={{ opacity: 0, y: 4, scale: 0.96 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 4, scale: 0.96 }}
-                    transition={tokens.effectsFast}
-                    className="prism-surface-floating absolute right-0 top-12 z-40 flex w-52 flex-col rounded-card p-1.5"
-                  >
-                    <span className="px-2.5 py-1 text-[0.6875rem] font-medium text-ink-3">
-                      {t.servers.sortBy}
+          <FloatingMenu
+            open={listMenuOpen}
+            anchorRef={listBtnRef}
+            onClose={() => setListMenuOpen(false)}
+            ariaLabel={t.servers.listOptions}
+            className="w-52"
+          >
+            <span className="px-2.5 py-1 text-[0.6875rem] font-medium text-ink-3">
+              {t.servers.sortBy}
+            </span>
+            {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => {
+              const active = sortField === f;
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleSort(f)}
+                  className={`relative flex h-9 items-center justify-between overflow-hidden rounded-lg px-2.5 text-[0.75rem] transition-colors ${
+                    active
+                      ? "bg-accent-soft text-[var(--accent-on-soft)] font-medium"
+                      : "text-ink hover:bg-surface-hover"
+                  }`}
+                >
+                  <span>{sortLabel(f)}</span>
+                  {active && (
+                    <span className="text-[0.6875rem] font-semibold">
+                      {sortDir === "asc" ? "↑" : "↓"}
                     </span>
-                    {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => {
-                      const active = sortField === f;
-                      return (
-                        <button
-                          key={f}
-                          onClick={() => handleSort(f)}
-                          className={`relative flex h-9 items-center justify-between overflow-hidden rounded-lg px-2.5 text-[0.75rem] transition-colors ${
-                            active
-                              ? "text-[var(--accent-on-soft)]"
-                              : "text-ink hover:bg-surface-hover"
-                          }`}
-                        >
-                          {active && (
-                            <motion.span
-                              layoutId="sort-active-pill"
-                              transition={tokens.spatialFast}
-                              className="absolute inset-0 rounded-lg bg-accent-soft"
-                            />
-                          )}
-                          <span className="relative z-10">{sortLabel(f)}</span>
-                          {active && (
-                            <span className="relative z-10 text-[0.6875rem] font-semibold">
-                              {sortDir === "asc" ? "↑" : "↓"}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                    <div className="my-1 h-px bg-line-subtle" />
-                    <button
-                      onClick={() => {
-                        setAllSubsCollapsed(allGroupIds, true);
-                        setListMenuOpen(false);
-                      }}
-                      className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
-                    >
-                      {t.servers.collapseAll}
-                    </button>
-                    <button
-                      onClick={() => {
-                        setAllSubsCollapsed(allGroupIds, false);
-                        setListMenuOpen(false);
-                      }}
-                      className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
-                    >
-                      {t.servers.expandAll}
-                    </button>
-                    <button
-                      onClick={() => {
-                        selectServer(null, !settings.smart_select);
-                        setListMenuOpen(false);
-                      }}
-                      className="flex h-9 items-center justify-between rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <Sparkles className="h-3.5 w-3.5 text-accent-2" />
-                        {t.servers.smartSelect}
-                      </span>
-                      {settings.smart_select && <Check className="h-3.5 w-3.5 text-accent-2" />}
-                    </button>
-                  </motion.div>
-                </>
-              )}
-            </AnimatePresence>
-          </div>
+                  )}
+                </button>
+              );
+            })}
+            <div className="my-1 h-px bg-line-subtle" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setAllSubsCollapsed(allGroupIds, true);
+                setListMenuOpen(false);
+              }}
+              className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+            >
+              {t.servers.collapseAll}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setAllSubsCollapsed(allGroupIds, false);
+                setListMenuOpen(false);
+              }}
+              className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+            >
+              {t.servers.expandAll}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                selectServer(null, !settings.smart_select);
+                setListMenuOpen(false);
+              }}
+              className="flex h-9 items-center justify-between rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+            >
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-accent-2" />
+                {t.servers.smartSelect}
+              </span>
+              {settings.smart_select && <Check className="h-3.5 w-3.5 text-accent-2" />}
+            </button>
+          </FloatingMenu>
         </div>
 
-        {/* CRITICAL FIX: shrink-0 on every card inside flex-col overflow-y-auto prevents clipping past #8! */}
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-2">
-          {servers.length === 0 && subscriptions.length === 0 ? (
+          {visibleServers.length === 0 && subscriptions.length === 0 ? (
             <div className="content-card flex flex-1 shrink-0 flex-col items-center justify-center gap-3 p-8 text-center">
               <ExpressiveShapeBadge shape="cookie9" size={64}>
                 <Globe className="h-7 w-7" strokeWidth={1.85} />
@@ -376,17 +403,19 @@ export function ServersView() {
               <p className="max-w-[22.5rem] text-[0.75rem] text-ink-2">{t.servers.emptyHint}</p>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                 <motion.button
+                  type="button"
                   whileTap={{ scale: 0.95 }}
                   onClick={() => setAddModalOpen(true)}
-                  className="inline-flex h-11 items-center gap-2 rounded-full border border-accent-border bg-accent-soft px-5 text-[0.75rem] font-semibold text-ink hover:opacity-90"
+                  className="btn-tonal-primary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
                 >
                   <Plus className="h-4 w-4" />
                   {t.servers.addConfig}
                 </motion.button>
                 <motion.button
+                  type="button"
                   whileTap={{ scale: 0.95 }}
                   onClick={importFromClipboard}
-                  className="inline-flex h-11 items-center gap-2 rounded-full border border-line bg-surface-subtle px-5 text-[0.75rem] font-medium text-ink hover:bg-surface-hover"
+                  className="btn-secondary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-medium"
                 >
                   <ClipboardPaste className="h-4 w-4" />
                   {t.servers.pasteClipboard}
@@ -402,16 +431,13 @@ export function ServersView() {
               const pct = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
 
               return (
-                <div
-                  key={key}
-                  className={`content-card relative flex shrink-0 flex-col ${
-                    sub && subMenuId === sub.id ? "z-30" : ""
-                  }`}
-                >
+                <div key={key} className="content-card relative flex shrink-0 flex-col">
                   {/* Subscription header */}
                   <div className="flex items-start justify-between gap-2 px-4 py-3">
                     <button
+                      type="button"
                       onClick={() => toggleSubCollapsed(key)}
+                      aria-expanded={!isCollapsed}
                       className="flex min-w-0 flex-1 items-start gap-2 text-left"
                     >
                       <motion.span
@@ -426,7 +452,7 @@ export function ServersView() {
                           <span className="truncate text-[0.875rem] font-semibold text-ink">
                             {sub ? maskSensitive(sub.name, privacy, t.servers.hiddenSubscription) : t.servers.manualGroup}
                           </span>
-                          <span className="rounded-tag bg-surface-subtle px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-2">
+                          <span className="rounded-tag bg-surface-subtle px-1.5 py-0.5 text-[0.6875rem] font-medium tabular-nums text-ink-2">
                             {items.length}
                           </span>
                           {sub?.hide_settings && (
@@ -438,11 +464,12 @@ export function ServersView() {
                         {sub && (
                           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.6875rem] text-ink-3">
                             <span>
-                              {t.servers.updated} {formatRelativeTime(sub.last_updated_at, t.servers.never)}
+                              {t.servers.updated} {formatRelativeTime(sub.last_updated_at, t.servers.never, lang)}
                             </span>
                             <span>·</span>
                             <span>
-                              {t.servers.autoUpdate}: {formatInterval(settings.auto_update_interval_minutes, t.servers.off)}
+                              {t.servers.autoUpdate}:{" "}
+                              {formatInterval(settings.auto_update_interval_minutes, t.servers.off, lang)}
                             </span>
                             {sub.sort_field && (
                               <>
@@ -461,6 +488,7 @@ export function ServersView() {
                     {sub && (
                       <div className="relative flex shrink-0 items-center">
                         <button
+                          type="button"
                           onClick={() => handleRefreshSub(sub.id)}
                           title={t.servers.refreshSub}
                           aria-label={t.servers.refreshSub}
@@ -473,6 +501,7 @@ export function ServersView() {
                           )}
                         </button>
                         <button
+                          type="button"
                           onClick={() => pingAll(sub.id)}
                           title={t.servers.pingSub}
                           aria-label={t.servers.pingSub}
@@ -481,89 +510,19 @@ export function ServersView() {
                           <Activity className="h-4 w-4" />
                         </button>
                         <button
+                          ref={(el) => {
+                            subBtnRefs.current.set(sub.id, el);
+                          }}
+                          type="button"
                           onClick={() => setSubMenuId(subMenuId === sub.id ? null : sub.id)}
+                          title={t.servers.subMenu}
                           aria-label={t.servers.subMenu}
+                          aria-haspopup="menu"
+                          aria-expanded={subMenuId === sub.id}
                           className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
                         >
                           <MoreHorizontal className="h-4 w-4" />
                         </button>
-
-                        <AnimatePresence>
-                          {subMenuId === sub.id && (
-                            <>
-                              <div className="fixed inset-0 z-30" onClick={() => setSubMenuId(null)} />
-                              <motion.div
-                                initial={{ opacity: 0, y: 4, scale: 0.96 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{ opacity: 0, y: 4, scale: 0.96 }}
-                                transition={tokens.effectsFast}
-                                className="prism-surface-floating absolute right-0 top-11 z-40 flex w-52 flex-col rounded-card p-1.5"
-                              >
-                                <div className="flex items-center justify-between px-2.5 py-1">
-                                  <span className="text-[0.6875rem] font-medium text-ink-3">
-                                    {t.servers.sortBy}
-                                  </span>
-                                  {sub.sort_field && (
-                                    <button
-                                      onClick={() => {
-                                        void setSubscriptionSort(sub.id, null, null);
-                                        setSubMenuId(null);
-                                      }}
-                                      className="text-[0.625rem] font-medium text-accent hover:underline"
-                                    >
-                                      {t.servers.sortResetGlobal}
-                                    </button>
-                                  )}
-                                </div>
-                                {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => {
-                                  const effectiveField = sub.sort_field ?? sortField;
-                                  const effectiveDir = sub.sort_direction ?? sortDir;
-                                  const active = effectiveField === f;
-                                  return (
-                                    <button
-                                      key={f}
-                                      onClick={() => handleSubSort(sub, f)}
-                                      className={`relative flex h-9 items-center justify-between overflow-hidden rounded-lg px-2.5 text-[0.75rem] transition-colors ${
-                                        active
-                                          ? "text-[var(--accent-on-soft)]"
-                                          : "text-ink hover:bg-surface-hover"
-                                      }`}
-                                    >
-                                      {active && (
-                                        <span className="absolute inset-0 rounded-lg bg-accent-soft" />
-                                      )}
-                                      <span className="relative z-10">{sortLabel(f)}</span>
-                                      {active && (
-                                        <span className="relative z-10 text-[0.6875rem] font-semibold">
-                                          {effectiveDir === "asc" ? "↑" : "↓"}
-                                        </span>
-                                      )}
-                                    </button>
-                                  );
-                                })}
-                                <div className="my-1 h-px bg-line-subtle" />
-                                <button
-                                  onClick={() => {
-                                    setSubMenuId(null);
-                                    setActiveTab("settings", "subscriptions");
-                                  }}
-                                  className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
-                                >
-                                  {t.servers.subSettings}
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setSubMenuId(null);
-                                    deleteSubscription(sub.id);
-                                  }}
-                                  className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-[var(--sem-red-fg)] hover:bg-[var(--sem-red-soft)]"
-                                >
-                                  {t.servers.delete}
-                                </button>
-                              </motion.div>
-                            </>
-                          )}
-                        </AnimatePresence>
                       </div>
                     )}
                   </div>
@@ -577,7 +536,7 @@ export function ServersView() {
                               {formatBytes(used)} / {total > 0 ? formatBytes(total) : "∞"}
                             </span>
                             <span className="tabular-nums">
-                              {t.servers.expires}: {formatExpire(ui.expire)}
+                              {t.servers.expires}: {formatExpire(ui.expire, lang)}
                             </span>
                           </div>
                           {total > 0 && (
@@ -614,16 +573,30 @@ export function ServersView() {
                         transition={{ height: tokens.spatialDefault, opacity: tokens.effectsFast }}
                         className="overflow-hidden border-t border-line-subtle"
                       >
-                        <div className="m3-group-list p-2.5">
+                        <div
+                          role="listbox"
+                          aria-label={sub ? maskSensitive(sub.name, privacy, t.servers.hiddenSubscription) : t.servers.manualGroup}
+                          className="m3-group-list p-2.5"
+                        >
                           {items.length === 0 ? (
                             <p className="py-3 text-center text-[0.6875rem] text-ink-3">
                               {t.servers.noMatching}
                             </p>
                           ) : (
                             items.map((srv, idx) => {
-                              const isSelected = !settings.smart_select && settings.active_server_id === srv.id;
+                              const isConnectedHere = isConnected && connection.server_id === srv.id;
+                              const isSmartCandidate =
+                                settings.smart_select && activeServer?.id === srv.id && !isConnectedHere;
+                              const isSelected =
+                                (!settings.smart_select && settings.active_server_id === srv.id) ||
+                                isConnectedHere;
                               const isPinging = pingingIds.has(srv.id);
                               const { flag, label } = extractFlag(srv.name);
+                              const displayName = maskSensitive(
+                                label,
+                                privacy,
+                                `${t.servers.serverMask} #${idx + 1}`,
+                              );
                               const locked = sub?.hide_settings ?? false;
                               const tone = pingTone(srv.ping_ms, srv.ping_error);
                               const pingColor =
@@ -648,13 +621,24 @@ export function ServersView() {
                               return (
                                 <div
                                   key={srv.id}
+                                  role="option"
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
+                                  title={t.servers.doubleClickConnect}
                                   onClick={() => selectServer(srv.id, false)}
-                                  className={`m3-group-item group flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 active:scale-[0.99] ${
+                                  onDoubleClick={() => void handleDoubleClickConnect(srv.id)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      void selectServer(srv.id, false);
+                                    }
+                                  }}
+                                  className={`m3-group-item group relative flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 active:scale-[0.99] ${
                                     isSelected ? "m3-group-item-selected" : ""
                                   }`}
                                 >
                                   <div className="flex min-w-0 flex-1 items-center gap-3">
-                                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-subtle text-[0.9375rem]">
+                                    <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-subtle text-[0.9375rem]">
                                       {privacy ? (
                                         <Globe className="h-4 w-4 text-ink-2" />
                                       ) : flag ? (
@@ -662,10 +646,29 @@ export function ServersView() {
                                       ) : (
                                         <Globe className="h-4 w-4 text-accent-2" strokeWidth={1.85} />
                                       )}
+                                      {isConnectedHere && (
+                                        <span
+                                          className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface-row)]"
+                                          style={{ backgroundColor: "var(--sem-green)" }}
+                                          aria-label={t.servers.connectedBadge}
+                                        />
+                                      )}
                                     </span>
                                     <div className="min-w-0 flex-1">
-                                      <div className="truncate text-[0.8125rem] font-medium text-ink">
-                                        {maskSensitive(label, privacy, `${t.servers.serverMask} #${idx + 1}`)}
+                                      <div className="flex min-w-0 items-center gap-1.5">
+                                        <span className="truncate text-[0.8125rem] font-medium text-ink">
+                                          {displayName}
+                                        </span>
+                                        {isConnectedHere && (
+                                          <span className="badge-ok shrink-0 rounded-full px-1.5 py-0.2 text-[0.625rem] font-semibold">
+                                            {t.servers.connectedBadge}
+                                          </span>
+                                        )}
+                                        {isSmartCandidate && (
+                                          <span className="badge-info shrink-0 rounded-full px-1.5 py-0.2 text-[0.625rem] font-semibold">
+                                            {t.servers.smartCandidate}
+                                          </span>
+                                        )}
                                       </div>
                                       <div className="truncate font-mono text-[0.6875rem] text-ink-3">
                                         {protocolTag(srv)}
@@ -673,48 +676,64 @@ export function ServersView() {
                                     </div>
                                   </div>
 
-                                  <div className="flex shrink-0 items-center gap-1">
-                                    <div
-                                      className="hidden items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 sm:flex"
-                                      onClick={(e) => e.stopPropagation()}
+                                  {/* Overlay hover/focus actions: zero permanent width reserved at rest */}
+                                  <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                    className="pointer-events-none absolute right-[5.25rem] top-1/2 hidden -translate-y-1/2 items-center rounded-full border border-line bg-surface-card/95 p-0.5 opacity-0 shadow-sm transition-opacity duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 sm:flex"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => pingServer(srv.id)}
+                                      title={t.servers.ping}
+                                      aria-label={t.servers.ping}
+                                      className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-[var(--sem-green)]"
                                     >
-                                      <button
-                                        onClick={() => pingServer(srv.id)}
-                                        title={t.servers.ping}
-                                        className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-[var(--sem-green)]"
-                                      >
-                                        <Activity className="h-3.5 w-3.5" />
-                                      </button>
-                                      {!locked && (
-                                        <>
-                                          <button
-                                            onClick={() => openConfigPreview(srv.id)}
-                                            title={t.servers.inspectConfig}
-                                            className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
-                                          >
-                                            <FileCode2 className="h-3.5 w-3.5" />
-                                          </button>
-                                          <button
-                                            onClick={async () => {
-                                              await writeText(srv.raw_uri);
-                                              pushToast("success", t.servers.uriCopied);
-                                            }}
-                                            title={t.servers.copyUri}
-                                            className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
-                                          >
-                                            <Copy className="h-3.5 w-3.5" />
-                                          </button>
-                                          <button
-                                            onClick={() => deleteServer(srv.id)}
-                                            title={t.servers.delete}
-                                            className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-[var(--sem-red-soft)] hover:text-[var(--sem-red-fg)]"
-                                          >
-                                            <Trash2 className="h-3.5 w-3.5" />
-                                          </button>
-                                        </>
-                                      )}
-                                    </div>
+                                      <Activity className="h-3.5 w-3.5" />
+                                    </button>
+                                    {!locked && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => openConfigPreview(srv.id)}
+                                          title={t.servers.inspectConfig}
+                                          aria-label={t.servers.inspectConfig}
+                                          className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
+                                        >
+                                          <FileCode2 className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            await writeText(srv.raw_uri);
+                                            pushToast("success", t.servers.uriCopied);
+                                          }}
+                                          title={t.servers.copyUri}
+                                          aria-label={t.servers.copyUri}
+                                          className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
+                                        >
+                                          <Copy className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void deleteServer(
+                                              srv.id,
+                                              t.servers.serverDeleted.replace("{name}", displayName),
+                                              t.common.undo,
+                                            )
+                                          }
+                                          title={t.servers.delete}
+                                          aria-label={t.servers.delete}
+                                          className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 hover:bg-[var(--sem-red-soft)] hover:text-[var(--sem-red-fg)]"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
 
+                                  <div className="flex shrink-0 items-center gap-1.5">
                                     <span
                                       title={
                                         srv.ping_error ??
@@ -738,7 +757,16 @@ export function ServersView() {
                                         "n/a"
                                       )}
                                     </span>
-                                    <ChevronRight className="h-4 w-4 text-ink-3" />
+                                    <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                                      {isConnectedHere ? (
+                                        <span
+                                          className="h-2 w-2 rounded-full"
+                                          style={{ backgroundColor: "var(--sem-green)" }}
+                                        />
+                                      ) : isSelected ? (
+                                        <Check className="h-3.5 w-3.5 text-current opacity-85" strokeWidth={2.5} />
+                                      ) : null}
+                                    </span>
                                   </div>
                                 </div>
                               );
@@ -755,11 +783,121 @@ export function ServersView() {
         </div>
       </div>
 
+      {/* Shared portal menu for subscription `...` actions */}
+      <FloatingMenu
+        open={Boolean(activeMenuSub)}
+        anchorRef={{ current: activeMenuSub ? subBtnRefs.current.get(activeMenuSub.id) ?? null : null }}
+        onClose={() => setSubMenuId(null)}
+        ariaLabel={t.servers.subMenu}
+        className="w-56"
+      >
+        {activeMenuSub && (
+          <>
+            <div className="flex items-center justify-between px-2.5 py-1">
+              <span className="text-[0.6875rem] font-medium text-ink-3">{t.servers.sortBy}</span>
+              {activeMenuSub.sort_field && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    void setSubscriptionSort(activeMenuSub.id, null, null);
+                    setSubMenuId(null);
+                  }}
+                  className="text-[0.625rem] font-medium text-accent hover:underline"
+                >
+                  {t.servers.sortResetGlobal}
+                </button>
+              )}
+            </div>
+            {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => {
+              const effectiveField = activeMenuSub.sort_field ?? sortField;
+              const effectiveDir = activeMenuSub.sort_direction ?? sortDir;
+              const active = effectiveField === f;
+              return (
+                <button
+                  key={f}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleSubSort(activeMenuSub, f)}
+                  className={`flex h-9 items-center justify-between rounded-lg px-2.5 text-[0.75rem] transition-colors ${
+                    active
+                      ? "bg-accent-soft text-[var(--accent-on-soft)] font-medium"
+                      : "text-ink hover:bg-surface-hover"
+                  }`}
+                >
+                  <span>{sortLabel(f)}</span>
+                  {active && (
+                    <span className="text-[0.6875rem] font-semibold">
+                      {effectiveDir === "asc" ? "↑" : "↓"}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            <div className="my-1 h-px bg-line-subtle" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSubMenuId(null);
+                setEditingSubscriptionId(activeMenuSub.id);
+              }}
+              className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+            >
+              <Pencil className="h-3.5 w-3.5 text-ink-2" />
+              {t.servers.editSub}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={async () => {
+                setSubMenuId(null);
+                await writeText(activeMenuSub.url);
+                pushToast("success", t.servers.subUrlCopied);
+              }}
+              className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+            >
+              <Copy className="h-3.5 w-3.5 text-ink-2" />
+              {t.servers.copySubUrl}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSubMenuId(null);
+                setActiveTab("settings", "subscriptions");
+              }}
+              className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+            >
+              {t.servers.subSettings}
+            </button>
+            <div className="my-1 h-px bg-line-subtle" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = activeMenuSub;
+                setSubMenuId(null);
+                setDeleteSubTarget(target);
+              }}
+              className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-[var(--sem-red-fg)] hover:bg-[var(--sem-red-soft)]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {t.servers.delete}
+            </button>
+          </>
+        )}
+      </FloatingMenu>
+
       {/* ── RIGHT COLUMN: Mode Dropdown + Single-Geometry Connect Hero + Effective Core + Ping Test ── */}
-      <aside className="flex h-full min-h-0 min-w-0 flex-col items-center justify-between gap-4 overflow-y-auto rounded-panel border border-line-subtle bg-surface-card p-5">
+      <aside className="flex h-full min-h-0 min-w-0 flex-col items-center justify-between gap-3 overflow-y-auto rounded-panel border border-line-subtle bg-surface-card p-4 md:p-5">
         <div className="relative w-full shrink-0">
           <button
+            ref={modeBtnRef}
+            type="button"
             onClick={() => setModeMenuOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={modeMenuOpen}
             className="prism-surface-floating flex h-12 w-full items-center justify-between rounded-row px-4 text-left"
           >
             <div className="min-w-0 flex-1 pr-2">
@@ -773,79 +911,79 @@ export function ServersView() {
             </motion.span>
           </button>
 
-          <AnimatePresence>
-            {modeMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setModeMenuOpen(false)} />
-                <motion.div
-                  initial={{ opacity: 0, y: 6, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                  transition={tokens.spatialDefault}
-                  className="prism-surface-floating absolute left-0 right-0 top-14 z-40 flex flex-col gap-1 rounded-card p-2"
+          <FloatingMenu
+            open={modeMenuOpen}
+            anchorRef={modeBtnRef}
+            onClose={() => setModeMenuOpen(false)}
+            matchWidth
+            ariaLabel={t.servers.transportAndCore}
+            className="gap-1 p-2"
+          >
+            <span className="px-2.5 pt-1 text-[0.6875rem] font-medium text-ink-3">
+              {t.servers.mode}
+            </span>
+            {modes.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  updateSettings({ transport_mode: m.id }, true);
+                  setModeMenuOpen(false);
+                }}
+                className="flex h-10 items-center justify-between rounded-field px-2.5 text-left hover:bg-surface-hover"
+              >
+                <div className="flex flex-col">
+                  <span className="text-[0.75rem] font-medium text-ink">{m.label}</span>
+                  <span className="text-[0.6875rem] text-ink-3">{m.desc}</span>
+                </div>
+                {settings.transport_mode === m.id && <Check className="h-4 w-4 text-accent" />}
+              </button>
+            ))}
+            <div className="my-1 h-px bg-line-subtle" />
+            <span className="px-2.5 text-[0.6875rem] font-medium text-ink-3">
+              {t.servers.coreBackend}
+            </span>
+            {CORES.map((c) => {
+              const info = cores.find((x) => x.backend === c.id);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    updateSettings({ core_backend: c.id }, true);
+                    setModeMenuOpen(false);
+                  }}
+                  className="flex h-9 items-center justify-between rounded-field px-2.5 hover:bg-surface-hover"
                 >
-                  <span className="px-2.5 pt-1 text-[0.6875rem] font-medium text-ink-3">
-                    {t.servers.mode}
+                  <span className="flex items-center gap-2 text-[0.75rem] font-medium text-ink">
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: info?.available ? "var(--sem-green)" : "var(--sem-red)" }}
+                    />
+                    {c.label}
                   </span>
-                  {modes.map((m) => (
-                    <button
-                      key={m.id}
-                      onClick={() => {
-                        updateSettings({ transport_mode: m.id }, true);
-                        setModeMenuOpen(false);
-                      }}
-                      className="flex h-10 items-center justify-between rounded-field px-2.5 text-left hover:bg-surface-hover"
-                    >
-                      <div className="flex flex-col">
-                        <span className="text-[0.75rem] font-medium text-ink">{m.label}</span>
-                        <span className="text-[0.6875rem] text-ink-3">{m.desc}</span>
-                      </div>
-                      {settings.transport_mode === m.id && <Check className="h-4 w-4 text-accent" />}
-                    </button>
-                  ))}
-                  <div className="my-1 h-px bg-line-subtle" />
-                  <span className="px-2.5 text-[0.6875rem] font-medium text-ink-3">
-                    {t.servers.coreBackend}
-                  </span>
-                  {CORES.map((c) => {
-                    const info = cores.find((x) => x.backend === c.id);
-                    return (
-                      <button
-                        key={c.id}
-                        onClick={() => {
-                          updateSettings({ core_backend: c.id }, true);
-                          setModeMenuOpen(false);
-                        }}
-                        className="flex h-9 items-center justify-between rounded-field px-2.5 hover:bg-surface-hover"
-                      >
-                        <span className="flex items-center gap-2 text-[0.75rem] font-medium text-ink">
-                          <span
-                            className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: info?.available ? "var(--sem-green)" : "var(--sem-red)" }}
-                          />
-                          {c.label}
-                        </span>
-                        {settings.core_backend === c.id && <Check className="h-4 w-4 text-accent-2" />}
-                      </button>
-                    );
-                  })}
-                  <button
-                    onClick={() => {
-                      setModeMenuOpen(false);
-                      setActiveTab("settings", "cores");
-                    }}
-                    className="mt-1 flex h-9 items-center justify-center rounded-field bg-surface-subtle text-[0.6875rem] font-medium text-ink-2 hover:bg-surface-hover hover:text-ink"
-                  >
-                    {t.servers.manageCores}
-                  </button>
-                </motion.div>
-              </>
-            )}
-          </AnimatePresence>
+                  {settings.core_backend === c.id && <Check className="h-4 w-4 text-accent-2" />}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setModeMenuOpen(false);
+                setActiveTab("settings", "cores");
+              }}
+              className="btn-secondary mt-1 flex h-9 items-center justify-center rounded-field text-[0.6875rem] font-medium text-ink-2 hover:text-ink"
+            >
+              {t.servers.manageCores}
+            </button>
+          </FloatingMenu>
         </div>
 
         {/* Center: Single-Source-of-Truth Parametric Connect Hero */}
-        <div className="flex w-full shrink-0 flex-col items-center gap-3 py-2">
+        <div className="flex w-full shrink-0 flex-col items-center gap-2.5 py-1">
           <ConnectHeroButton
             status={connection.status}
             isBusy={isConnecting}
@@ -887,18 +1025,31 @@ export function ServersView() {
           </div>
         </div>
 
-        {/* Bottom: Ping Test + Live Speed + Actionable Errors */}
+        {/* Bottom: Ping Test + Live Speed + Actionable Warnings/Errors */}
         <div className="flex w-full min-w-0 shrink-0 flex-col gap-2.5">
+          {tunConflict && (
+            <div className="badge-warn flex min-w-0 flex-col gap-2 rounded-row p-2.5 text-[0.6875rem]">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="break-words [overflow-wrap:anywhere]">{t.servers.tunDisabledWarning}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => updateSettings({ advanced: { ...settings.advanced, tun_enabled: true } }, true)}
+                className="btn-secondary inline-flex h-8 items-center justify-center rounded-full px-3 text-[0.6875rem] font-semibold"
+              >
+                {t.servers.enableTun}
+              </button>
+            </div>
+          )}
+
           <motion.button
+            type="button"
             whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
             disabled={isTargetPinging || !targetPingServer}
             title={targetPingServer?.ping_error ?? undefined}
             onClick={() => targetPingServer && pingServer(targetPingServer.id)}
-            className={`flex min-h-[3rem] w-full items-center justify-center gap-2 rounded-full px-4 py-1.5 transition-opacity hover:opacity-90 disabled:opacity-40 ${
-              theme === "material3"
-                ? "bg-[var(--primary-container)] text-[var(--on-primary-container)]"
-                : "border border-accent-border bg-accent-soft text-ink"
-            }`}
+            className="btn-tonal-primary flex min-h-[3rem] w-full items-center justify-center gap-2 rounded-full px-4 py-1.5"
           >
             {isTargetPinging ? (
               <ExpressiveLoader size={16} />
@@ -934,8 +1085,9 @@ export function ServersView() {
                 </span>
               </div>
               <button
+                type="button"
                 onClick={() => downloadCore(effectiveCorePreview)}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-current/30 bg-surface-subtle font-semibold text-ink hover:bg-surface-hover"
+                className="btn-secondary inline-flex h-9 items-center justify-center gap-1.5 rounded-full font-semibold"
               >
                 <Download className="h-3.5 w-3.5" />
                 {t.servers.download} {effectiveCorePreview}
@@ -950,9 +1102,10 @@ export function ServersView() {
               </p>
               {connection.needs_tun_privilege && platform === "linux" && (
                 <button
+                  type="button"
                   disabled={isSettingUpPrivileges}
                   onClick={() => setupLinuxPrivileges()}
-                  className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-current/40 bg-surface-subtle px-3 font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
+                  className="btn-secondary inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-semibold"
                 >
                   {isSettingUpPrivileges ? (
                     <ExpressiveLoader size={14} />
@@ -976,9 +1129,10 @@ export function ServersView() {
                   {t.servers.xrayDnsHint}
                 </p>
                 <button
+                  type="button"
                   disabled={isSettingUpPrivileges}
                   onClick={() => setupLinuxPrivileges()}
-                  className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border border-current/30 bg-surface-subtle px-3 font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
+                  className="btn-secondary inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 font-semibold"
                 >
                   {isSettingUpPrivileges ? (
                     <ExpressiveLoader size={14} />
@@ -991,6 +1145,26 @@ export function ServersView() {
             )}
         </div>
       </aside>
+
+      <ConfirmDialog
+        open={Boolean(deleteSubTarget)}
+        danger
+        title={t.servers.deleteSubConfirmTitle}
+        description={t.servers.deleteSubConfirmDesc.replace(
+          "{name}",
+          deleteSubTarget
+            ? maskSensitive(deleteSubTarget.name, privacy, t.servers.hiddenSubscription)
+            : "",
+        )}
+        confirmLabel={t.servers.delete}
+        cancelLabel={t.addModal.cancel}
+        onCancel={() => setDeleteSubTarget(null)}
+        onConfirm={async () => {
+          const target = deleteSubTarget;
+          setDeleteSubTarget(null);
+          if (target) await deleteSubscription(target.id);
+        }}
+      />
     </div>
   );
 }

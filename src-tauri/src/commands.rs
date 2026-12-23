@@ -458,10 +458,12 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
             s.tunnel = tun;
             reconnect = true;
         }
-        if let Some(adv) = patch.advanced {
+        if let Some(mut adv) = patch.advanced {
             if adv.launch_at_startup != s.advanced.launch_at_startup {
                 startup_change = Some(adv.launch_at_startup);
             }
+            adv.server_resolving_dns_ip = adv.server_resolving_dns_ip.trim().to_string();
+            adv.server_resolving_dns_domain = adv.server_resolving_dns_domain.trim().to_string();
             s.advanced = adv;
             reconnect = true;
         }
@@ -1216,31 +1218,182 @@ pub async fn save_routing_profile(
     app: AppHandle,
     json_str: String,
     profile_id: Option<String>,
+    subscription_id: Option<String>,
 ) -> Result<RoutingProfile, String> {
     let mut profile = routing::validate_routing_json(&json_str)?;
-    {
+    let (was_connected, is_active) = {
         let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
         if let Some(pid) = profile_id {
             if let Some(existing) = p.routing_profiles.iter_mut().find(|r| r.id == pid) {
                 profile.id = existing.id.clone();
                 profile.source = existing.source.clone();
+                if profile.geoip_url.trim() == existing.geoip_url.trim() {
+                    profile.geoip_updated_at = existing.geoip_updated_at;
+                }
+                if profile.geosite_url.trim() == existing.geosite_url.trim() {
+                    profile.geosite_updated_at = existing.geosite_updated_at;
+                }
                 *existing = profile.clone();
             } else {
                 profile.id = pid;
-                profile.source = RoutingSource::User;
+                profile.source = match subscription_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(sid) => RoutingSource::Subscription {
+                        subscription_id: sid.to_string(),
+                    },
+                    None => RoutingSource::User,
+                };
                 p.routing_profiles.push(profile.clone());
             }
         } else {
             profile.id = format!("user-{}", uuid::Uuid::new_v4().simple());
-            profile.source = RoutingSource::User;
+            profile.source = match subscription_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(sid) => RoutingSource::Subscription {
+                    subscription_id: sid.to_string(),
+                },
+                None => RoutingSource::User,
+            };
             p.routing_profiles.push(profile.clone());
         }
-        p.settings.active_routing_id = Some(profile.id.clone());
-    }
+        let active_now = p.settings.active_routing_id.as_deref() == Some(profile.id.as_str());
+        if !active_now {
+            p.settings.active_routing_id = Some(profile.id.clone());
+        }
+        let rt = st.runtime.lock().await;
+        (rt.connection.status == ConnectionStatus::Connected, true)
+    };
     persist_emit_and_tray(&app).await;
     emit_toast(&app, "success", &format!("Saved routing profile `{}`", profile.name));
+    if was_connected && is_active {
+        if let Err(e) = connect_internal_with_options(&app, true).await {
+            emit_toast(&app, "error", &e);
+        }
+    }
     Ok(profile)
+}
+
+#[tauri::command]
+pub async fn import_routing_profile(
+    app: AppHandle,
+    raw: String,
+    subscription_id: Option<String>,
+) -> Result<RoutingProfile, String> {
+    let mut profile = routing::parse_routing_value(&raw)?;
+    let was_connected = {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        profile.id = format!("user-{}", uuid::Uuid::new_v4().simple());
+        profile.source = match subscription_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sid) => RoutingSource::Subscription {
+                subscription_id: sid.to_string(),
+            },
+            None => RoutingSource::User,
+        };
+        p.settings.active_routing_id = Some(profile.id.clone());
+        p.routing_profiles.push(profile.clone());
+        let rt = st.runtime.lock().await;
+        rt.connection.status == ConnectionStatus::Connected
+    };
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "success", &format!("Imported routing profile `{}`", profile.name));
+    if was_connected {
+        if let Err(e) = connect_internal_with_options(&app, true).await {
+            emit_toast(&app, "error", &e);
+        }
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+pub async fn download_geo_asset(
+    app: AppHandle,
+    kind: String,
+    url: String,
+    profile_id: Option<String>,
+) -> Result<i64, String> {
+    let kind_clean = kind.trim().to_lowercase();
+    let (file_name, sibling_name) = match kind_clean.as_str() {
+        "geoip" => ("geoip.dat", "geosite.dat"),
+        "geosite" => ("geosite.dat", "geoip.dat"),
+        _ => return Err("Geo asset kind must be `geoip` or `geosite`".into()),
+    };
+    let url_clean = url.trim().to_string();
+    let parsed = url::Url::parse(&url_clean).map_err(|e| format!("Invalid URL: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Geo asset URL must use http:// or https://".into());
+    }
+
+    let (ua, data_dir, custom_paths) = {
+        let st = app.state::<AppState>();
+        let p = st.persisted.read().await;
+        (
+            subscription::resolve_user_agent(&p.settings.tunnel),
+            st.data_dir.clone(),
+            p.settings.custom_core_paths.clone(),
+        )
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .user_agent(ua)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&url_clean)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download {}: {}", file_name, e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Failed to download {}: HTTP {}", file_name, resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read {} body: {}", file_name, e))?;
+    if bytes.len() < 1024 {
+        return Err(format!("Downloaded {} looks too small ({} bytes)", file_name, bytes.len()));
+    }
+
+    let cores_dir = data_dir.join("cores");
+    std::fs::create_dir_all(&cores_dir).map_err(|e| e.to_string())?;
+
+    // Preserve the sibling `.dat` file so `find_xray_asset_dir` returning `data_dir/cores` never hides it.
+    let sibling_dest = cores_dir.join(sibling_name);
+    if !sibling_dest.is_file() {
+        let xray_bin = core_manager::resolve_binary_path(CoreBackend::Xray, &data_dir, &custom_paths);
+        if let Some(existing_dir) = config_gen::find_xray_asset_dir(&data_dir, xray_bin.as_deref()) {
+            let sibling_src = existing_dir.join(sibling_name);
+            if sibling_src.is_file() && sibling_src != sibling_dest {
+                let _ = std::fs::copy(&sibling_src, &sibling_dest);
+            }
+        }
+    }
+
+    let dest = cores_dir.join(file_name);
+    let tmp = cores_dir.join(format!("{}.tmp", file_name));
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+
+    let updated_at = now_ms();
+    if let Some(pid) = profile_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let st = app.state::<AppState>();
+        let mut p = st.persisted.write().await;
+        if let Some(prof) = p.routing_profiles.iter_mut().find(|r| r.id == pid) {
+            if kind_clean == "geoip" {
+                prof.geoip_url = url_clean;
+                prof.geoip_updated_at = Some(updated_at);
+            } else {
+                prof.geosite_url = url_clean;
+                prof.geosite_updated_at = Some(updated_at);
+            }
+        }
+    }
+    persist_emit_and_tray(&app).await;
+    emit_toast(&app, "success", &format!("Updated {}", file_name));
+    Ok(updated_at)
 }
 
 #[tauri::command]
@@ -1248,29 +1401,44 @@ pub async fn delete_routing_profile(app: AppHandle, profile_id: String) -> Resul
     if profile_id == "default" {
         return Err("Cannot delete the Default routing profile".into());
     }
-    {
+    let (was_connected, deleted_active) = {
         let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
+        let was_active = p.settings.active_routing_id.as_deref() == Some(profile_id.as_str());
         p.routing_profiles.retain(|r| r.id != profile_id);
-        if p.settings.active_routing_id.as_deref() == Some(profile_id.as_str()) {
+        if was_active {
             p.settings.active_routing_id = Some("default".into());
         }
-    }
+        let rt = st.runtime.lock().await;
+        (rt.connection.status == ConnectionStatus::Connected, was_active)
+    };
     persist_emit_and_tray(&app).await;
+    if was_connected && deleted_active {
+        if let Err(e) = connect_internal_with_options(&app, true).await {
+            emit_toast(&app, "error", &e);
+        }
+    }
     Ok(())
 }
 
 #[tauri::command]
 pub async fn select_routing_profile(app: AppHandle, profile_id: String) -> Result<(), String> {
-    {
+    let was_connected = {
         let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
         if !p.routing_profiles.iter().any(|r| r.id == profile_id) {
             return Err("Routing profile not found".into());
         }
         p.settings.active_routing_id = Some(profile_id);
-    }
+        let rt = st.runtime.lock().await;
+        rt.connection.status == ConnectionStatus::Connected
+    };
     persist_emit_and_tray(&app).await;
+    if was_connected {
+        if let Err(e) = connect_internal_with_options(&app, true).await {
+            emit_toast(&app, "error", &e);
+        }
+    }
     Ok(())
 }
 

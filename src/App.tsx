@@ -1,10 +1,12 @@
-import { useEffect } from "react";
-import { AnimatePresence, motion, MotionConfig } from "framer-motion";
+import { useEffect, useRef } from "react";
+import { motion, MotionConfig } from "framer-motion";
 import { AboutView } from "./components/AboutView";
 import { AddConfigModal } from "./components/AddConfigModal";
 import { ConfigPreviewModal } from "./components/ConfigPreviewModal";
+import { EditSubscriptionModal } from "./components/EditSubscriptionModal";
 import { FluidBackdrop } from "./components/FluidBackdrop";
 import { LogsPanel } from "./components/LogsPanel";
+import { RoutingView } from "./components/RoutingView";
 import { ServersView } from "./components/ServersView";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
@@ -12,6 +14,7 @@ import { StatisticsView } from "./components/StatisticsView";
 import { TitleBar } from "./components/TitleBar";
 import { ToastOverlay } from "./components/ToastOverlay";
 import { ExpressiveLoader } from "./components/ui/ExpressiveShape";
+import { TabErrorBoundary } from "./components/ui/TabErrorBoundary";
 import { useI18n } from "./i18n";
 import { usePrismStore } from "./store/usePrismStore";
 import { applyLiquidFluidPalette, DEFAULT_FLUID_ACCENT } from "./theme/liquidFluid";
@@ -37,7 +40,9 @@ export default function App() {
   const activeTab = usePrismStore((s) => s.activeTab);
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
+  const setSidebarCollapsed = usePrismStore((s) => s.setSidebarCollapsed);
   const { t, lang } = useI18n();
+  const autoCollapsedRef = useRef(false);
 
   const solidFallback = snapshot?.settings.solid_glass_fallback ?? false;
   const iface = snapshot?.settings.interface;
@@ -81,7 +86,13 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${(16 * uiScale) / 100}px`;
-  }, [uiScale]);
+    if (uiScale >= 125 && !autoCollapsedRef.current) {
+      autoCollapsedRef.current = true;
+      setSidebarCollapsed(true);
+    } else if (uiScale < 125 && autoCollapsedRef.current) {
+      autoCollapsedRef.current = false;
+    }
+  }, [uiScale, setSidebarCollapsed]);
 
   // Global scale shortcuts: Ctrl + = / +, Ctrl + -, Ctrl + 0, Ctrl + Wheel
   useEffect(() => {
@@ -140,17 +151,18 @@ export default function App() {
                     <span>{t.loading}</span>
                   </div>
                 ) : (
-                  <AnimatePresence mode="wait">
+                  <TabErrorBoundary resetKey={activeTab}>
                     <motion.div
                       key={activeTab}
-                      initial={{ opacity: 0, y: 8 }}
+                      initial={{ opacity: 0, y: 6 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -4 }}
                       transition={tokens.effectsFast}
                       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                     >
                       {activeTab === "servers" ? (
                         <ServersView />
+                      ) : activeTab === "routing" ? (
+                        <RoutingView />
                       ) : activeTab === "settings" ? (
                         <SettingsView />
                       ) : activeTab === "statistics" ? (
@@ -161,7 +173,7 @@ export default function App() {
                         <AboutView />
                       )}
                     </motion.div>
-                  </AnimatePresence>
+                  </TabErrorBoundary>
                 )}
               </main>
             </div>
@@ -169,6 +181,7 @@ export default function App() {
         </div>
 
         <AddConfigModal />
+        <EditSubscriptionModal />
         <ConfigPreviewModal />
         <ToastOverlay />
       </div>

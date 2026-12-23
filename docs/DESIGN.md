@@ -7,13 +7,13 @@ Prism ships **exactly 2 cohesive theme families**, each in **Dark** and **Light*
 
 1. **`material3` — Material 3 Expressive (`Dark` & `Light`, DEFAULT)**
    - Playful, tactile, expressive geometry built on **tonal surface layering** (no frosted window blur needed), bold display typography, grouped containers, **parametric morphable shapes**, and **spring physics**.
-   - Driven by an independent **Color Seed Picker** (`src/theme/material3.ts`: `accent_color` persisted in `state.json` + `localStorage["prism.theme.m3Accent"]`) writing strictly to **`--m3-*`** CSS variables mapped only under `html[data-theme="material3"]`.
-   - Light mode uses a denser tinted canvas (`90%` lightness) so elevated cards (`96.5%`) and crisp white rows/inputs (`#ffffff`) clearly stand out with stronger borders and high-contrast secondary/tertiary text.
+   - Driven by an independent **Color Seed Picker** (`src/theme/material3.ts`: `accent_color` persisted in `state.json` + `localStorage["prism.theme.m3Accent"]`) using perceptual **OKLCH** tonal generation with automated **WCAG AA (`>= 4.5:1`)** contrast enforcement, writing strictly to **`--m3-*`** CSS variables mapped only under `html[data-theme="material3"]`.
+   - Light mode uses a denser tinted canvas so elevated cards and crisp white rows/inputs (`#ffffff`) clearly stand out with stronger borders and high-contrast secondary/tertiary text.
    - Expressive default window base: clean solid/near-solid `--surface` (`1.0` opacity so it feels crisp and intentional like a native M3 Expressive desktop app).
 
 2. **`liquid-fluid` — Liquid Fluid (`Dark` & `Light`)**
-   - Organic, silky ambient aesthetic powered by GPU-only drifting mesh/aurora gradient blobs (`transform` / `opacity` keyframes only, paused under `prefers-reduced-motion`, disabled when `Solid Fallback` is on) behind smooth translucent dark/light frosted surfaces.
-   - Driven by its own independent **Liquid Fluid Accent Picker** (`src/theme/liquidFluid.ts`: `fluid_accent_color` persisted in `state.json` + `localStorage["prism.theme.fluidAccent"]`) writing strictly to **`--fluid-*`** CSS variables mapped only under `html[data-theme="liquid-fluid"]` (with safety aliases so no shared control can ever read `--m3-*`).
+   - Organic, silky ambient aesthetic powered by GPU-only drifting mesh/aurora gradient blobs (`transform` / `opacity` keyframes only, paused under `prefers-reduced-motion`, disabled when `Solid Fallback` is on) behind smooth translucent dark/light frosted surfaces (both modes apply `backdrop-filter: blur(14px)` on `.content-card`).
+   - Driven by its own independent **Liquid Fluid Accent Picker** (`src/theme/liquidFluid.ts`: `fluid_accent_color` persisted in `state.json` + `localStorage["prism.theme.fluidAccent"]`) using OKLCH + contrast helpers writing strictly to **`--fluid-*`** CSS variables mapped only under `html[data-theme="liquid-fluid"]` (with safety aliases so no shared control can ever read `--m3-*`).
    - **Dark:** Deep obsidian/midnight base with softly drifting aurora currents tinted by `fluid_accent_color`.
    - **Light:** Denser pastel gradient mesh backdrop (`84%`–`86%` lightness) with higher-opacity aurora blobs, subtle frosted card blur (`14px`), crisp cool borders, soft elevation shadows, and sharp dark slate text (`#0b1324` / `#2b3952` / `#475569`).
    - *Settings → Interface* smoothly slides between the Material 3 Expressive and Liquid Fluid accent palettes (with independent custom HEX inputs).
@@ -53,7 +53,7 @@ Shapes (`ShapeName`):
 - **Sidebar Active Indicator & Icon Badges:** tonal pill in `material3`, luminous capsule in `liquid-fluid`; subtle `cookie9`/`squircle` badges behind About logo, Settings category icons, and empty-state hero icon.
 
 ## 3. Connect Button Single-Source-of-Truth Geometry
-1. Locked **1:1 square box**: `relative aspect-square w-[11.5rem] shrink-0` across every state (`idle`, `connecting`, `connected`, `error`).
+1. Locked **1:1 square box**: `relative aspect-square w-[clamp(8.5rem,24vh,11.5rem)] shrink-0` across every state (`idle`, `connecting`, `connected`, `error`) so it scales comfortably at `880×600` and `UI Scale 150%`.
 2. ALL visual layers — **fill shape**, **outline stroke**, **inner sheen**, **press ripple**, and **breathing pulse halo** — render the **exact same `d` path string** inside centered `viewBox="0 0 100 100"` SVGs (`overflow: visible` on the halo SVG).
 3. Zero CSS `border-radius: 9999px` rings mixed with morphing inner shapes.
 4. Text label and Power icon sit in a centered `absolute inset-0 flex flex-col items-center justify-center pointer-events-none` overlay above the SVG stack with `whitespace-nowrap`.
@@ -87,6 +87,14 @@ Motion splits into **Spatial** (position, size, scale, rotation, shape morph) an
 - **Tabular numerals (`tabular-nums`)** on connection timer, ping values (`44ms`), speed stats, download percentages, log timestamps, and traffic quotas.
 - **Logs & JSON editors:** Monospace stack, crisp contrast in both Dark and Light modes, zero animated background interference.
 - **Window & Floating Surfaces:** Frameless transparent window (`1080×720`, min `880×600`). `.prism-sidebar` and `.prism-surface-floating` use tonal surfaces in `material3` (no blur) and smooth translucent frosted layers in `liquid-fluid`.
-- **Solid Fallback:** Disables animated `.fluid-blob` backdrop and `backdrop-filter` blur in `liquid-fluid`, raising surface opacity for low-GPU / X11 systems or `prefers-reduced-transparency`.
-- **Real `UI Scale` (`85%`–`150%`):** Scales `document.documentElement.style.fontSize = (16 * uiScale) / 100 + "px"` with `rem`-based sizing + `Ctrl + = / - / 0` and `Ctrl + Wheel`.
-- **EN / RU Localization:** Strictly typed `src/i18n/{en,ru}.ts` sharing `TranslationDict`, live `document.documentElement.lang` sync, and dynamic Rust system tray menu rebuild.
+- **Solid Fallback:** Disables animated `.fluid-blob` backdrop and `backdrop-filter` blur in `liquid-fluid`, switching `--surface-card`, `--surface-row`, `--surface-pane`, `--sidebar-bg`, and `--floating-bg` to opaque solid tokens for low-GPU / X11 systems or `prefers-reduced-transparency`.
+- **Unified Buttons & Badges:** `.btn-tonal-primary` renders a borderless tonal `--primary-container` / `--on-primary-container` pill in `material3` and a crisp bordered glass capsule in `liquid-fluid`; `.btn-secondary` handles neutral secondary actions. `.badge-info` binds text to `--on-secondary-container` in `material3`.
+- **Custom Accessible Primitives:**
+  - All dropdowns replace native `<select>` with portal-rendered `<PrismSelect />` (`role="combobox"` / `listbox`, arrow-key navigation, auto-flip, `z-[70]`).
+  - Context menus use portal-rendered `<FloatingMenu />` (no `overflow-y-auto` clipping).
+  - Modals and confirmations use `<ModalDialog />` / `<ConfirmDialog />` (`role="dialog"` / `alertdialog`, `aria-modal`, focus trap, autofocus, focus restoration, `Escape`).
+  - Global `:focus-visible` ring ensures crisp keyboard navigation.
+- **Frameless Maximize (`data-maximized="true"`):** `TitleBar` syncs window maximization state so `.prism-sheet` and `.fluid-backdrop` zero out border-radius/outer border when maximized and swap Square ↔ Restore icons.
+- **Bundled Variable Fonts:** `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` loaded offline in `src/main.tsx`.
+- **Responsive `md:` Grid & `UI Scale` (`85%`–`150%`):** Two-column layouts (`ServersView`, `LogsPanel`, two-pane `SettingsView`) engage at `md:` (`768px`) to fit `minWidth: 880` cleanly, auto-collapsing the sidebar when `uiScale >= 125%`.
+- **EN / RU Localization:** Strictly typed `src/i18n/{en,ru}.ts` sharing `TranslationDict`, localized `format.ts` helpers (`formatRelativeTime`, `formatInterval`, `formatExpire`, `formatTime`), backend toast translation in `errors.ts`, live `document.documentElement.lang` sync, and dynamic Rust system tray menu rebuild.

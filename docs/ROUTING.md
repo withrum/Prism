@@ -8,9 +8,11 @@
   "GlobalProxy": "true",
   "RouteOrder": ["block", "proxy", "direct"],
   "DomainStrategy": "IPIfNonMatch",
-  "RemoteDNSType": "DoH", "RemoteDNSDomain": "", "RemoteDNSIP": "1.1.1.1",
-  "DomesticDNSType": "DoU", "DomesticDNSDomain": "", "DomesticDNSIP": "223.5.5.5",
-  "Geoipurl": "", "Geositeurl": "",
+  "EnableFakeDNS": "false",
+  "RemoteDNSType": "DoH", "RemoteDNSDomain": "https://cloudflare-dns.com/dns-query", "RemoteDNSIP": "1.1.1.1",
+  "DomesticDNSType": "Local", "DomesticDNSDomain": "", "DomesticDNSIP": "",
+  "Geoipurl": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+  "Geositeurl": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
   "DnsHosts": {"example.com": "1.2.3.4"},
   "DirectSites": ["geosite:category-gov", "domain:example.com"],
   "DirectIp": ["geoip:private", "192.168.0.0/16"],
@@ -20,15 +22,24 @@
 ```
 * `GlobalProxy` accepts `"true"/"false"` or JSON booleans: `true` ⇒ unmatched traffic goes to proxy, otherwise direct.
 * `RouteOrder`: evaluation priority of `block | proxy | direct` (default `block, proxy, direct`).
+* `EnableFakeDNS`: accepts `"true"/"false"` or boolean; enables `fakeip` (`198.18.0.0/15`, `fc00::/18`, `independent_cache: true`) in `sing-box` and `fakedns` (`198.18.0.0/15` + sniffing `destOverride`) in `xray`.
 * Entry syntax: `domain:`, `full:`, `keyword:`, `regexp:`, `geosite:`, plain domain (⇒ suffix), CIDR / IP, `geoip:`.
 
-## 2. Embedded Routing in Subscriptions
+## 2. Dedicated Routing Tab (`src/components/RoutingView.tsx`)
+Prism ships a dedicated top-level **Routing** tab inspired by Happ's multi-level routing workflow:
+1. **Profiles Overview:** User-Agent selector (`Chrome (Windows)`, `Safari (macOS)`, `Safari (iOS)`, `Firefox (Windows)`, `Chrome (Android)`, `Default`, `Happ`, `INCY`, `Custom`), profiles grouped by Subscription + `Server List`, radio activation (auto-reconnects active VPN), and `...` menu (`Add Routing Profile`, `Import Profile from Clipboard`, `Import from Link / JSON`).
+2. **Profile Editor:** Visual editor (default) + Raw JSON mode toggle. Includes Title (`0/127`), `geoip`/`geosite` URL & live downloader (`download_geo_asset` preserving sibling `.dat` files in `data_dir/cores/`), `Domain settings` (`Enable fake DNS`, `Domain strategy`), `Remote DNS`, `Domestic DNS`, `DNS Hosts` key-value editor, `happ://routing/add/<b64>` export, and Delete configuration.
+3. **Edit rules:** `Global proxy` toggle, `Rule order` selector (all 6 permutations), and drill-down into `Proxy`, `Direct`, and `Block`.
+4. **Bucket Editor:** Prefixed domain input (`domain:`, `full:`, `keyword:`, `regexp:`, `geosite:`, plain), bulk comma/newline paste, IP/CIDR input, quick preset chips, filterable removable chip lists.
+5. **Per-App & Blocklist Sub-tab:** Split tunneling mode (`System Default`, `Only Selected`, `Bypass Selected`), installed app discovery, and Per-App Blocklist.
+
+## 3. Embedded Routing in Subscriptions
 Extraction order: HTTP header `routing` → body directive `#routing:` → body line `happ://routing/add/<b64>`.
 Value may be: `happ://routing/add/<base64 json>` (also `onadd`), raw Base64 JSON, or raw JSON.
 Extracted profile is stored with `source: Subscription(<id>)` and linked from `Subscription.embedded_routing_id`.
 It is re-extracted (replaced) on every refresh.
 
-## 3. Compilation
+## 4. Compilation
 
 ### sing-box
 | Happ | sing-box |
@@ -39,25 +50,11 @@ It is re-extracted (replaced) on every refresh.
 | `regexp:x` | `domain_regex` |
 | `geosite:x` / `geoip:x` | `rule_set` remote `.srs` (`SagerNet/sing-geosite`, `sing-geoip`), `geoip:private` ⇒ `ip_is_private: true` |
 | CIDR/IP | `ip_cidr` |
-Each category becomes a rule with outbound `block` (action `reject`), `proxy` or `direct`, emitted in `RouteOrder`.
-`final` = `proxy` if `GlobalProxy` else `direct`. `DnsHosts` → `dns.rules` predefined; Remote/Domestic DNS → DNS servers.
+| `RemoteDNS*` / `DomesticDNS*` | `dns.servers[]` tags `remote` (detour `proxy`) and `local` (direct), supporting `DoH`/`DoT`/`DoU`/`DoQ`/`Local`; `DirectSites` routed to `local` |
+| `EnableFakeDNS` | `dns.servers[]` `type: "fakeip"` (`198.18.0.0/15`, `fc00::/18`) + `query_type: ["A", "AAAA"]` rule + `independent_cache: true` |
 
 ### xray
-Same mapping to `routing.rules[]` (`type: field`, `domain: [...]`, `ip: [...]`, `outboundTag`). `geosite:`/`geoip:` pass through
-unchanged (requires `geosite.dat`/`geoip.dat` next to the core). Last rule `network: tcp,udp → proxy|direct`.
+Same mapping to `routing.rules[]` (`type: field`, `domain: [...]`, `ip: [...]`, `outboundTag`). `geosite:`/`geoip:` pass through unchanged (requires `geosite.dat`/`geoip.dat` next to the core or downloaded into `data_dir/cores/`). `RemoteDNS*`, `DomesticDNS*` (scoped to `DirectSites`), `DnsHosts`, and `EnableFakeDNS` compile directly into Xray's `dns`, `fakedns`, and `sniffing.destOverride`.
 
-## 4. Per-App Split Tunneling
-| Mode | Behaviour |
-|---|---|
-| `SystemDefault` | no process rules |
-| `OnlySelectedApps` | rules `process_name ∈ apps → proxy`; everything else `direct` (route `final` = `direct`) |
-| `BypassSelectedApps` | rules `process_name ∈ apps → direct`; rest follows routing |
-
-Process rules are emitted **before** domain/IP rules. Entries ending in a path separator-containing string
-(`/usr/bin/x`, `C:\\x.exe`) become `process_path`, otherwise `process_name`.
-Support matrix: **sing-box only** (process matching needs the TUN/inbound to resolve PIDs; works in TUN modes).
-For xray/tun2proxy backends the UI warns that per-app rules are ignored.
-
-App discovery: Linux parses `.desktop` files from `/usr/share/applications`, `/usr/local/share/applications`,
-`~/.local/share/applications` (`Name=`, `Exec=` basename). Windows scans Start Menu `.lnk` names and common
-`Program Files` executables; users can always type a process name manually.
+## 5. Auto-Reconnect
+`save_routing_profile`, `import_routing_profile`, `select_routing_profile`, and deleting the active profile automatically reconnect an active VPN session so rule changes take effect immediately.

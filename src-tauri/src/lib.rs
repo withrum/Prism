@@ -82,6 +82,8 @@ pub fn run() {
             commands::disconnect_vpn,
             commands::update_settings,
             commands::save_routing_profile,
+            commands::import_routing_profile,
+            commands::download_geo_asset,
             commands::delete_routing_profile,
             commands::select_routing_profile,
             commands::validate_routing_json,

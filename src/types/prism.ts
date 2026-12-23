@@ -130,6 +130,9 @@ export interface RoutingProfile {
   DomesticDNSIP: string;
   Geoipurl: string;
   Geositeurl: string;
+  EnableFakeDNS?: boolean | string;
+  geoip_updated_at?: number | null;
+  geosite_updated_at?: number | null;
   DnsHosts: Record<string, string>;
   DirectSites: string[];
   DirectIp: string[];
@@ -212,6 +215,8 @@ export interface AdvancedSettings {
   use_local_dns: boolean;
   use_dns_from_json: boolean;
   enable_server_resolving: boolean;
+  server_resolving_dns_ip: string;
+  server_resolving_dns_domain: string;
   packet_sniffing: boolean;
   launch_at_startup: boolean;
   system_proxy: boolean;
@@ -387,14 +392,20 @@ export interface AppStateSnapshot {
   platform: string;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastMessage {
   id: string;
   level: "info" | "success" | "warn" | "error";
   message: string;
   count: number;
+  action?: ToastAction;
 }
 
-export type AppTab = "servers" | "settings" | "statistics" | "logs" | "about";
+export type AppTab = "servers" | "routing" | "settings" | "statistics" | "logs" | "about";
 
 export type SettingsSection =
   | "interface"
@@ -403,6 +414,4 @@ export type SettingsSection =
   | "subscriptions"
   | "ping"
   | "cores"
-  | "logs"
-  | "reset"
-  | "about";
+  | "reset";

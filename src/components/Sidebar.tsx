@@ -8,6 +8,7 @@ import {
   Plus,
   Settings,
   Terminal,
+  Waypoints,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { usePrismStore } from "../store/usePrismStore";
@@ -21,6 +22,7 @@ export function Sidebar() {
   const setActiveTab = usePrismStore((s) => s.setActiveTab);
   const setAddModalOpen = usePrismStore((s) => s.setAddModalOpen);
   const serverCount = usePrismStore((s) => s.snapshot?.servers.length ?? 0);
+  const routingEnabled = usePrismStore((s) => s.snapshot?.settings.routing_enabled ?? false);
   const { t } = useI18n();
   const theme = useAppTheme();
   const tokens = useMotionTokens();
@@ -28,6 +30,7 @@ export function Sidebar() {
 
   const navItems: { id: AppTab; label: string; icon: typeof Globe }[] = [
     { id: "servers", label: t.sidebar.servers, icon: Globe },
+    { id: "routing", label: t.sidebar.routing, icon: Waypoints },
     { id: "settings", label: t.sidebar.settings, icon: Settings },
     { id: "statistics", label: t.sidebar.statistics, icon: Activity },
     { id: "logs", label: t.sidebar.logs, icon: Terminal },
@@ -57,14 +60,14 @@ export function Sidebar() {
         </div>
 
         <motion.button
+          type="button"
           whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
           onClick={() => setAddModalOpen(true)}
           title={t.sidebar.addConfig}
-          className={`flex h-11 items-center transition-colors hover:opacity-90 ${activePillRadius} ${
-            theme === "material3"
-              ? "bg-[var(--primary-container)] text-[var(--on-primary-container)]"
-              : "border border-accent-border bg-accent-soft text-ink"
-          } ${collapsed ? "justify-center px-0" : "gap-3 px-3"}`}
+          aria-label={t.sidebar.addConfig}
+          className={`btn-tonal-primary flex h-11 items-center ${activePillRadius} ${
+            collapsed ? "justify-center px-0" : "gap-3 px-3"
+          }`}
         >
           <Plus className="h-4 w-4 shrink-0" strokeWidth={2.2} />
           <AnimatePresence initial={false}>
@@ -88,9 +91,12 @@ export function Sidebar() {
           const active = activeTab === id;
           return (
             <button
+              type="button"
               key={id}
               onClick={() => setActiveTab(id, null)}
               title={collapsed ? label : undefined}
+              aria-label={label}
+              aria-current={active ? "page" : undefined}
               className={`relative flex h-11 items-center transition-colors ${activePillRadius} ${
                 collapsed ? "justify-center px-0" : "gap-3 px-3"
               } ${
@@ -131,6 +137,14 @@ export function Sidebar() {
                       {serverCount}
                     </span>
                   )}
+                  {id === "routing" && (
+                    <span
+                      className="ml-2 h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: routingEnabled ? "var(--sem-green)" : "var(--text-tertiary)",
+                      }}
+                    />
+                  )}
                 </span>
               )}
             </button>
@@ -139,8 +153,11 @@ export function Sidebar() {
       </div>
 
       <button
+        type="button"
         onClick={() => setActiveTab("about")}
         title={collapsed ? t.sidebar.about : undefined}
+        aria-label={t.sidebar.about}
+        aria-current={activeTab === "about" ? "page" : undefined}
         className={`relative flex h-11 items-center transition-colors ${activePillRadius} ${
           collapsed ? "justify-center px-0" : "gap-3 px-3"
         } ${

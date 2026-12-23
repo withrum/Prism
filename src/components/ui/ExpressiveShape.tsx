@@ -2,8 +2,9 @@
 //! Every shape shares identical topology: `K = 144` vertices, `M x0 y0 L x1 y1 ... L x143 y143 Z`
 //! centered at `(50, 50)` inside `viewBox="0 0 100 100"`, bounded by `r_max <= 44` and `r_min >= 29`.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { motion, useReducedMotion, type Transition } from "framer-motion";
+import { useI18n } from "../../i18n";
 import { useAppTheme, useMotionTokens, type AppTheme } from "../../lib/motion";
 
 export const SHAPE_VERTEX_COUNT = 144;
@@ -241,12 +242,15 @@ const LOADER_SEQUENCE: ShapeName[] = ["cookie4", "cookie9", "clover4", "circle"]
 export function ExpressiveLoader({
   size = 18,
   color = "currentColor",
+  ariaLabel,
   className = "",
 }: {
   size?: number;
   color?: string;
+  ariaLabel?: string;
   className?: string;
 }) {
+  const { t } = useI18n();
   const reduced = useReducedMotion();
   const tokens = useMotionTokens();
   const [step, setStep] = useState(0);
@@ -263,11 +267,12 @@ export function ExpressiveLoader({
 
   return (
     <motion.span
+      role="status"
       className={`inline-flex shrink-0 items-center justify-center ${className}`}
       style={{ width: `${size / 16}rem`, height: `${size / 16}rem`, color }}
       animate={reduced ? undefined : { rotate: 360 }}
       transition={reduced ? undefined : { duration: 3.2, repeat: Infinity, ease: "linear" }}
-      aria-label="Loading"
+      aria-label={ariaLabel ?? t.common.loading}
     >
       <ExpressiveShape
         shape={shape}
@@ -279,19 +284,23 @@ export function ExpressiveLoader({
   );
 }
 
-function buildSineWavePath(width: number, height: number, cycles: number, amplitude: number): string {
+const WAVE_HEIGHT = 12;
+const WAVE_LENGTH = 24;
+const WAVE_AMPLITUDE = 3.1;
+
+function buildSineWavePath(width: number, height: number, wavelength: number, amplitude: number): string {
   const mid = height / 2;
-  const steps = 80;
+  const totalWidth = Math.max(wavelength, width);
+  const stepPx = 2;
+  const steps = Math.max(24, Math.ceil(totalWidth / stepPx));
   const segs: string[] = [];
   for (let i = 0; i <= steps; i++) {
-    const x = (i / steps) * width;
-    const y = mid + amplitude * Math.sin((i / steps) * cycles * Math.PI * 2);
+    const x = (i / steps) * totalWidth;
+    const y = mid + amplitude * Math.sin((x / wavelength) * Math.PI * 2);
     segs.push(`${i === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`);
   }
   return segs.join(" ");
 }
-
-const WAVE_PATH = buildSineWavePath(400, 12, 16, 3.1);
 
 export function WavyProgress({
   percent = 0,
@@ -312,6 +321,28 @@ export function WavyProgress({
   const theme = themeOverride ?? ctxTheme;
   const reduced = useReducedMotion();
   const clamped = Math.max(0, Math.min(100, percent));
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState(240);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || theme === "liquid-fluid") return;
+    const update = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 12) setMeasuredWidth(w);
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [theme]);
+
+  const waveWidth = indeterminate ? measuredWidth + WAVE_LENGTH * 2 : measuredWidth;
+  const wavePath = useMemo(
+    () => buildSineWavePath(waveWidth, WAVE_HEIGHT, WAVE_LENGTH, WAVE_AMPLITUDE),
+    [waveWidth],
+  );
 
   if (theme === "liquid-fluid") {
     return (
@@ -337,28 +368,34 @@ export function WavyProgress({
   }
 
   return (
-    <div className={`relative h-3 w-full overflow-hidden ${className}`} aria-hidden="true">
+    <div
+      ref={containerRef}
+      className={`relative h-3 w-full overflow-hidden ${className}`}
+      aria-hidden="true"
+    >
       {/* Subtle flat background track */}
       <div
         className="absolute left-0 right-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full opacity-45"
         style={{ backgroundColor: trackColor }}
       />
-      {/* Active wavy track clipped to percentage or animated segment */}
+      {/* Active wavy track with constant physical wavelength and non-scaling stroke */}
       {indeterminate ? (
         <div className="absolute inset-0 overflow-hidden">
           <svg
-            viewBox="0 0 200 12"
-            preserveAspectRatio="none"
-            className="h-full w-full"
+            width={waveWidth}
+            height={WAVE_HEIGHT}
+            viewBox={`0 0 ${waveWidth} ${WAVE_HEIGHT}`}
+            className="h-full max-w-none"
           >
             <motion.path
-              d={WAVE_PATH}
+              d={wavePath}
               fill="none"
               stroke={color}
               strokeWidth="2.6"
               strokeLinecap="round"
-              animate={reduced ? undefined : { x: [0, -50] }}
-              transition={reduced ? undefined : { duration: 1.25, repeat: Infinity, ease: "linear" }}
+              vectorEffect="non-scaling-stroke"
+              animate={reduced ? undefined : { x: [0, -WAVE_LENGTH] }}
+              transition={reduced ? undefined : { duration: 0.9, repeat: Infinity, ease: "linear" }}
             />
           </svg>
         </div>
@@ -368,17 +405,18 @@ export function WavyProgress({
           style={{ width: `${clamped}%` }}
         >
           <svg
-            viewBox="0 0 200 12"
-            preserveAspectRatio="none"
-            className="h-full"
-            style={{ width: clamped > 0 ? `${(100 / Math.max(clamped, 1)) * 100}%` : "100%" }}
+            width={measuredWidth}
+            height={WAVE_HEIGHT}
+            viewBox={`0 0 ${measuredWidth} ${WAVE_HEIGHT}`}
+            className="h-full max-w-none"
           >
             <path
-              d={WAVE_PATH}
+              d={wavePath}
               fill="none"
               stroke={color}
-              strokeWidth="2.8"
+              strokeWidth="2.6"
               strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
             />
           </svg>
         </div>

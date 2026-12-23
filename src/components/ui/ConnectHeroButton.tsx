@@ -130,7 +130,7 @@ export function ConnectHeroButton({
   const showHalo = isConnected || isConnecting || theme === "liquid-fluid";
 
   return (
-    <div className="relative aspect-square w-[11.5rem] shrink-0 select-none">
+    <div className="relative aspect-square w-[clamp(8.5rem,24vh,11.5rem)] shrink-0 select-none">
       {/* Halo layer uses the exact same `d` path string and viewBox — zero ring mismatch */}
       {showHalo && (
         <motion.svg
