@@ -97,7 +97,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-> **Arch / EndeavourOS tip:** If `linuxdeploy` fails during `.AppImage` bundling, run:
+> **Arch tip:** If `linuxdeploy` fails during `.AppImage` bundling, run:
 > ```bash
 > NO_STRIP=true npm run tauri build
 > ```
