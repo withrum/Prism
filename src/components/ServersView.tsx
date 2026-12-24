@@ -52,6 +52,7 @@ import type {
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ConnectHeroButton } from "./ui/ConnectHeroButton";
 import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/ExpressiveShape";
+import { FlagIcon } from "./ui/FlagIcon";
 import { FloatingMenu } from "./ui/FloatingMenu";
 
 const CORES: { id: CoreBackend; label: string }[] = [
@@ -642,7 +643,7 @@ export function ServersView() {
                                       {privacy ? (
                                         <Globe className="h-4 w-4 text-ink-2" />
                                       ) : flag ? (
-                                        flag
+                                        <FlagIcon flag={flag} className="h-5 w-5" />
                                       ) : (
                                         <Globe className="h-4 w-4 text-accent-2" strokeWidth={1.85} />
                                       )}
@@ -1011,20 +1012,30 @@ export function ServersView() {
           </div>
 
           <div className="flex w-full flex-col items-center gap-1.5 text-center">
-            <div className="flex max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 py-1">
-              {settings.smart_select ? (
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-2" />
-              ) : (
-                <Globe className="h-3.5 w-3.5 shrink-0 text-accent-2" />
-              )}
-              <span className="truncate text-[0.75rem] font-medium text-ink">
-                {settings.smart_select
-                  ? t.servers.smartSelect
-                  : activeServer
-                    ? maskSensitive(activeServer.name, privacy)
-                    : t.servers.noServerSelected}
-              </span>
-            </div>
+            {(() => {
+              const activeFlagInfo =
+                !settings.smart_select && !privacy && activeServer
+                  ? extractFlag(activeServer.name)
+                  : null;
+              return (
+                <div className="flex max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 py-1">
+                  {settings.smart_select ? (
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-2" />
+                  ) : activeFlagInfo?.flag ? (
+                    <FlagIcon flag={activeFlagInfo.flag} className="h-4 w-4" />
+                  ) : (
+                    <Globe className="h-3.5 w-3.5 shrink-0 text-accent-2" />
+                  )}
+                  <span className="truncate text-[0.75rem] font-medium text-ink">
+                    {settings.smart_select
+                      ? t.servers.smartSelect
+                      : activeServer
+                        ? maskSensitive(activeFlagInfo?.label ?? activeServer.name, privacy)
+                        : t.servers.noServerSelected}
+                  </span>
+                </div>
+              );
+            })()}
             {activeServer && (
               <span className="font-mono text-[0.6875rem] text-ink-3">{protocolTag(activeServer)}</span>
             )}

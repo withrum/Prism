@@ -86,6 +86,25 @@ export function extractFlag(name: string): { flag: string | null; label: string 
   return { flag: null, label: name };
 }
 
+/** Convert a 2-letter regional indicator flag emoji (e.g. "🇫🇮") to ISO alpha-2 code ("FI"). */
+export function flagToCountryCode(flag: string): string | null {
+  const cps = Array.from(flag);
+  if (cps.length !== 2) return null;
+  const a = cps[0].codePointAt(0);
+  const b = cps[1].codePointAt(0);
+  if (
+    a === undefined ||
+    b === undefined ||
+    a < 0x1f1e6 ||
+    a > 0x1f1ff ||
+    b < 0x1f1e6 ||
+    b > 0x1f1ff
+  ) {
+    return null;
+  }
+  return String.fromCharCode(a - 0x1f1e6 + 65, b - 0x1f1e6 + 65);
+}
+
 export function protocolTag(node: ServerNode): string {
   const c = node.config;
   let base: string;
