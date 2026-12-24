@@ -121,12 +121,3 @@ npm run tauri build
 - Open **Settings → Cores & Updates → Run One-Time Setup** inside Prism to apply `setcap` and install a minimal polkit rule for the current user (can be reverted in one click).
 
 ---
-
-## Documentation
-
-Architecture, design tokens, protocol schemas, and routing rules live in [`/docs`](docs/):
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Tauri IPC contract, process supervision, privileges
-- [docs/DESIGN.md](docs/DESIGN.md) — Material 3 Expressive & Liquid Fluid design system
-- [docs/PROTOCOLS_AND_CORES.md](docs/PROTOCOLS_AND_CORES.md) — URI parsers, subscription formats, core schemas
-- [docs/ROUTING.md](docs/ROUTING.md) — JSON routing rules and per-app split tunneling
