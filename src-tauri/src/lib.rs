@@ -34,11 +34,8 @@ pub fn run() {
             let notify = state.scheduler_notify.clone();
             app.manage(state);
 
-            #[cfg(target_os = "windows")]
             if let Some(window) = app.get_webview_window("main") {
-                if window_vibrancy::apply_mica(&window, Some(true)).is_err() {
-                    let _ = window_vibrancy::apply_acrylic(&window, Some((14, 15, 20, 215)));
-                }
+                let _ = window.set_background_color(Some(tauri::webview::Color(0, 0, 0, 0)));
             }
 
             let handle = app.handle().clone();

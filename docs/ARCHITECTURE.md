@@ -152,8 +152,7 @@ TUN creation needs `CAP_NET_ADMIN`.
 `<app_data_dir>/state.json` (servers, subscriptions, routing profiles, settings). Prism enforces private permissions on Unix (`0o700` on `<app_data_dir>`, `runtime/`, and `cores/`; `0o600` on `state.json`, `core.pid`, `device-id`, and generated runtime core configs, tightening existing files on load). Mutex-serialized (`STATE_WRITE_LOCK`) atomic write: `ensure_private_dir`, write to unique `state.json.<pid>.<seq>.tmp` (`0o600`), `flush` + `sync_all`, `rename`. The frontend applies `UI Scale`, theme, mode, accent, and language optimistically and debounces `update_settings` IPC writes (`250ms`) with coalescing; identical active error toasts deduplicate with a count badge. Runtime state (connection, traffic, logs) is memory only.
 
 ## 7. Window & Theme System
-See `DESIGN.md`. Frameless transparent window; Windows Mica/Acrylic via `window-vibrancy`; Linux relies on
-compositor transparency with a solid fallback. Two active theme families ship across Dark & Light modes:
+See `DESIGN.md`. Frameless transparent window (`decorations: false`, `transparent: true`, `shadow: false`) with an explicit `RGBA(0, 0, 0, 0)` WebView background on Windows 10/11 (WebView2) and Linux (compositor transparency) so custom CSS `border-radius` corners never show rectangular DWM Mica/Acrylic artifacts; no `window-vibrancy` DWM backdrop is applied. Linux also supports a solid fallback. Two active theme families ship across Dark & Light modes:
 `material3` (Material 3 Expressive, default, solid tonal layering + dynamic seed palette + parametric morphable SVG shapes)
 and `liquid-fluid` (GPU-only drifting aurora backdrop behind high-contrast translucent surfaces). Legacy `"dark"` and
 `"liquid-glass"` persisted themes migrate automatically to `"material3"` in `storage.rs`.
