@@ -133,17 +133,73 @@ fn xray_log_level(level: &str) -> &'static str {
     }
 }
 
-fn build_xray_mux(mux: &MultiplexerSettings) -> Value {
+fn build_xray_multiplex(mux: &MultiplexerSettings, warnings: &mut Vec<String>) -> Option<Value> {
+    if mux.concurrency < 0 || mux.xudp_concurrency < 0 {
+        warnings.push(
+            "Xray 26.12+ rejects negative multiplex counts; clamped negative concurrency to 0 (disabled)."
+                .into(),
+        );
+    }
+    let max_inner_conns = mux.concurrency.clamp(0, 1024);
+    let xudp_max_inner_conns = mux.xudp_concurrency.clamp(0, 1024);
+    if max_inner_conns == 0 && xudp_max_inner_conns == 0 {
+        return None;
+    }
     let quic = match mux.xudp_proxy_udp443.as_str() {
         "reject" | "allow" | "skip" => mux.xudp_proxy_udp443.as_str(),
         _ => "reject",
     };
-    json!({
-        "enabled": true,
-        "concurrency": mux.concurrency.clamp(-1, 1024),
-        "xudpConcurrency": mux.xudp_concurrency.clamp(-1, 1024),
+    Some(json!({
+        "maxInnerConns": max_inner_conns,
+        "xudpMaxInnerConns": xudp_max_inner_conns,
         "xudpProxyUDP443": quic
-    })
+    }))
+}
+
+fn normalize_vless_multiplex_object(
+    m: &Map<String, Value>,
+    warnings: &mut Vec<String>,
+    ob_tag: &str,
+) -> Option<Value> {
+    if m.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    let mut max_inner = m
+        .get("maxInnerConns")
+        .or_else(|| m.get("concurrency"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let mut xudp_max_inner = m
+        .get("xudpMaxInnerConns")
+        .or_else(|| m.get("xudpConcurrency"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    if max_inner < 0 || xudp_max_inner < 0 {
+        warnings.push(format!(
+            "Outbound `{}` had negative multiplex count(s); clamped to 0 for Xray 26.12+.",
+            ob_tag
+        ));
+    }
+    max_inner = max_inner.clamp(0, 1024);
+    xudp_max_inner = xudp_max_inner.clamp(0, 1024);
+    if max_inner == 0 && xudp_max_inner == 0 {
+        return None;
+    }
+    let quic = match m.get("xudpProxyUDP443").and_then(|v| v.as_str()) {
+        Some("reject" | "allow" | "skip") => m.get("xudpProxyUDP443").and_then(|v| v.as_str()).unwrap(),
+        _ => "reject",
+    };
+    let mut out = Map::new();
+    out.insert("maxInnerConns".into(), json!(max_inner));
+    out.insert("xudpMaxInnerConns".into(), json!(xudp_max_inner));
+    out.insert("xudpProxyUDP443".into(), json!(quic));
+    if let Some(rt) = m.get("maxReuseTimes").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
+        out.insert("maxReuseTimes".into(), json!(rt));
+    }
+    if let Some(xrt) = m.get("xudpMaxReuseTimes").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
+        out.insert("xudpMaxReuseTimes".into(), json!(xrt));
+    }
+    Some(Value::Object(out))
 }
 
 fn build_xray_fragment_mask(frag: &FragmentationSettings) -> Value {
@@ -292,9 +348,9 @@ fn ensure_dns_outbound(outbounds: &mut Vec<Value>) -> String {
 fn outbound_server_host(outbound: &Value) -> Option<String> {
     let s = outbound.get("settings")?;
     let addr = s
-        .pointer("/vnext/0/address")
-        .or_else(|| s.pointer("/servers/0/address"))
-        .or_else(|| s.get("address"))?
+        .get("address")
+        .or_else(|| s.pointer("/vnext/0/address"))
+        .or_else(|| s.pointer("/servers/0/address"))?
         .as_str()?
         .trim();
     (!addr.is_empty() && addr.parse::<IpAddr>().is_err()).then(|| addr.to_string())
@@ -346,9 +402,9 @@ fn bootstrap_server_resolution(
     let raw_addr = outbound
         .get("settings")
         .and_then(|s| {
-            s.pointer("/vnext/0/address")
+            s.get("address")
+                .or_else(|| s.pointer("/vnext/0/address"))
                 .or_else(|| s.pointer("/servers/0/address"))
-                .or_else(|| s.get("address"))
         })
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
@@ -1063,6 +1119,129 @@ fn extract_valid_dns_routing_rules(
     kept
 }
 
+fn insert_unless_non_null(st: &mut Map<String, Value>, k: String, v: Value) {
+    match st.get(&k) {
+        Some(existing) if !existing.is_null() => {}
+        _ => {
+            st.insert(k, v);
+        }
+    }
+}
+
+/// Migrate legacy nested Xray outbound schemas (`settings.vnext` for VLESS,
+/// `settings.servers` for Trojan) to the flat `settings` format required by Xray 26.12+,
+/// and strip dangerous `reverse` entries from untrusted VLESS outbounds.
+fn migrate_legacy_outbound_settings(
+    obj: &mut Map<String, Value>,
+    proto: &str,
+    warnings: &mut Vec<String>,
+) {
+    let ob_tag = obj
+        .get("tag")
+        .and_then(|t| t.as_str())
+        .unwrap_or("proxy")
+        .to_string();
+    let legacy_mux = obj.remove("mux");
+    match proto {
+        "vless" => {
+            if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
+                if let Some(Value::Array(mut vnext)) = st.remove("vnext") {
+                    if vnext.len() > 1 {
+                        warnings.push(format!(
+                            "Outbound `{}` had {} vnext entries; kept only the first when migrating to flat Xray settings.",
+                            ob_tag,
+                            vnext.len()
+                        ));
+                    }
+                    if let Some(Value::Object(first_server)) = vnext.drain(..).next() {
+                        let mut first_user = None;
+                        for (k, v) in first_server {
+                            if k == "users" {
+                                if let Value::Array(mut users) = v {
+                                    if users.len() > 1 {
+                                        warnings.push(format!(
+                                            "Outbound `{}` had {} VLESS users; kept only the first when migrating to flat Xray settings.",
+                                            ob_tag,
+                                            users.len()
+                                        ));
+                                    }
+                                    if let Some(Value::Object(u)) = users.drain(..).next() {
+                                        first_user = Some(u);
+                                    }
+                                }
+                            } else {
+                                insert_unless_non_null(st, k, v);
+                            }
+                        }
+                        if let Some(user_obj) = first_user {
+                            for (k, v) in user_obj {
+                                insert_unless_non_null(st, k, v);
+                            }
+                        }
+                    }
+                }
+                st.remove("reverse");
+                if let Some(existing_mp) = st.remove("multiplex") {
+                    if let Value::Object(mp_obj) = existing_mp {
+                        if let Some(norm) = normalize_vless_multiplex_object(&mp_obj, warnings, &ob_tag) {
+                            st.insert("multiplex".into(), norm);
+                        }
+                    }
+                } else if let Some(Value::Object(lm)) = legacy_mux {
+                    if let Some(norm) = normalize_vless_multiplex_object(&lm, warnings, &ob_tag) {
+                        st.insert("multiplex".into(), norm);
+                    }
+                }
+                let missing_or_empty_enc = st
+                    .get("encryption")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true);
+                if missing_or_empty_enc {
+                    st.insert("encryption".into(), json!("none"));
+                }
+            }
+        }
+        "trojan" => {
+            if let Some(Value::Object(lm)) = legacy_mux {
+                if lm.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
+                    warnings.push(format!(
+                        "Outbound `{}` had legacy top-level `mux`, which Xray 26.12+ ignores on `{}` outbounds; removed.",
+                        ob_tag, proto
+                    ));
+                }
+            }
+            if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
+                if let Some(Value::Array(mut servers)) = st.remove("servers") {
+                    if servers.len() > 1 {
+                        warnings.push(format!(
+                            "Outbound `{}` had {} Trojan servers; kept only the first when migrating to flat Xray settings.",
+                            ob_tag,
+                            servers.len()
+                        ));
+                    }
+                    if let Some(Value::Object(first_server)) = servers.drain(..).next() {
+                        for (k, v) in first_server {
+                            insert_unless_non_null(st, k, v);
+                        }
+                    }
+                }
+                st.remove("flow");
+            }
+        }
+        _ => {
+            if let Some(Value::Object(lm)) = legacy_mux {
+                if lm.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
+                    warnings.push(format!(
+                        "Outbound `{}` had legacy top-level `mux`, which Xray 26.12+ ignores on `{}` outbounds; removed.",
+                        ob_tag, proto
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn generate_from_raw_json(
     server: &ServerNode,
     raw_json: &str,
@@ -1100,30 +1279,34 @@ fn generate_from_raw_json(
     };
 
     let orig_outbound_len = raw_outbounds.len();
-    let mut outbounds: Vec<Value> = raw_outbounds
-        .into_iter()
-        .filter_map(|mut ob| {
-            let obj = ob.as_object_mut()?;
-            let proto = obj
-                .get("protocol")
-                .and_then(|p| p.as_str())
-                .map(|p| p.trim().to_ascii_lowercase())?;
-            if !ALLOWED_RAW_OUTBOUND_PROTOCOLS.contains(&proto.as_str()) {
-                return None;
+    let mut outbounds: Vec<Value> = Vec::with_capacity(orig_outbound_len);
+    for mut ob in raw_outbounds {
+        let Some(obj) = ob.as_object_mut() else {
+            continue;
+        };
+        let Some(proto) = obj
+            .get("protocol")
+            .and_then(|p| p.as_str())
+            .map(|p| p.trim().to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !ALLOWED_RAW_OUTBOUND_PROTOCOLS.contains(&proto.as_str()) {
+            continue;
+        }
+        migrate_legacy_outbound_settings(obj, &proto, &mut warnings);
+        if proto == "freedom" {
+            if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
+                st.remove("redirect");
             }
-            if proto == "freedom" {
-                if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
-                    st.remove("redirect");
-                }
-                if let Some(Value::Object(ref mut stream)) = obj.get_mut("streamSettings") {
-                    if let Some(Value::Object(ref mut sockopt)) = stream.get_mut("sockopt") {
-                        sockopt.remove("dialerProxy");
-                    }
+            if let Some(Value::Object(ref mut stream)) = obj.get_mut("streamSettings") {
+                if let Some(Value::Object(ref mut sockopt)) = stream.get_mut("sockopt") {
+                    sockopt.remove("dialerProxy");
                 }
             }
-            Some(ob)
-        })
-        .collect();
+        }
+        outbounds.push(ob);
+    }
     if outbounds.len() < orig_outbound_len {
         warnings.push(format!(
             "Dropped {} unsupported/disallowed outbound(s) from raw Xray JSON.",
@@ -1160,8 +1343,25 @@ fn generate_from_raw_json(
                 "proxy".to_string()
             });
 
-        if settings.tunnel.enable_multiplexer && !primary.contains_key("mux") {
-            primary.insert("mux".into(), build_xray_mux(&settings.tunnel.mux));
+        let primary_proto = primary
+            .get("protocol")
+            .and_then(|p| p.as_str())
+            .map(|s| s.trim().to_ascii_lowercase());
+        if settings.tunnel.enable_multiplexer {
+            if primary_proto.as_deref() == Some("vless") {
+                if let Some(Value::Object(ref mut st)) = primary.get_mut("settings") {
+                    if !st.get("multiplex").map(|v| !v.is_null()).unwrap_or(false) {
+                        if let Some(mp) = build_xray_multiplex(&settings.tunnel.mux, &mut warnings) {
+                            st.insert("multiplex".into(), mp);
+                        }
+                    }
+                }
+            } else {
+                warnings.push(
+                    "Xray 26.12+ only supports outbound Multiplex on VLESS; multiplexer skipped for this outbound."
+                        .into(),
+                );
+            }
         }
         if let Some(Value::Object(ref mut stream)) = primary.get_mut("streamSettings") {
             apply_xray_finalmask(stream, &settings.tunnel, true, &mut warnings);
@@ -1274,9 +1474,9 @@ fn generate_from_raw_json(
             .unwrap_or(false);
         if is_proxy {
             let port = ob
-                .pointer("/settings/vnext/0/port")
+                .pointer("/settings/port")
+                .or_else(|| ob.pointer("/settings/vnext/0/port"))
                 .or_else(|| ob.pointer("/settings/servers/0/port"))
-                .or_else(|| ob.pointer("/settings/port"))
                 .and_then(|p| p.as_u64())
                 .map(|p| p as u16)
                 .unwrap_or(server.port);
@@ -1515,24 +1715,40 @@ fn generate_from_structured(
             json!({ "tag": "proxy", "protocol": "wireguard", "settings": Value::Object(wg_settings) })
         }
         ProtocolConfig::Vless(v) => {
-            let mut user = Map::new();
-            user.insert("id".into(), json!(v.uuid));
-            user.insert("encryption".into(), json!(if v.encryption.is_empty() { "none" } else { &v.encryption }));
-            user.insert("level".into(), json!(0));
+            let mut vless_settings = Map::new();
+            vless_settings.insert("address".into(), json!(server.address));
+            vless_settings.insert("port".into(), json!(server.port));
+            vless_settings.insert("id".into(), json!(v.uuid));
+            vless_settings.insert(
+                "encryption".into(),
+                json!(if v.encryption.trim().is_empty() {
+                    "none"
+                } else {
+                    v.encryption.trim()
+                }),
+            );
+            vless_settings.insert("level".into(), json!(0));
             if let Some(flow) = &v.flow {
-                if !flow.is_empty() { user.insert("flow".into(), json!(flow)); }
+                if !flow.is_empty() {
+                    vless_settings.insert("flow".into(), json!(flow));
+                }
             }
             json!({
                 "tag": "proxy",
                 "protocol": "vless",
-                "settings": { "vnext": [{ "address": server.address, "port": server.port, "users": [Value::Object(user)] }] },
+                "settings": Value::Object(vless_settings),
                 "streamSettings": build_stream(&v.tls, &v.transport, &server.address)
             })
         }
         ProtocolConfig::Trojan(t) => json!({
             "tag": "proxy",
             "protocol": "trojan",
-            "settings": { "servers": [{ "address": server.address, "port": server.port, "password": t.password, "level": 0 }] },
+            "settings": {
+                "address": server.address,
+                "port": server.port,
+                "password": t.password,
+                "level": 0
+            },
             "streamSettings": build_stream(&t.tls, &t.transport, &server.address)
         }),
     };
@@ -1542,14 +1758,25 @@ fn generate_from_structured(
     let inbounds = build_inbounds(settings, fake_dns_enabled);
     let xray_log = xray_log_level(&settings.log_level);
 
-    let supports_mux_and_finalmask = matches!(
+    let supports_finalmask = matches!(
         &server.config,
         ProtocolConfig::Vless(_) | ProtocolConfig::Trojan(_)
     );
-    if supports_mux_and_finalmask {
+    if supports_finalmask {
         if let Value::Object(ref mut m) = proxy_outbound {
             if settings.tunnel.enable_multiplexer {
-                m.insert("mux".into(), build_xray_mux(&settings.tunnel.mux));
+                if matches!(&server.config, ProtocolConfig::Vless(_)) {
+                    if let Some(mp) = build_xray_multiplex(&settings.tunnel.mux, &mut warnings) {
+                        if let Some(Value::Object(ref mut st)) = m.get_mut("settings") {
+                            st.insert("multiplex".into(), mp);
+                        }
+                    }
+                } else if matches!(&server.config, ProtocolConfig::Trojan(_)) {
+                    warnings.push(
+                        "Xray 26.12+ only supports outbound Multiplex on VLESS (not Trojan); multiplexer skipped for this Trojan outbound."
+                            .into(),
+                    );
+                }
             }
             if let Some(Value::Object(ref mut stream)) = m.get_mut("streamSettings") {
                 apply_xray_finalmask(stream, &settings.tunnel, false, &mut warnings);
@@ -1765,5 +1992,92 @@ mod bootstrap_tests {
         pin_server_domain(&mut root, &mut ob2, "x.example.com", "x.example.com");
         assert!(root.get("dns").is_none());
         assert!(ob2.get("streamSettings").is_none());
+    }
+
+    #[test]
+    fn supports_flat_settings_and_migrates_legacy_outbounds() {
+        let mut root = Map::new();
+        let mut flat_ob = json!({
+            "protocol": "vless",
+            "settings": {
+                "address": "flat.example.com",
+                "port": 443,
+                "id": "11111111-1111-1111-1111-111111111111",
+                "encryption": "none"
+            }
+        });
+        assert_eq!(outbound_server_host(&flat_ob).as_deref(), Some("flat.example.com"));
+        pin_server_domain(&mut root, &mut flat_ob, "flat.example.com", "203.0.113.42");
+        assert_eq!(root["dns"]["hosts"]["flat.example.com"], "203.0.113.42");
+
+        let mut warnings = Vec::new();
+        let mut legacy_vless = json!({
+            "tag": "vless-test",
+            "protocol": "vless",
+            "settings": {
+                "address": null,
+                "reverse": { "tag": "top-rev" },
+                "vnext": [
+                    {
+                        "address": "legacy.example.com",
+                        "port": 8443,
+                        "users": [
+                            {
+                                "id": "22222222-2222-2222-2222-222222222222",
+                                "flow": "xtls-rprx-vision",
+                                "reverse": { "tag": "user-rev" }
+                            },
+                            {
+                                "id": "99999999-9999-9999-9999-999999999999"
+                            }
+                        ]
+                    },
+                    {
+                        "address": "extra.example.com",
+                        "port": 443,
+                        "users": []
+                    }
+                ]
+            }
+        });
+        migrate_legacy_outbound_settings(legacy_vless.as_object_mut().unwrap(), "vless", &mut warnings);
+        assert!(legacy_vless["settings"].get("vnext").is_none());
+        assert!(legacy_vless["settings"].get("reverse").is_none());
+        assert_eq!(legacy_vless["settings"]["address"], "legacy.example.com");
+        assert_eq!(legacy_vless["settings"]["port"], 8443);
+        assert_eq!(legacy_vless["settings"]["id"], "22222222-2222-2222-2222-222222222222");
+        assert_eq!(legacy_vless["settings"]["flow"], "xtls-rprx-vision");
+        assert_eq!(legacy_vless["settings"]["encryption"], "none");
+        assert!(warnings.iter().any(|w| w.contains("2 vnext entries")));
+        assert!(warnings.iter().any(|w| w.contains("2 VLESS users")));
+
+        let mut trojan_warnings = Vec::new();
+        let mut legacy_trojan = json!({
+            "tag": "trojan-test",
+            "protocol": "trojan",
+            "settings": {
+                "address": null,
+                "servers": [
+                    {
+                        "address": "tr.example.com",
+                        "port": 443,
+                        "password": "secret",
+                        "flow": "xtls-rprx-vision"
+                    },
+                    {
+                        "address": "tr2.example.com",
+                        "port": 443,
+                        "password": "secret2"
+                    }
+                ]
+            }
+        });
+        migrate_legacy_outbound_settings(legacy_trojan.as_object_mut().unwrap(), "trojan", &mut trojan_warnings);
+        assert!(legacy_trojan["settings"].get("servers").is_none());
+        assert!(legacy_trojan["settings"].get("flow").is_none());
+        assert_eq!(legacy_trojan["settings"]["address"], "tr.example.com");
+        assert_eq!(legacy_trojan["settings"]["port"], 443);
+        assert_eq!(legacy_trojan["settings"]["password"], "secret");
+        assert!(trojan_warnings.iter().any(|w| w.contains("2 Trojan servers")));
     }
 }

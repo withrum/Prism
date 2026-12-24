@@ -127,10 +127,10 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
   "inbounds": [
     {"tag":"socks-in","protocol":"socks","listen":"127.0.0.1","port":10808,"settings":{"udp":true},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}},
     {"tag":"http-in","protocol":"http","listen":"127.0.0.1","port":10809},
-    {"tag":"tun-in","protocol":"tun","settings":{"name":"prism0","mtu":1500,"gateway":["172.19.0.1/30"],"autoSystemRoutingTable":["0.0.0.0/0"],"autoOutboundsInterface":"auto","autoSystemDnsToGateway":true},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}}
+    {"tag":"tun-in","protocol":"tun","settings":{"name":"prism0","mtu":1500,"gateway":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"autoSystemRoutingTable":["0.0.0.0/0","::/0"],"autoOutboundsInterface":"auto","autoSystemDnsToGateway":true},"sniffing":{"enabled":true,"destOverride":["http","tls","quic"]}}
   ],
   "outbounds": [
-    {"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"h","port":443,"users":[{"id":"uuid","encryption":"none","flow":""}]}]},
+    {"tag":"proxy","protocol":"vless","settings":{"address":"h","port":443,"id":"uuid","encryption":"none","level":0},
      "streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverName":"","fingerprint":"chrome","publicKey":"","shortId":"","spiderX":""},"xhttpSettings":{"path":"/","host":"","mode":"auto"}}},
     {"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}
   ],
@@ -138,15 +138,16 @@ generating a broken config. `tun2proxy` mode runs `sing-box` (or `xray` for xhtt
 }
 ```
 Network names: `tcp`, `ws` (`wsSettings`), `grpc` (`grpcSettings`), `xhttp` (`xhttpSettings`).
+* Xray `26.12+` removed legacy nested outbound arrays (`settings.vnext` for VLESS and `settings.servers` for Trojan) in favor of flat `settings` (`address`, `port`, `id`/`password`, `encryption`, `level`, optional `flow` directly under `settings`). Prism emits flat `settings` natively (compatible with both `26.11.9` and `26.12+`) and automatically migrates legacy `settings.vnext` / `settings.servers` outbounds found in imported `raw_json` subscription configs, defaulting missing/empty VLESS `encryption` to `"none"`, stripping `settings.reverse` from untrusted VLESS outbounds, stripping invalid `flow` fields from Trojan, overwriting `null` keys with migrated values, and warning if multiple `vnext`/`users`/`servers` entries are collapsed to the first entry.
 * Xray 26.11.9 `proxy/tun` (`Config` proto) has **no** `address` or `stack` fields: `gateway` carries dual-stack interface CIDR prefixes (`["172.19.0.1/30", "fdfe:dcba:9876::1/126"]`) paired with `autoSystemRoutingTable: ["0.0.0.0/0", "::/0"]` so IPv6 never leaks outside the tunnel. When `preferred_ip_type == "ipv4"`, Prism inserts a high-priority `ip: ["::/0"] → block` rule inside `routing.rules` (after local-bypass rules when enabled) so IPv6 is dropped cleanly inside TUN. `autoOutboundsInterface: "auto"` and `autoSystemDnsToGateway` (included only when `enable_dns_for_tun` is `true`, omitted otherwise) are emitted as configured.
 * When `enable_dns_for_tun` is enabled on Xray TUN, Prism guarantees a `"protocol": "dns"` outbound (reusing any existing tag such as `wpn-dns-out` from `raw_json` or appending `dns-out`), inserts a default DoH `dns` block if missing, and prepends a top-priority index-`0` routing rule (`inboundTag: ["tun-in"]`, `port: "53"`, `network: "tcp,udp"`) ahead of `direct`/`geoip:private` rules so Xray's `172.19.0.2:53` DNS path probe succeeds while port-`443` DoH traffic stays unaffected.
 * Prism also inserts `direct` bypass rules for proxy outbound server IP/domain addresses (`full:<domain>` and resolved IP in TUN mode) after the DNS rules so raw TCP latency probes never hairpin back through `proxy`.
 * Xray logs warning `This feature "nonIPQuery" and "blockTypes" is deprecated...` only when a provider-supplied `raw_json` config includes a legacy `protocol: "dns"` outbound (e.g. `settings.nonIPQuery: "skip"`); likewise `gRPC transport ... is deprecated` appears only when provider `raw_json` outbounds use `gRPC`. Prism itself does not emit `nonIPQuery`, `blockTypes`, or `gRPC` defaults.
-* Fragmentation, Noises & Multiplexer (`xray 26.11.9`):
+* Fragmentation, Noises & Multiplexer (`xray 26.12+`):
   - Fragmentation (`tunnel.enable_fragmentation`): emits `streamSettings.finalmask.tcp: [{ "type": "fragment", "settings": { "packets", "length", "delay", "maxSplit" } }]` (`packets` supports `"tlshello"` or positive range e.g. `"1-3"`, `length` requires min ≥ 1, `delay`/`maxSplit` allow 0; `maxSplit` omitted when empty).
   - Noises (`tunnel.enable_noises`): emits `streamSettings.finalmask.udp: [{ "type": "noise", "settings": { "reset", "noise": [<item>] } }]` (never deprecated `freedom.settings.noises`), where `<item>` is `{ "rand", "delay" }` or `{ "type": "str"|"base64"|"hex", "packet", "delay" }`.
-  - Multiplexer (`tunnel.enable_multiplexer`): emits `mux: { "enabled": true, "concurrency": <-1..1024>, "xudpConcurrency": <-1..1024>, "xudpProxyUDP443": "reject"|"allow"|"skip" }`.
-  - Applied to `vless`/`trojan` structured outbounds (skipped on `wireguard`). For `raw_json` configs, existing provider `mux`, `finalmask.tcp`, and `finalmask.udp` entries (such as Hysteria2 `salamander`) are preserved without overwriting.
+  - Multiplexer (`tunnel.enable_multiplexer`): Xray `26.12+` ignores top-level `outbounds[].mux` and only supports outbound Multiplex inside `settings.multiplex` on VLESS (not Trojan). Prism emits `settings.multiplex: { "maxInnerConns": <0..1024>, "xudpMaxInnerConns": <0..1024>, "xudpProxyUDP443": "reject"|"allow"|"skip" }`, clamps negative counts to `0` with a warning (omitting `multiplex` when both are `0`), and warns & skips multiplex on Trojan outbounds.
+  - Finalmask is applied to `vless`/`trojan` structured outbounds (skipped on `wireguard`). For `raw_json` configs, legacy top-level `mux` is migrated to `settings.multiplex` (or removed with a warning on non-VLESS outbounds), and existing provider `settings.multiplex`, `finalmask.tcp`, and `finalmask.udp` entries (such as Hysteria2 `salamander`) are preserved without overwriting.
 
 ### tun2proxy
 Companion proxy core listens on `127.0.0.1:<mixed_port>`. CLI:

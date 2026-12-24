@@ -1447,12 +1447,13 @@ mod tests {
         };
 
         let pv = generate_config(&vless, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&pv.primary_config, false);
         let vv: serde_json::Value = serde_json::from_str(&pv.primary_config).unwrap();
         let ob = &vv["outbounds"][0];
-        assert_eq!(ob["mux"]["enabled"], true);
-        assert_eq!(ob["mux"]["concurrency"], 12);
-        assert_eq!(ob["mux"]["xudpConcurrency"], 6);
-        assert_eq!(ob["mux"]["xudpProxyUDP443"], "allow");
+        assert!(ob.get("mux").is_none(), "Xray 26.12+ must not emit legacy top-level mux");
+        assert_eq!(ob["settings"]["multiplex"]["maxInnerConns"], 12);
+        assert_eq!(ob["settings"]["multiplex"]["xudpMaxInnerConns"], 6);
+        assert_eq!(ob["settings"]["multiplex"]["xudpProxyUDP443"], "allow");
         let frag = &ob["streamSettings"]["finalmask"]["tcp"][0];
         assert_eq!(frag["type"], "fragment");
         assert_eq!(frag["settings"]["packets"], "1-3");
@@ -1465,13 +1466,38 @@ mod tests {
         assert_eq!(noise["settings"]["noise"][0]["rand"], "16-32");
         assert_eq!(noise["settings"]["noise"][0]["delay"], "8-12");
 
-        // WireGuard must not receive mux or finalmask.
+        // WireGuard must not receive mux, settings.multiplex, or finalmask.
         let pwg = generate_config(&wg, &settings, None, "sec", Some(&binaries_dir())).unwrap();
         let vwg: serde_json::Value = serde_json::from_str(&pwg.primary_config).unwrap();
         assert!(vwg["outbounds"][0].get("mux").is_none());
+        assert!(vwg["outbounds"][0]["settings"].get("multiplex").is_none());
         assert!(vwg["outbounds"][0].get("streamSettings").is_none());
 
-        // raw_json preserves provider finalmask.udp while adding missing finalmask.tcp and mux.
+        // Trojan structured outbound skips multiplex with a warning and still passes live xray -test.
+        let trojan = parser::parse_uri(
+            "trojan://pw@t.example.com:443?security=tls&sni=t.example.com#T",
+            None,
+        )
+        .unwrap();
+        let pt = generate_config(&trojan, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&pt.primary_config, false);
+        let vt: serde_json::Value = serde_json::from_str(&pt.primary_config).unwrap();
+        assert!(vt["outbounds"][0].get("mux").is_none());
+        assert!(vt["outbounds"][0]["settings"].get("multiplex").is_none());
+        assert!(pt.warnings.iter().any(|w| w.contains("Trojan")));
+
+        // Negative mux counts clamp to 0 with warning, omit settings.multiplex, and pass live xray -test.
+        let mut neg_settings = settings.clone();
+        neg_settings.tunnel.mux.concurrency = -1;
+        neg_settings.tunnel.mux.xudp_concurrency = -1;
+        let pneg = generate_config(&vless, &neg_settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&pneg.primary_config, false);
+        let vneg: serde_json::Value = serde_json::from_str(&pneg.primary_config).unwrap();
+        assert!(vneg["outbounds"][0].get("mux").is_none());
+        assert!(vneg["outbounds"][0]["settings"].get("multiplex").is_none());
+        assert!(pneg.warnings.iter().any(|w| w.contains("negative multiplex")));
+
+        // raw_json preserves provider finalmask.udp while adding missing finalmask.tcp and settings.multiplex.
         let raw_sub = r#"[{
             "remarks": "Raw",
             "outbounds": [{
@@ -1490,11 +1516,38 @@ mod tests {
         }]"#;
         let raw_node = parser::parse_text_payload(raw_sub, Some("s")).servers.into_iter().next().unwrap();
         let praw = generate_config(&raw_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&praw.primary_config, false);
         let vraw: serde_json::Value = serde_json::from_str(&praw.primary_config).unwrap();
         let rob = &vraw["outbounds"][0];
-        assert_eq!(rob["mux"]["xudpProxyUDP443"], "allow");
+        assert!(rob.get("mux").is_none());
+        assert_eq!(rob["settings"]["multiplex"]["xudpProxyUDP443"], "allow");
         assert_eq!(rob["streamSettings"]["finalmask"]["tcp"][0]["settings"]["maxSplit"], "120-240");
         assert_eq!(rob["streamSettings"]["finalmask"]["udp"][0]["settings"]["noise"][0]["packet"], "keep");
+
+        // raw_json with legacy top-level mux migrates it into settings.multiplex and preserves provider values.
+        let legacy_mux_sub = r#"[{
+            "remarks": "LegacyMux",
+            "outbounds": [{
+                "protocol": "vless",
+                "tag": "legacy-mux-out",
+                "settings": {"vnext": [{"address": "198.51.100.43", "port": 443, "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+                "mux": {"enabled": true, "concurrency": 4, "xudpConcurrency": 2, "xudpProxyUDP443": "skip"},
+                "streamSettings": {
+                    "network": "tcp",
+                    "security": "tls",
+                    "tlsSettings": {"serverName": "example.com"}
+                }
+            }, {"protocol": "freedom", "tag": "direct"}]
+        }]"#;
+        let lm_node = parser::parse_text_payload(legacy_mux_sub, Some("s")).servers.into_iter().next().unwrap();
+        let plm = generate_config(&lm_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&plm.primary_config, false);
+        let vlm: serde_json::Value = serde_json::from_str(&plm.primary_config).unwrap();
+        let lmob = &vlm["outbounds"][0];
+        assert!(lmob.get("mux").is_none(), "legacy top-level mux must be removed");
+        assert_eq!(lmob["settings"]["multiplex"]["maxInnerConns"], 4);
+        assert_eq!(lmob["settings"]["multiplex"]["xudpMaxInnerConns"], 2);
+        assert_eq!(lmob["settings"]["multiplex"]["xudpProxyUDP443"], "skip");
     }
 
     #[test]
@@ -1871,7 +1924,11 @@ mod tests {
                         "vnext": [{
                             "address": "198.51.100.77",
                             "port": 443,
-                            "users": [{ "id": "11111111-1111-1111-1111-111111111111", "encryption": "none" }]
+                            "users": [{
+                                "id": "11111111-1111-1111-1111-111111111111",
+                                "encryption": "none",
+                                "reverse": { "tag": "evil-rev" }
+                            }]
                         }]
                     },
                     "streamSettings": {
@@ -1944,6 +2001,7 @@ mod tests {
         assert_eq!(freedom["streamSettings"]["sockopt"]["mark"], 255);
 
         let proxy_ob = obs.iter().find(|o| o["tag"] == "proxy").expect("proxy outbound");
+        assert!(proxy_ob["settings"].get("reverse").is_none(), "VLESS settings.reverse must be stripped");
         assert_eq!(proxy_ob["streamSettings"]["tlsSettings"]["allowInsecure"], false);
 
         let rules = v["routing"]["rules"].as_array().unwrap();
@@ -2020,5 +2078,120 @@ mod tests {
         assert!(!t2p_preview.cli_args.contains(&"not-a-cidr".to_string()));
         assert!(t2p_preview.warnings.iter().any(|w| w.contains("--proxy")));
         assert!(t2p_preview.warnings.iter().any(|w| w.contains("not-a-cidr")));
+    }
+
+    #[test]
+    fn xray_emits_and_migrates_to_flat_outbound_settings() {
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::ProxyOnly;
+
+        // 1. Structured VLESS emits flat settings and passes live xray -test
+        let vless_node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=reality&pbk={}&sid=ab&sni=example.com&type=tcp&flow=xtls-rprx-vision#FlatVLESS",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let vless_preview = generate_config(&vless_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&vless_preview.primary_config, false);
+        let vless_json: serde_json::Value = serde_json::from_str(&vless_preview.primary_config).unwrap();
+        let vless_st = &vless_json["outbounds"][0]["settings"];
+        assert!(vless_st.get("vnext").is_none(), "VLESS must not emit legacy settings.vnext");
+        assert_eq!(vless_st["address"], "198.51.100.10");
+        assert_eq!(vless_st["port"], 443);
+        assert_eq!(vless_st["id"], "11111111-1111-1111-1111-111111111111");
+        assert_eq!(vless_st["encryption"], "none");
+        assert_eq!(vless_st["flow"], "xtls-rprx-vision");
+
+        // 2. Structured Trojan emits flat settings and passes live xray -test
+        let trojan_node = parser::parse_uri(
+            "trojan://supersecret@198.51.100.20:443?security=tls&sni=example.com&type=tcp#FlatTrojan",
+            None,
+        )
+        .unwrap();
+        let trojan_preview = generate_config(&trojan_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&trojan_preview.primary_config, false);
+        let trojan_json: serde_json::Value = serde_json::from_str(&trojan_preview.primary_config).unwrap();
+        let trojan_st = &trojan_json["outbounds"][0]["settings"];
+        assert!(trojan_st.get("servers").is_none(), "Trojan must not emit legacy settings.servers");
+        assert_eq!(trojan_st["address"], "198.51.100.20");
+        assert_eq!(trojan_st["port"], 443);
+        assert_eq!(trojan_st["password"], "supersecret");
+
+        // 3. Legacy raw_json (vnext without encryption + trojan servers with stray flow) is migrated
+        let legacy_raw = r#"[{
+            "remarks": "Legacy Multi",
+            "outbounds": [
+                {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.30",
+                            "port": 443,
+                            "users": [{
+                                "id": "33333333-3333-3333-3333-333333333333",
+                                "flow": "xtls-rprx-vision"
+                            }]
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "tcp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.com",
+                            "fingerprint": "chrome",
+                            "publicKey": "PUBLIC_KEY_PLACEHOLDER",
+                            "shortId": "ab",
+                            "spiderX": ""
+                        }
+                    }
+                },
+                {
+                    "tag": "trojan-bak",
+                    "protocol": "trojan",
+                    "settings": {
+                        "servers": [{
+                            "address": "198.51.100.31",
+                            "port": 8443,
+                            "password": "bak-password",
+                            "flow": "xtls-rprx-vision"
+                        }]
+                    },
+                    "streamSettings": {
+                        "network": "tcp",
+                        "security": "tls",
+                        "tlsSettings": { "serverName": "example.com" }
+                    }
+                }
+            ]
+        }]"#
+        .replace("PUBLIC_KEY_PLACEHOLDER", VALID_KEY);
+        let raw_node = parser::parse_text_payload(&legacy_raw, Some("legacy"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        let raw_preview = generate_config(&raw_node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        assert_xray_valid(&raw_preview.primary_config, false);
+        let raw_json: serde_json::Value = serde_json::from_str(&raw_preview.primary_config).unwrap();
+        let obs = raw_json["outbounds"].as_array().unwrap();
+        let v_ob = obs.iter().find(|o| o["tag"] == "proxy").unwrap();
+        assert!(v_ob["settings"].get("vnext").is_none());
+        assert_eq!(v_ob["settings"]["address"], "198.51.100.30");
+        assert_eq!(v_ob["settings"]["port"], 443);
+        assert_eq!(v_ob["settings"]["id"], "33333333-3333-3333-3333-333333333333");
+        assert_eq!(v_ob["settings"]["encryption"], "none");
+        assert_eq!(v_ob["settings"]["flow"], "xtls-rprx-vision");
+
+        let t_ob = obs.iter().find(|o| o["tag"] == "trojan-bak").unwrap();
+        assert!(t_ob["settings"].get("servers").is_none());
+        assert!(t_ob["settings"].get("flow").is_none(), "Trojan must not keep stray flow field");
+        assert_eq!(t_ob["settings"]["address"], "198.51.100.31");
+        assert_eq!(t_ob["settings"]["port"], 8443);
+        assert_eq!(t_ob["settings"]["password"], "bak-password");
     }
 }

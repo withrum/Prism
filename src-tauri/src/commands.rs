@@ -361,7 +361,7 @@ pub fn enforce_subscription_tls_policy(server: &mut ServerNode, sub_allow_insecu
     }
 }
 
-fn redact_json_secrets(val: &mut serde_json::Value, inside_users: bool) {
+fn redact_json_secrets(val: &mut serde_json::Value, redact_id: bool) {
     const SECRET_KEYS: &[&str] = &[
         "password",
         "pass",
@@ -376,7 +376,7 @@ fn redact_json_secrets(val: &mut serde_json::Value, inside_users: bool) {
     match val {
         serde_json::Value::Object(map) => {
             for (k, v) in map.iter_mut() {
-                if SECRET_KEYS.contains(&k.as_str()) || (inside_users && k == "id") {
+                if SECRET_KEYS.contains(&k.as_str()) || (redact_id && k == "id") {
                     if let serde_json::Value::String(s) = v {
                         if !s.is_empty() {
                             *s = "***".into();
@@ -384,12 +384,12 @@ fn redact_json_secrets(val: &mut serde_json::Value, inside_users: bool) {
                         continue;
                     }
                 }
-                redact_json_secrets(v, k == "users");
+                redact_json_secrets(v, k == "users" || k == "settings");
             }
         }
         serde_json::Value::Array(arr) => {
             for item in arr.iter_mut() {
-                redact_json_secrets(item, inside_users);
+                redact_json_secrets(item, redact_id);
             }
         }
         _ => {}
@@ -1971,11 +1971,22 @@ mod security_tests {
             secondary_name: Some("sing-box.json".into()),
             secondary_config: Some(
                 serde_json::json!({
-                    "outbounds": [{
-                        "type": "trojan",
-                        "password": "my-real-password",
-                        "uuid": "11111111-1111-1111-1111-111111111111"
-                    }],
+                    "outbounds": [
+                        {
+                            "type": "trojan",
+                            "password": "my-real-password",
+                            "uuid": "11111111-1111-1111-1111-111111111111"
+                        },
+                        {
+                            "protocol": "vless",
+                            "settings": {
+                                "address": "1.2.3.4",
+                                "port": 443,
+                                "id": "22222222-2222-2222-2222-222222222222",
+                                "encryption": "none"
+                            }
+                        }
+                    ],
                     "inbounds": [{
                         "users": [{ "username": "prism", "password": "inbound-password" }]
                     }]
@@ -1993,5 +2004,8 @@ mod security_tests {
         assert!(!sec.contains("my-real-password"));
         assert!(!sec.contains("inbound-password"));
         assert!(!sec.contains("11111111-1111-1111-1111-111111111111"));
+        assert!(!sec.contains("22222222-2222-2222-2222-222222222222"));
+        let sec_json: serde_json::Value = serde_json::from_str(&sec).unwrap();
+        assert_eq!(sec_json["outbounds"][1]["settings"]["id"], "***");
     }
 }
