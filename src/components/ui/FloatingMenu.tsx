@@ -31,6 +31,7 @@ export function FloatingMenu({
 }) {
   const tokens = useMotionTokens();
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -97,16 +98,21 @@ export function FloatingMenu({
   }, [open, anchorRef, align, matchWidth]);
 
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (!open) return;
 
-    const raf = requestAnimationFrame(() => {
-      const menu = menuRef.current;
-      if (!menu) return;
-      const items = menu.querySelectorAll<HTMLElement>(
-        '[role="menuitem"]:not([disabled]), button:not([disabled])',
-      );
-      items[0]?.focus();
-    });
+    let raf: number | null = null;
+    if (justOpened) {
+      raf = requestAnimationFrame(() => {
+        const menu = menuRef.current;
+        if (!menu) return;
+        const items = menu.querySelectorAll<HTMLElement>(
+          '[role="menuitem"]:not([disabled]), button:not([disabled])',
+        );
+        items[0]?.focus();
+      });
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -135,7 +141,7 @@ export function FloatingMenu({
 
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
-      cancelAnimationFrame(raf);
+      if (raf !== null) cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, anchorRef]);

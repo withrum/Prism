@@ -1,4 +1,46 @@
-import type { ServerNode, TransportMode } from "../types/prism";
+import type { GeneratedConfigPreview, ServerNode } from "../types/prism";
+import { stripBidiAndControl } from "./validation";
+
+const TIME_FMT_RU = new Intl.DateTimeFormat("ru-RU", {
+  hour12: false,
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const TIME_FMT_DEFAULT = new Intl.DateTimeFormat(undefined, {
+  hour12: false,
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+export function sanitizeDisplayText(text: string): string {
+  return stripBidiAndControl(text, false);
+}
+
+export function formatConfigPreviewText(
+  preview: GeneratedConfigPreview,
+  pairedLabel: string,
+): string {
+  return preview.secondary_config
+    ? `# ${preview.primary_name}\n${preview.primary_config}\n\n# ${pairedLabel} ${preview.secondary_name}\n${preview.secondary_config}`
+    : preview.primary_config;
+}
+
+export function redactProxyUrlsAndSecrets(text: string, privacyMode: boolean): string {
+  let out = text.replace(
+    /([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/gi,
+    "$1***$3",
+  );
+  if (privacyMode) {
+    out = out.replace(
+      /("obfs_password"\s*:\s*")([^"]+)(")/gi,
+      "$1***$3",
+    );
+  }
+  return out;
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -74,7 +116,7 @@ export function formatUptime(connectedAtMs: number | null, nowMs = Date.now()): 
 }
 
 export function maskSensitive(text: string, privacyMode: boolean, placeholder = "••••••"): string {
-  return privacyMode ? placeholder : text;
+  return privacyMode ? placeholder : sanitizeDisplayText(text);
 }
 
 /** Extract a leading regional indicator flag emoji if present in a server name. */
@@ -134,17 +176,6 @@ export function protocolTag(node: ServerNode): string {
   return node.raw_json ? `${base} / JSON` : base;
 }
 
-export function transportLabel(mode: TransportMode): string {
-  switch (mode) {
-    case "tun_proxy":
-      return "Mixed";
-    case "proxy_only":
-      return "Proxy";
-    case "tun_only":
-      return "TUN";
-  }
-}
-
 export function pingTone(pingMs: number | null, error: string | null): "green" | "orange" | "red" | "neutral" {
   if (pingMs !== null) {
     if (pingMs < 120) return "green";
@@ -156,11 +187,6 @@ export function pingTone(pingMs: number | null, error: string | null): "green" |
 }
 
 export function formatTime(tsMs: number, lang: "en" | "ru" = "en"): string {
-  const d = new Date(tsMs);
-  return d.toLocaleTimeString(lang === "ru" ? "ru-RU" : undefined, {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const fmt = lang === "ru" ? TIME_FMT_RU : TIME_FMT_DEFAULT;
+  return fmt.format(tsMs);
 }

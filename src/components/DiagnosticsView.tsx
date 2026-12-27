@@ -12,22 +12,12 @@ import {
   XCircle,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { maskSensitive } from "../lib/format";
+import { copyTextSafe } from "../lib/clipboard";
+import { formatDnsSummary, formatServiceDetail } from "../lib/errors";
+import { formatTime, maskSensitive, sanitizeDisplayText } from "../lib/format";
 import { usePrismStore } from "../store/usePrismStore";
 import type { ServiceCheckItem } from "../types/prism";
-import { ExpressiveLoader } from "./ui/ExpressiveShape";
-
-function formatClock(ts: number, lang: string): string {
-  try {
-    return new Date(ts).toLocaleTimeString(lang === "ru" ? "ru-RU" : "en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return "";
-  }
-}
+import { ExpressiveLoader, ExpressiveShapeBadge } from "./ui/ExpressiveShape";
 
 export function DiagnosticsView() {
   const report = usePrismStore((s) => s.diagnosticsReport);
@@ -48,12 +38,9 @@ export function DiagnosticsView() {
   const [customTarget, setCustomTarget] = useState("");
 
   const copyIp = async (ip: string) => {
-    try {
-      await navigator.clipboard.writeText(ip);
-      pushToast("success", d.ipCopied);
-    } catch {
-      pushToast("error", "Clipboard write failed");
-    }
+    const res = await copyTextSafe(ip);
+    if (res.ok) pushToast("success", d.ipCopied);
+    else pushToast("error", t.errors.clipboardWriteFailed);
   };
 
   const handleCustomSubmit = (e: FormEvent) => {
@@ -100,7 +87,7 @@ export function DiagnosticsView() {
             {d.subtitle}
             {report && (
               <span className="ml-2 font-mono text-[0.6875rem] text-ink-3">
-                · {d.lastChecked} {formatClock(report.checked_at, lang)}
+                · {d.lastChecked} {formatTime(report.checked_at, lang)}
               </span>
             )}
           </p>
@@ -129,9 +116,9 @@ export function DiagnosticsView() {
       {/* Empty State */}
       {!report && !isRunning && (
         <section className="content-card flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-accent-soft text-accent">
+          <ExpressiveShapeBadge shape="cookie9" size={56}>
             <ShieldCheck className="h-6 w-6" strokeWidth={1.85} />
-          </div>
+          </ExpressiveShapeBadge>
           <div className="max-w-md space-y-1">
             <h2 className="text-[0.9375rem] font-semibold text-ink">{d.emptyTitle}</h2>
             <p className="text-[0.75rem] text-ink-2">{d.emptyHint}</p>
@@ -179,14 +166,15 @@ export function DiagnosticsView() {
                 </div>
                 {report.ip_geo.country_code && (
                   <span className="badge-info rounded-full px-2.5 py-0.5 font-mono text-[0.6875rem] font-semibold">
-                    {report.ip_geo.country_code.toUpperCase()}
+                    {privacy ? "••" : sanitizeDisplayText(report.ip_geo.country_code.toUpperCase())}
                   </span>
                 )}
               </div>
 
               {report.ip_geo.error && !report.ip_geo.ipv4 && !report.ip_geo.ipv6 ? (
                 <p className="text-[0.75rem] text-[var(--sem-red-fg)]">
-                  {d.ipUnavailable}: {report.ip_geo.error}
+                  {d.ipUnavailable}:{" "}
+                  {privacy ? t.logs.privacyHiddenHint : sanitizeDisplayText(report.ip_geo.error)}
                 </p>
               ) : (
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -244,8 +232,12 @@ export function DiagnosticsView() {
                   <div className="content-pane flex flex-col gap-1 px-3 py-2.5">
                     <span className="text-[0.6875rem] text-ink-3">{d.location}</span>
                     <span className="truncate text-[0.8125rem] font-medium text-ink">
-                      {[report.ip_geo.country, report.ip_geo.city].filter(Boolean).join(", ") ||
-                        d.unknown}
+                      {privacy
+                        ? "••••••"
+                        : [report.ip_geo.country, report.ip_geo.city]
+                            .filter(Boolean)
+                            .map((s) => sanitizeDisplayText(s!))
+                            .join(", ") || d.unknown}
                     </span>
                   </div>
 
@@ -278,7 +270,7 @@ export function DiagnosticsView() {
                 <span className="text-[0.6875rem] font-medium text-ink-2">{d.dnsTitle}</span>
                 {report.dns_leak.resolvers.length === 0 ? (
                   <p className="content-pane px-3 py-2 text-[0.75rem] text-ink-3">
-                    {report.dns_leak.summary || d.dnsEmpty}
+                    {formatDnsSummary(report.dns_leak.summary, t) || d.dnsEmpty}
                   </p>
                 ) : (
                   <div className="flex max-h-32 flex-col gap-1.5 overflow-y-auto pr-1">
@@ -293,12 +285,16 @@ export function DiagnosticsView() {
                           </span>
                           {r.country_code && (
                             <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[0.625rem] text-ink-2">
-                              {r.country_code}
+                              {privacy ? "••" : sanitizeDisplayText(r.country_code)}
                             </span>
                           )}
                         </div>
                         <span className="truncate text-[0.6875rem] text-ink-3">
-                          {r.isp ? maskSensitive(r.isp, privacy) : r.country || d.unknown}
+                          {r.isp
+                            ? maskSensitive(r.isp, privacy)
+                            : r.country
+                              ? maskSensitive(r.country, privacy)
+                              : d.unknown}
                         </span>
                       </div>
                     ))}
@@ -314,43 +310,55 @@ export function DiagnosticsView() {
                 </div>
                 {!webrtc ? (
                   <p className="text-[0.75rem] text-ink-3">—</p>
-                ) : webrtc.publicIps.length === 0 && webrtc.localIps.length === 0 ? (
-                  <p className="text-[0.75rem] text-ink-3">
-                    {webrtc.detail || d.webrtcNoPublic}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-1 text-[0.75rem]">
-                    {webrtc.publicIps.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[0.6875rem] text-ink-3">{d.webrtcPublicExposed}:</span>
-                        {webrtc.publicIps.map((ip) => (
-                          <span
-                            key={ip}
-                            className="selectable rounded bg-surface-pane px-2 py-0.5 font-mono text-[0.6875rem] text-ink"
-                          >
-                            {maskSensitive(ip, privacy)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {webrtc.localIps.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[0.6875rem] text-ink-3">{d.webrtcLocalExposed}:</span>
-                        {webrtc.localIps.map((ip) => (
-                          <span
-                            key={ip}
-                            className="selectable rounded bg-surface-pane px-2 py-0.5 font-mono text-[0.6875rem] text-ink-2"
-                          >
-                            {maskSensitive(ip, privacy)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {webrtc.detail && (
-                      <p className="text-[0.6875rem] text-ink-3">{webrtc.detail}</p>
-                    )}
-                  </div>
-                )}
+                ) : (() => {
+                  const webrtcDetail =
+                    webrtc.detailCode === "unsupported"
+                      ? d.webrtcUnsupported
+                      : webrtc.detailCode === "vpn_disconnected"
+                        ? d.webrtcSkippedVpnOff
+                        : webrtc.detailCode === "no_exit_ip"
+                          ? d.webrtcNoExitIp
+                          : webrtc.detail
+                            ? sanitizeDisplayText(webrtc.detail)
+                            : "";
+                  return webrtc.publicIps.length === 0 && webrtc.localIps.length === 0 ? (
+                    <p className="text-[0.75rem] text-ink-3">
+                      {webrtcDetail || d.webrtcNoPublic}
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-1 text-[0.75rem]">
+                      {webrtc.publicIps.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[0.6875rem] text-ink-3">{d.webrtcPublicExposed}:</span>
+                          {webrtc.publicIps.map((ip) => (
+                            <span
+                              key={ip}
+                              className="selectable rounded bg-surface-pane px-2 py-0.5 font-mono text-[0.6875rem] text-ink"
+                            >
+                              {maskSensitive(ip, privacy)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {webrtc.localIps.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[0.6875rem] text-ink-3">{d.webrtcLocalExposed}:</span>
+                          {webrtc.localIps.map((ip) => (
+                            <span
+                              key={ip}
+                              className="selectable rounded bg-surface-pane px-2 py-0.5 font-mono text-[0.6875rem] text-ink-2"
+                            >
+                              {maskSensitive(ip, privacy)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {webrtcDetail && (
+                        <p className="text-[0.6875rem] text-ink-3">{webrtcDetail}</p>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </section>
           </div>
@@ -446,7 +454,7 @@ function ServiceCard({ item }: { item: ServiceCheckItem }) {
         </span>
       </div>
       <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
-        <span className="truncate text-ink-3">{item.detail || "—"}</span>
+        <span className="truncate text-ink-3">{formatServiceDetail(item.detail, t) || "—"}</span>
         <span className="shrink-0 font-mono tabular-nums text-ink-2">
           {item.latency_ms != null ? `${item.latency_ms} ms` : "—"}
         </span>

@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -20,14 +19,27 @@ import {
   Search,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sliders,
   Sun,
   Trash2,
   Waypoints,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { copyTextSafe } from "../lib/clipboard";
+import { formatBackendMessage, formatCoreSource } from "../lib/errors";
 import { formatBytes, formatInterval, maskSensitive } from "../lib/format";
-import { api } from "../lib/tauri";
+import { getUserAgentPresetOptions, normalizeUserAgentPreset } from "../lib/userAgent";
+import {
+  isValidBase64,
+  isValidCidr,
+  isValidDnsDomain,
+  isValidHex as isValidHexBytes,
+  isValidHttpUrl,
+  isValidIp,
+  isValidRange,
+  sanitizeSingleLineHeader,
+} from "../lib/validation";
 import { usePrismStore } from "../store/usePrismStore";
 import {
   DEFAULT_FLUID_ACCENT,
@@ -46,16 +58,20 @@ import type {
   CoreBackend,
   FragmentationSettings,
   InboundAuthMode,
+  KillSwitchMode,
+  KillSwitchSettings,
   MultiplexerSettings,
   NoiseSettings,
   PingDisplayMode,
   PingType,
   ProxyPingMode,
   SettingsSection,
+  UserAgentPreset,
 } from "../types/prism";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/ExpressiveShape";
 import { PrismSelect } from "./ui/PrismSelect";
+import { PrismSwitchRow } from "./ui/PrismSwitch";
 
 const INTERVAL_PRESETS = [0, 15, 30, 60, 120, 360, 720, 1440];
 
@@ -87,60 +103,6 @@ const SERVER_DNS_PRESETS = [
   { id: "adguard", label: "AdGuard", ip: "94.140.14.14", domain: "dns.adguard-dns.com" },
 ] as const;
 
-function isValidIp(raw: string): boolean {
-  const s = raw.trim();
-  if (!s) return false;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
-    return s.split(".").every((part) => {
-      const n = Number(part);
-      return Number.isInteger(n) && n >= 0 && n <= 255;
-    });
-  }
-  if (s.includes(":") && /^[0-9a-fA-F:]+$/.test(s)) {
-    try {
-      const u = new URL(`http://[${s}]/`);
-      return Boolean(u.hostname);
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-function isValidDnsDomain(raw: string): boolean {
-  const s = raw.trim();
-  if (!s) return false;
-  if (s.includes("://")) {
-    try {
-      const u = new URL(s);
-      return ["https:", "tls:", "quic:", "h3:"].includes(u.protocol) && Boolean(u.hostname);
-    } catch {
-      return false;
-    }
-  }
-  return !/[\s/]/.test(s) && s.includes(".") && !isValidIp(s);
-}
-
-function isValidRange(raw: string, allowZero: boolean): boolean {
-  const s = raw.trim();
-  if (!s) return false;
-  const minAllowed = allowZero ? 0 : 1;
-  const parts = s.split("-");
-  if (parts.length === 1) {
-    if (!/^\d+$/.test(parts[0])) return false;
-    return Number(parts[0]) >= minAllowed;
-  }
-  if (parts.length === 2) {
-    const a = parts[0].trim();
-    const b = parts[1].trim();
-    if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return false;
-    const lo = Number(a);
-    const hi = Number(b);
-    return lo >= minAllowed && lo <= hi;
-  }
-  return false;
-}
-
 export function SettingsView() {
   const section = usePrismStore((s) => s.settingsSection);
   const setSection = usePrismStore((s) => s.setSettingsSection);
@@ -159,7 +121,7 @@ export function SettingsView() {
       {
         id: "tunnel",
         ...t.settings.sections.tunnel,
-        keywords: "routing json per-app blocklist socks http inbound port lan fragmentation noise mux user-agent",
+        keywords: "routing json per-app blocklist socks http inbound port lan fragmentation noise mux user-agent killswitch kill switch firewall nftables wfp strict always-on leak",
         icon: Waypoints,
       },
       {
@@ -262,7 +224,7 @@ export function SettingsView() {
       </div>
 
       {/* Desktop two-pane layout */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-[15.5rem_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-[min(15.5rem,28vw)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
         {/* Left navigation rail (hidden on narrow mobile when a section is open) */}
         <aside
           className={`flex min-h-0 flex-col gap-2.5 overflow-hidden ${
@@ -346,49 +308,6 @@ export function SettingsView() {
 
 // ───────────────────────────── shared controls ─────────────────────────────
 
-function SwitchRow({
-  label,
-  hint,
-  checked,
-  onChange,
-}: {
-  label: string;
-  hint?: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className="flex min-h-11 w-full items-center justify-between gap-3 rounded-field px-2 py-1.5 text-left hover:bg-surface-hover"
-    >
-      <div className="flex min-w-0 flex-col">
-        <span className="text-[0.8125rem] font-medium text-ink">{label}</span>
-        {hint && <span className="text-[0.6875rem] text-ink-3">{hint}</span>}
-      </div>
-      <span
-        aria-hidden="true"
-        className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
-          checked
-            ? "border-transparent bg-accent"
-            : "border-[var(--switch-thumb-off)] bg-[var(--switch-track-off)]"
-        }`}
-      >
-        <span
-          className={`h-4 w-4 rounded-full shadow transition-transform ${
-            checked
-              ? "translate-x-5 bg-[var(--on-accent)]"
-              : "translate-x-0.5 bg-[var(--switch-thumb-off)]"
-          }`}
-        />
-      </span>
-    </button>
-  );
-}
-
 function SelectSettingRow({
   label,
   value,
@@ -402,8 +321,8 @@ function SelectSettingRow({
 }) {
   const id = useId();
   return (
-    <div className="flex min-h-11 w-full items-center justify-between gap-3 rounded-field px-2 py-1.5 hover:bg-surface-hover">
-      <label htmlFor={id} className="text-[0.8125rem] font-medium text-ink">
+    <div className="flex min-h-11 w-full flex-wrap items-center justify-between gap-2 rounded-field px-2 py-1.5 hover:bg-surface-hover sm:flex-nowrap sm:gap-3">
+      <label htmlFor={id} className="min-w-0 text-[0.8125rem] font-medium text-ink">
         {label}
       </label>
       <PrismSelect
@@ -413,7 +332,7 @@ function SelectSettingRow({
         options={options}
         onChange={onChange}
         ariaLabel={label}
-        className="w-44 shrink-0"
+        className="w-44 max-w-full shrink-0"
       />
     </div>
   );
@@ -530,8 +449,8 @@ function NumberSettingRow({
 
   return (
     <div className="flex flex-col gap-1 rounded-field px-2 py-1.5 hover:bg-surface-hover">
-      <div className="flex min-h-9 w-full items-center justify-between gap-3">
-        <label htmlFor={id} className="text-[0.8125rem] font-medium text-ink">
+      <div className="flex min-h-9 w-full flex-wrap items-center justify-between gap-2 sm:flex-nowrap sm:gap-3">
+        <label htmlFor={id} className="min-w-0 text-[0.8125rem] font-medium text-ink">
           {label}
         </label>
         <input
@@ -553,7 +472,7 @@ function NumberSettingRow({
               e.currentTarget.blur();
             }
           }}
-          className={`content-input h-9 w-36 shrink-0 px-3 font-mono text-[0.8125rem] tabular-nums ${
+          className={`content-input h-9 w-36 max-w-full shrink-0 px-3 font-mono text-[0.8125rem] tabular-nums ${
             isInvalid ? "!border-[var(--sem-red-fg)]" : ""
           }`}
         />
@@ -572,6 +491,8 @@ function ListEditor({
   addLabel,
   emptyLabel,
   removeAriaPrefix,
+  validate,
+  invalidHint,
   onChange,
 }: {
   title: string;
@@ -580,12 +501,20 @@ function ListEditor({
   addLabel: string;
   emptyLabel: string;
   removeAriaPrefix: string;
+  validate?: (v: string) => boolean;
+  invalidHint?: string;
   onChange: (next: string[]) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const add = () => {
     const clean = draft.trim();
     if (!clean) return;
+    if (validate && !validate(clean)) {
+      setError(invalidHint ?? "");
+      return;
+    }
+    setError(null);
     if (!items.includes(clean)) onChange([...items, clean]);
     setDraft("");
   };
@@ -595,11 +524,17 @@ function ListEditor({
       <div className="flex gap-2">
         <input
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (error) setError(null);
+          }}
           onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())}
           placeholder={placeholder}
           aria-label={title}
-          className="content-input h-10 flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3"
+          aria-invalid={Boolean(error)}
+          className={`content-input h-10 flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3 ${
+            error ? "!border-[var(--sem-red-fg)]" : ""
+          }`}
         />
         <button
           type="button"
@@ -609,6 +544,7 @@ function ListEditor({
           {addLabel}
         </button>
       </div>
+      {error && <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">{error}</span>}
       <div className="flex flex-wrap gap-1.5">
         {items.length === 0 ? (
           <span className="text-[0.6875rem] text-ink-3">{emptyLabel}</span>
@@ -640,26 +576,28 @@ function InboundCard({
   title,
   enabledToggle,
   port,
+  reservedPorts,
   authMode,
   username,
   password,
   onPortCommit,
   onAuthModeChange,
-  onUsernameChange,
-  onPasswordChange,
+  onUsernameCommit,
+  onPasswordCommit,
   onCopy,
   onRegenerate,
 }: {
   title: string;
   enabledToggle?: { checked: boolean; onToggle: () => void; onLabel: string; offLabel: string };
   port: number;
+  reservedPorts: number[];
   authMode: InboundAuthMode;
   username: string;
   password: string;
   onPortCommit: (port: number) => void;
   onAuthModeChange: (mode: InboundAuthMode) => void;
-  onUsernameChange: (val: string) => void;
-  onPasswordChange: (val: string) => void;
+  onUsernameCommit: (val: string) => void;
+  onPasswordCommit: (val: string) => void;
   onCopy: (val: string, label: string) => void;
   onRegenerate: () => void;
 }) {
@@ -668,17 +606,29 @@ function InboundCard({
   const authId = useId();
   const portId = useId();
   const [portDraft, setPortDraft] = useState(String(port));
+  const [userDraft, setUserDraft] = useState(username);
+  const [passDraft, setPassDraft] = useState(password);
 
   useEffect(() => {
     setPortDraft(String(port));
   }, [port]);
 
+  useEffect(() => {
+    setUserDraft(username);
+  }, [username]);
+
+  useEffect(() => {
+    setPassDraft(password);
+  }, [password]);
+
   const parsedPort = Number(portDraft.trim());
-  const portValid =
+  const portInRange =
     portDraft.trim() !== "" &&
     Number.isInteger(parsedPort) &&
     parsedPort >= 1024 &&
     parsedPort <= 65535;
+  const portConflict = portInRange && parsedPort !== port && reservedPorts.includes(parsedPort);
+  const portValid = portInRange && !portConflict;
 
   const commitPort = (raw: string) => {
     const n = Number(raw.trim());
@@ -687,8 +637,22 @@ function InboundCard({
       return;
     }
     const clamped = Math.min(65535, Math.max(1024, n));
+    if (clamped !== port && reservedPorts.includes(clamped)) {
+      setPortDraft(String(port));
+      return;
+    }
     setPortDraft(String(clamped));
     if (clamped !== port) onPortCommit(clamped);
+  };
+
+  const commitUsername = () => {
+    if (authMode === "auto") return;
+    if (userDraft !== username) onUsernameCommit(userDraft);
+  };
+
+  const commitPassword = () => {
+    if (authMode === "auto") return;
+    if (passDraft !== password) onPasswordCommit(passDraft);
   };
 
   return (
@@ -760,7 +724,7 @@ function InboundCard({
 
       {!portValid && portDraft.trim() !== "" && (
         <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">
-          {t.settings.tunnel.invalidPort}
+          {portConflict ? t.settings.tunnel.portConflict : t.settings.tunnel.invalidPort}
         </span>
       )}
 
@@ -768,9 +732,20 @@ function InboundCard({
         <div className="flex flex-col gap-2">
           <div className="flex gap-1.5">
             <input
-              value={username}
+              value={authMode === "auto" ? username : userDraft}
               readOnly={authMode === "auto"}
-              onChange={(e) => onUsernameChange(e.target.value)}
+              onChange={(e) => setUserDraft(e.target.value)}
+              onBlur={commitUsername}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitUsername();
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  setUserDraft(username);
+                  e.currentTarget.blur();
+                }
+              }}
               placeholder={t.settings.tunnel.username}
               aria-label={t.settings.tunnel.username}
               className="content-input h-9 min-w-0 flex-1 px-2.5 font-mono text-[0.6875rem]"
@@ -788,9 +763,20 @@ function InboundCard({
           <div className="flex gap-1.5">
             <input
               type={showPass ? "text" : "password"}
-              value={password}
+              value={authMode === "auto" ? password : passDraft}
               readOnly={authMode === "auto"}
-              onChange={(e) => onPasswordChange(e.target.value)}
+              onChange={(e) => setPassDraft(e.target.value)}
+              onBlur={commitPassword}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitPassword();
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  setPassDraft(password);
+                  e.currentTarget.blur();
+                }
+              }}
               placeholder={t.settings.tunnel.password}
               aria-label={t.settings.tunnel.password}
               className="content-input h-9 min-w-0 flex-1 px-2.5 font-mono text-[0.6875rem]"
@@ -886,14 +872,14 @@ function InterfaceSection() {
       } catch {
         // ignore storage errors
       }
-      void updateSettings({ interface: { ...iface, fluid_accent_color: hex } }, immediate);
+      void updateSettings({ interface: { fluid_accent_color: hex } }, immediate);
     } else {
       try {
         localStorage.setItem("prism.theme.m3Accent", hex);
       } catch {
         // ignore storage errors
       }
-      void updateSettings({ interface: { ...iface, accent_color: hex } }, immediate);
+      void updateSettings({ interface: { accent_color: hex } }, immediate);
     }
   };
 
@@ -909,7 +895,7 @@ function InterfaceSection() {
           <div className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-pane p-1">
             <button
               type="button"
-              onClick={() => updateSettings({ interface: { ...iface, theme_mode: "dark" } }, true)}
+              onClick={() => updateSettings({ interface: { theme_mode: "dark" } }, true)}
               className={`relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-medium transition-colors ${
                 isDark ? "text-[var(--accent-on-soft)]" : "text-ink-2 hover:text-ink"
               }`}
@@ -926,7 +912,7 @@ function InterfaceSection() {
             </button>
             <button
               type="button"
-              onClick={() => updateSettings({ interface: { ...iface, theme_mode: "light" } }, true)}
+              onClick={() => updateSettings({ interface: { theme_mode: "light" } }, true)}
               className={`relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-medium transition-colors ${
                 !isDark ? "text-[var(--accent-on-soft)]" : "text-ink-2 hover:text-ink"
               }`}
@@ -953,7 +939,7 @@ function InterfaceSection() {
                 type="button"
                 key={th.id}
                 whileTap={{ scale: 0.97, transition: tokens.spatialFast }}
-                onClick={() => updateSettings({ interface: { ...iface, theme: th.id } }, true)}
+                onClick={() => updateSettings({ interface: { theme: th.id } }, true)}
                 className={`flex flex-col gap-2.5 rounded-card border p-3 text-left transition-colors ${
                   active
                     ? "border-accent bg-accent-soft text-[var(--accent-on-soft)]"
@@ -1059,7 +1045,7 @@ function InterfaceSection() {
             id={langId}
             value={iface.language}
             onChange={(language) =>
-              updateSettings({ interface: { ...iface, language } }, true)
+              updateSettings({ interface: { language } }, true)
             }
             ariaLabel={t.settings.iface.language}
             options={[
@@ -1079,7 +1065,7 @@ function InterfaceSection() {
             </div>
             <button
               type="button"
-              onClick={() => updateSettings({ interface: { ...iface, ui_scale: 100 } }, true)}
+              onClick={() => updateSettings({ interface: { ui_scale: 100 } }, true)}
               className="btn-secondary h-8 rounded-full px-3 text-[0.6875rem] font-medium text-ink-2 hover:text-ink"
             >
               {t.settings.iface.resetScale}
@@ -1093,20 +1079,20 @@ function InterfaceSection() {
             aria-label={t.settings.iface.uiScale}
             value={iface.ui_scale}
             onChange={(e) =>
-              updateSettings({ interface: { ...iface, ui_scale: Number(e.target.value) } }, false)
+              updateSettings({ interface: { ui_scale: Number(e.target.value) } }, false)
             }
             className="mt-1 accent-[var(--accent)]"
           />
         </div>
 
         <div className="border-t border-line-subtle pt-2">
-          <SwitchRow
+          <PrismSwitchRow
             label={t.settings.iface.solidFallback}
             hint={t.settings.iface.solidFallbackHint}
             checked={settings.solid_glass_fallback}
             onChange={(v) => updateSettings({ solid_glass_fallback: v }, true)}
           />
-          <SwitchRow
+          <PrismSwitchRow
             label={t.settings.iface.privacyMode}
             hint={t.settings.iface.privacyModeHint}
             checked={settings.privacy_mode}
@@ -1121,27 +1107,249 @@ function InterfaceSection() {
 function TunnelSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
+  const setKillSwitchSettings = usePrismStore((s) => s.setKillSwitchSettings);
+  const regenerateInboundCredentials = usePrismStore((s) => s.regenerateInboundCredentials);
+  const setupLinuxPrivileges = usePrismStore((s) => s.setupLinuxPrivileges);
+  const relaunchAsAdmin = usePrismStore((s) => s.relaunchAsAdmin);
+  const isSettingUpPrivileges = usePrismStore((s) => s.isSettingUpPrivileges);
+  const isUpdatingKillSwitch = usePrismStore((s) => s.isUpdatingKillSwitch);
   const setActiveTab = usePrismStore((s) => s.setActiveTab);
   const pushToast = usePrismStore((s) => s.pushToast);
   const { t } = useI18n();
   const tokens = useMotionTokens();
   const uaId = useId();
   const ipId = useId();
+  const [confirmAlwaysOnOpen, setConfirmAlwaysOnOpen] = useState(false);
+  const [uaDraft, setUaDraft] = useState("");
+
+  const currentCustomUa = snapshot?.settings.tunnel.custom_user_agent ?? "";
+  useEffect(() => {
+    setUaDraft(currentCustomUa);
+  }, [currentCustomUa]);
 
   if (!snapshot) return null;
-  const { settings } = snapshot;
+  const { settings, kill_switch: ksStatus, connection, platform, linux_privileges } = snapshot;
   const tun = settings.tunnel;
+  const ks: KillSwitchSettings = tun.kill_switch ?? {
+    mode: "off",
+    allow_lan: true,
+    allow_ipv6_link_local: true,
+    persist_on_reboot: true,
+  };
+  const uaPreset = normalizeUserAgentPreset(tun.user_agent_preset);
   const frag = tun.fragmentation ?? DEFAULT_FRAG;
   const noises = tun.noises ?? DEFAULT_NOISES;
   const mux = tun.mux ?? DEFAULT_MUX;
 
+  const isConnected = connection.status === "connected";
+  const ksModes: { id: KillSwitchMode; label: string }[] = [
+    { id: "off", label: t.killSwitch.modeOff },
+    { id: "session", label: t.killSwitch.modeSession },
+    { id: "always_on", label: t.killSwitch.modeAlwaysOn },
+  ];
+  const ksBadge = ksStatus.blocking_traffic
+    ? { cls: "badge-error", label: t.killSwitch.badgeBlocking, icon: ShieldAlert }
+    : ksStatus.armed
+      ? { cls: "badge-ok", label: t.killSwitch.badgeProtected, icon: ShieldCheck }
+      : ks.mode === "session"
+        ? { cls: "badge-info", label: t.killSwitch.badgeStandby, icon: Shield }
+        : { cls: "bg-surface-subtle text-ink-3", label: t.killSwitch.badgeOff, icon: Shield };
+  const KsBadgeIcon = ksBadge.icon;
+
+  const commitKs = (next: KillSwitchSettings) => {
+    void setKillSwitchSettings(next);
+  };
+  const handleKsModeClick = (nextMode: KillSwitchMode) => {
+    if (nextMode === ks.mode) return;
+    if (nextMode === "always_on" && !isConnected) {
+      setConfirmAlwaysOnOpen(true);
+      return;
+    }
+    commitKs({ ...ks, mode: nextMode });
+  };
+
   const copyText = async (txt: string, label: string) => {
-    await writeText(txt);
-    pushToast("success", `${label} ${t.common.copied}`);
+    const res = await copyTextSafe(txt);
+    if (res.ok) pushToast("success", `${label} ${t.common.copied}`);
+    else pushToast("error", t.errors.clipboardWriteFailed);
+  };
+
+  const commitCustomUa = () => {
+    const clean = sanitizeSingleLineHeader(uaDraft);
+    setUaDraft(clean);
+    if (clean !== tun.custom_user_agent) {
+      void updateSettings({ tunnel: { custom_user_agent: clean } }, true);
+    }
   };
 
   return (
     <div className="flex shrink-0 flex-col gap-4">
+      <section className="content-card flex shrink-0 flex-col gap-3.5 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="flex items-center gap-2 text-[0.875rem] font-semibold text-ink">
+              <Shield className="h-4 w-4 text-accent" />
+              {t.killSwitch.title}
+            </h3>
+            <p className="mt-0.5 text-[0.6875rem] text-ink-2">{t.killSwitch.subtitle}</p>
+          </div>
+          <span
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.6875rem] font-semibold ${ksBadge.cls}`}
+          >
+            {isUpdatingKillSwitch ? (
+              <ExpressiveLoader size={12} />
+            ) : (
+              <KsBadgeIcon className="h-3.5 w-3.5" />
+            )}
+            {ksBadge.label}
+          </span>
+        </div>
+
+        <div className="m3-connected-group">
+          {ksModes.map((m) => {
+            const active = ks.mode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                disabled={isUpdatingKillSwitch}
+                onClick={() => handleKsModeClick(m.id)}
+                className={`m3-connected-btn m3-connected-btn-pill h-10 flex-1 px-3 text-[0.75rem] font-medium ${
+                  active ? "m3-connected-btn-pill-active" : ""
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="killswitch-mode-pill"
+                    transition={tokens.spatialFast}
+                    className="m3-connected-btn-thumb"
+                  />
+                )}
+                <span className="relative z-10">{m.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="text-[0.6875rem] leading-relaxed text-ink-2">
+          {ks.mode === "off"
+            ? t.killSwitch.descOff
+            : ks.mode === "session"
+              ? t.killSwitch.descSession
+              : t.killSwitch.descAlwaysOn}
+        </p>
+
+        <AnimatePresence initial={false}>
+          {ks.mode !== "off" && (
+            <motion.div
+              key="ks-options"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={tokens.effectsFast}
+              className="overflow-hidden"
+            >
+              <div className="content-pane flex flex-col divide-y divide-line-subtle p-1.5">
+                <PrismSwitchRow
+                  label={t.killSwitch.allowLan}
+                  hint={t.killSwitch.allowLanHint}
+                  checked={ks.allow_lan}
+                  onChange={(allow_lan) => commitKs({ ...ks, allow_lan })}
+                />
+                <PrismSwitchRow
+                  label={t.killSwitch.allowIpv6LinkLocal}
+                  hint={t.killSwitch.allowIpv6LinkLocalHint}
+                  checked={ks.allow_ipv6_link_local}
+                  onChange={(allow_ipv6_link_local) =>
+                    commitKs({ ...ks, allow_ipv6_link_local })
+                  }
+                />
+                {platform === "linux" && ks.mode === "always_on" && (
+                  <PrismSwitchRow
+                    label={t.killSwitch.persistOnReboot}
+                    hint={t.killSwitch.persistOnRebootHint}
+                    checked={ks.persist_on_reboot}
+                    onChange={(persist_on_reboot) =>
+                      commitKs({ ...ks, persist_on_reboot })
+                    }
+                  />
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {platform === "linux" && !linux_privileges.nft_available && (
+          <div className="badge-error rounded-field px-3 py-2 text-[0.6875rem]">
+            {t.killSwitch.nftMissingWarning}
+          </div>
+        )}
+
+        {!ksStatus.has_privilege && (platform === "linux" || platform === "windows") && (
+          <div className="badge-warn flex flex-wrap items-center justify-between gap-2.5 rounded-field px-3 py-2.5 text-[0.6875rem]">
+            <span className="min-w-0 flex-1 leading-relaxed">
+              {platform === "linux"
+                ? t.killSwitch.privLinuxHint
+                : t.killSwitch.privWindowsHint}
+            </span>
+            {platform === "linux" ? (
+              <button
+                type="button"
+                disabled={isSettingUpPrivileges || !linux_privileges.nft_available}
+                onClick={() => void setupLinuxPrivileges()}
+                className="btn-secondary inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-semibold"
+              >
+                {isSettingUpPrivileges ? (
+                  <ExpressiveLoader size={13} />
+                ) : (
+                  <Shield className="h-3.5 w-3.5" />
+                )}
+                {t.servers.setupLinuxPrivileges}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void relaunchAsAdmin()}
+                className="btn-secondary inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-semibold"
+              >
+                <Shield className="h-3.5 w-3.5" />
+                {t.killSwitch.relaunchAdmin}
+              </button>
+            )}
+          </div>
+        )}
+
+        {ks.mode !== "off" && settings.transport_mode === "proxy_only" && (
+          <p className="badge-info rounded-field px-3 py-2 text-[0.6875rem]">
+            {t.killSwitch.proxyOnlyWarning}
+          </p>
+        )}
+
+        {ksStatus.error && (
+          <p className="badge-error selectable rounded-field px-3 py-2 text-[0.6875rem]">
+            {formatBackendMessage(ksStatus.error, t)}
+          </p>
+        )}
+
+        <p className="font-mono text-[0.625rem] text-ink-3">
+          {t.killSwitch.cliRecoveryHint.replace("{backend}", ksStatus.backend_name)}
+        </p>
+
+        <ConfirmDialog
+          open={confirmAlwaysOnOpen}
+          danger
+          title={t.killSwitch.confirmAlwaysOnTitle}
+          description={t.killSwitch.confirmAlwaysOnDesc}
+          confirmLabel={t.killSwitch.confirmAlwaysOnAction}
+          cancelLabel={t.settings.reset.cancel}
+          onCancel={() => setConfirmAlwaysOnOpen(false)}
+          onConfirm={() => {
+            setConfirmAlwaysOnOpen(false);
+            commitKs({ ...ks, mode: "always_on" });
+          }}
+        />
+      </section>
+
       <section className="content-card flex shrink-0 flex-col gap-3 p-5">
         <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.tunnel.title}</h3>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1149,24 +1357,14 @@ function TunnelSection() {
             <label htmlFor={uaId} className="text-[0.75rem] font-medium text-ink-2">
               {t.settings.tunnel.userAgent}
             </label>
-            <PrismSelect
+            <PrismSelect<UserAgentPreset>
               id={uaId}
-              value={tun.user_agent_preset}
+              value={uaPreset}
               onChange={(user_agent_preset) =>
-                updateSettings({ tunnel: { ...tun, user_agent_preset } }, true)
+                updateSettings({ tunnel: { user_agent_preset } }, true)
               }
               ariaLabel={t.settings.tunnel.userAgent}
-              options={[
-                { value: "default", label: `${t.settings.tunnel.uaDefault} (Prism/${snapshot.app_version})` },
-                { value: "chrome", label: "Chrome (Windows)" },
-                { value: "safari_macos", label: "Safari (macOS)" },
-                { value: "safari_ios", label: "Safari (iOS)" },
-                { value: "firefox_windows", label: "Firefox (Windows)" },
-                { value: "chrome_android", label: "Chrome (Android)" },
-                { value: "happ", label: "Happ" },
-                { value: "incy", label: "INCY" },
-                { value: "custom", label: t.settings.tunnel.uaCustom },
-              ]}
+              options={getUserAgentPresetOptions(t.settings.tunnel, snapshot.app_version)}
             />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -1177,7 +1375,7 @@ function TunnelSection() {
               id={ipId}
               value={tun.preferred_ip_type}
               onChange={(preferred_ip_type) =>
-                updateSettings({ tunnel: { ...tun, preferred_ip_type } }, true)
+                updateSettings({ tunnel: { preferred_ip_type } }, true)
               }
               ariaLabel={t.settings.tunnel.preferredIp}
               options={[
@@ -1188,21 +1386,32 @@ function TunnelSection() {
             />
           </div>
         </div>
-        {tun.user_agent_preset === "custom" && (
+        {uaPreset === "custom" && (
           <input
-            value={tun.custom_user_agent}
-            onChange={(e) => updateSettings({ tunnel: { ...tun, custom_user_agent: e.target.value } }, false)}
+            value={uaDraft}
+            onChange={(e) => setUaDraft(e.target.value)}
+            onBlur={commitCustomUa}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitCustomUa();
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                setUaDraft(tun.custom_user_agent);
+                e.currentTarget.blur();
+              }
+            }}
             placeholder={t.settings.tunnel.uaPlaceholder}
             aria-label={t.settings.tunnel.uaPlaceholder}
             className="content-input h-10 px-3 font-mono text-[0.75rem]"
           />
         )}
         <div className="border-t border-line-subtle pt-2">
-          <SwitchRow
+          <PrismSwitchRow
             label={t.settings.tunnel.allowLan}
             hint={t.settings.tunnel.allowLanHint}
             checked={tun.allow_lan}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, allow_lan: v } }, true)}
+            onChange={(v) => updateSettings({ tunnel: { allow_lan: v } }, true)}
           />
         </div>
       </section>
@@ -1211,11 +1420,11 @@ function TunnelSection() {
         <h3 className="mb-1 text-[0.875rem] font-semibold text-ink">{t.settings.tunnel.fragMuxTitle}</h3>
 
         {/* Fragmentation */}
-        <SwitchRow
+        <PrismSwitchRow
           label={t.settings.tunnel.fragmentation}
           hint={t.settings.tunnel.fragmentationHint}
           checked={tun.enable_fragmentation}
-          onChange={(v) => updateSettings({ tunnel: { ...tun, enable_fragmentation: v } }, true)}
+          onChange={(v) => updateSettings({ tunnel: { enable_fragmentation: v } }, true)}
         />
         <AnimatePresence initial={false}>
           {tun.enable_fragmentation && (
@@ -1239,7 +1448,7 @@ function TunnelSection() {
                     { value: "1-5", label: "1-5" },
                   ]}
                   onChange={(packets) =>
-                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, packets } } }, true)
+                    updateSettings({ tunnel: { fragmentation: { packets } } }, true)
                   }
                 />
                 <TextSettingRow
@@ -1249,7 +1458,7 @@ function TunnelSection() {
                   validate={(v) => isValidRange(v, false)}
                   invalidHint={t.settings.tunnel.invalidRange}
                   onCommit={(length) =>
-                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, length } } }, true)
+                    updateSettings({ tunnel: { fragmentation: { length } } }, true)
                   }
                 />
                 <TextSettingRow
@@ -1259,7 +1468,7 @@ function TunnelSection() {
                   validate={(v) => isValidRange(v, true)}
                   invalidHint={t.settings.tunnel.invalidRange}
                   onCommit={(delay) =>
-                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, delay } } }, true)
+                    updateSettings({ tunnel: { fragmentation: { delay } } }, true)
                   }
                 />
                 <TextSettingRow
@@ -1269,7 +1478,7 @@ function TunnelSection() {
                   validate={(v) => v === "" || isValidRange(v, true)}
                   invalidHint={t.settings.tunnel.invalidRange}
                   onCommit={(max_split) =>
-                    updateSettings({ tunnel: { ...tun, fragmentation: { ...frag, max_split } } }, true)
+                    updateSettings({ tunnel: { fragmentation: { max_split } } }, true)
                   }
                 />
               </div>
@@ -1279,11 +1488,11 @@ function TunnelSection() {
 
         {/* Noises */}
         <div className="border-t border-line-subtle pt-1">
-          <SwitchRow
+          <PrismSwitchRow
             label={t.settings.tunnel.noises}
             hint={t.settings.tunnel.noisesHint}
             checked={tun.enable_noises}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_noises: v } }, true)}
+            onChange={(v) => updateSettings({ tunnel: { enable_noises: v } }, true)}
           />
         </div>
         <AnimatePresence initial={false}>
@@ -1307,12 +1516,12 @@ function TunnelSection() {
                     { value: "hex", label: t.settings.tunnel.noiseTypeHex },
                   ]}
                   onChange={(noise_type) => {
-                    const packet =
-                      noise_type === "rand" && !isValidRange(noises.packet, false)
-                        ? "10-20"
-                        : noises.packet;
+                    let packet = noises.packet;
+                    if (noise_type === "rand" && !isValidRange(packet, false)) packet = "10-20";
+                    else if (noise_type === "hex" && !isValidHexBytes(packet)) packet = "";
+                    else if (noise_type === "base64" && !isValidBase64(packet)) packet = "";
                     updateSettings(
-                      { tunnel: { ...tun, noises: { ...noises, noise_type, packet } } },
+                      { tunnel: { noises: { noise_type, packet } } },
                       true,
                     );
                   }}
@@ -1326,13 +1535,25 @@ function TunnelSection() {
                   value={noises.packet}
                   placeholder={noises.noise_type === "rand" ? "10-20" : ""}
                   validate={(v) =>
-                    noises.noise_type === "rand" ? isValidRange(v, false) : v.length > 0
+                    noises.noise_type === "rand"
+                      ? isValidRange(v, false)
+                      : noises.noise_type === "hex"
+                        ? isValidHexBytes(v)
+                        : noises.noise_type === "base64"
+                          ? isValidBase64(v)
+                          : v.length > 0
                   }
                   invalidHint={
-                    noises.noise_type === "rand" ? t.settings.tunnel.invalidRange : undefined
+                    noises.noise_type === "rand"
+                      ? t.settings.tunnel.invalidRange
+                      : noises.noise_type === "hex"
+                        ? t.settings.tunnel.invalidHex
+                        : noises.noise_type === "base64"
+                          ? t.settings.tunnel.invalidBase64
+                          : undefined
                   }
                   onCommit={(packet) =>
-                    updateSettings({ tunnel: { ...tun, noises: { ...noises, packet } } }, true)
+                    updateSettings({ tunnel: { noises: { packet } } }, true)
                   }
                 />
                 <TextSettingRow
@@ -1342,7 +1563,7 @@ function TunnelSection() {
                   validate={(v) => isValidRange(v, true)}
                   invalidHint={t.settings.tunnel.invalidRange}
                   onCommit={(delay) =>
-                    updateSettings({ tunnel: { ...tun, noises: { ...noises, delay } } }, true)
+                    updateSettings({ tunnel: { noises: { delay } } }, true)
                   }
                 />
                 <TextSettingRow
@@ -1352,7 +1573,7 @@ function TunnelSection() {
                   validate={(v) => isValidRange(v, true)}
                   invalidHint={t.settings.tunnel.invalidRange}
                   onCommit={(reset) =>
-                    updateSettings({ tunnel: { ...tun, noises: { ...noises, reset } } }, true)
+                    updateSettings({ tunnel: { noises: { reset } } }, true)
                   }
                 />
               </div>
@@ -1362,11 +1583,11 @@ function TunnelSection() {
 
         {/* Multiplexer */}
         <div className="border-t border-line-subtle pt-1">
-          <SwitchRow
+          <PrismSwitchRow
             label={t.settings.tunnel.multiplexer}
             hint={t.settings.tunnel.multiplexerHint}
             checked={tun.enable_multiplexer}
-            onChange={(v) => updateSettings({ tunnel: { ...tun, enable_multiplexer: v } }, true)}
+            onChange={(v) => updateSettings({ tunnel: { enable_multiplexer: v } }, true)}
           />
         </div>
         <AnimatePresence initial={false}>
@@ -1387,7 +1608,7 @@ function TunnelSection() {
                   max={1024}
                   invalidHint={t.settings.tunnel.invalidRangeRange}
                   onCommit={(concurrency) =>
-                    updateSettings({ tunnel: { ...tun, mux: { ...mux, concurrency } } }, true)
+                    updateSettings({ tunnel: { mux: { concurrency } } }, true)
                   }
                 />
                 <NumberSettingRow
@@ -1397,10 +1618,7 @@ function TunnelSection() {
                   max={1024}
                   invalidHint={t.settings.tunnel.invalidRangeRange}
                   onCommit={(xudp_concurrency) =>
-                    updateSettings(
-                      { tunnel: { ...tun, mux: { ...mux, xudp_concurrency } } },
-                      true,
-                    )
+                    updateSettings({ tunnel: { mux: { xudp_concurrency } } }, true)
                   }
                 />
                 <SelectSettingRow
@@ -1412,10 +1630,7 @@ function TunnelSection() {
                     { value: "skip", label: t.settings.tunnel.quicSkip },
                   ]}
                   onChange={(xudp_proxy_udp443) =>
-                    updateSettings(
-                      { tunnel: { ...tun, mux: { ...mux, xudp_proxy_udp443 } } },
-                      true,
-                    )
+                    updateSettings({ tunnel: { mux: { xudp_proxy_udp443 } } }, true)
                   }
                 />
               </div>
@@ -1430,23 +1645,27 @@ function TunnelSection() {
           <InboundCard
             title={t.settings.tunnel.socksInbound}
             port={tun.socks.port}
+            reservedPorts={[
+              ...(tun.http.enabled ? [tun.http.port] : []),
+              settings.clash_api_port,
+            ]}
             authMode={tun.socks.auth_mode}
             username={tun.socks.username}
             password={tun.socks.password}
             onPortCommit={(port) =>
-              updateSettings({ tunnel: { ...tun, socks: { ...tun.socks, port } } }, true)
+              updateSettings({ tunnel: { socks: { port } } }, true)
             }
             onAuthModeChange={(auth_mode) =>
-              updateSettings({ tunnel: { ...tun, socks: { ...tun.socks, auth_mode } } }, true)
+              updateSettings({ tunnel: { socks: { auth_mode } } }, true)
             }
-            onUsernameChange={(username) =>
-              updateSettings({ tunnel: { ...tun, socks: { ...tun.socks, username } } })
+            onUsernameCommit={(username) =>
+              updateSettings({ tunnel: { socks: { username } } }, true)
             }
-            onPasswordChange={(password) =>
-              updateSettings({ tunnel: { ...tun, socks: { ...tun.socks, password } } })
+            onPasswordCommit={(password) =>
+              updateSettings({ tunnel: { socks: { password } } }, true)
             }
             onCopy={copyText}
-            onRegenerate={() => void api.regenerateInboundCredentials("socks")}
+            onRegenerate={() => void regenerateInboundCredentials("socks")}
           />
 
           <InboundCard
@@ -1455,30 +1674,31 @@ function TunnelSection() {
               checked: tun.http.enabled,
               onToggle: () =>
                 updateSettings(
-                  { tunnel: { ...tun, http: { ...tun.http, enabled: !tun.http.enabled } } },
+                  { tunnel: { http: { enabled: !tun.http.enabled } } },
                   true,
                 ),
               onLabel: t.settings.tunnel.enabled,
               offLabel: t.settings.tunnel.disabled,
             }}
             port={tun.http.port}
+            reservedPorts={[tun.socks.port, settings.clash_api_port]}
             authMode={tun.http.auth_mode}
             username={tun.http.username}
             password={tun.http.password}
             onPortCommit={(port) =>
-              updateSettings({ tunnel: { ...tun, http: { ...tun.http, port } } }, true)
+              updateSettings({ tunnel: { http: { port } } }, true)
             }
             onAuthModeChange={(auth_mode) =>
-              updateSettings({ tunnel: { ...tun, http: { ...tun.http, auth_mode } } }, true)
+              updateSettings({ tunnel: { http: { auth_mode } } }, true)
             }
-            onUsernameChange={(username) =>
-              updateSettings({ tunnel: { ...tun, http: { ...tun.http, username } } })
+            onUsernameCommit={(username) =>
+              updateSettings({ tunnel: { http: { username } } }, true)
             }
-            onPasswordChange={(password) =>
-              updateSettings({ tunnel: { ...tun, http: { ...tun.http, password } } })
+            onPasswordCommit={(password) =>
+              updateSettings({ tunnel: { http: { password } } }, true)
             }
             onCopy={copyText}
-            onRegenerate={() => void api.regenerateInboundCredentials("http")}
+            onRegenerate={() => void regenerateInboundCredentials("http")}
           />
         </div>
       </section>
@@ -1514,7 +1734,7 @@ function AdvancedSection() {
   const { settings } = snapshot;
   const adv = settings.advanced;
   const patch = (partial: Partial<typeof adv>) =>
-    updateSettings({ advanced: { ...adv, ...partial } }, true);
+    updateSettings({ advanced: partial }, true);
 
   const dnsIp = (adv.server_resolving_dns_ip ?? "").trim();
   const dnsDomain = (adv.server_resolving_dns_domain ?? "").trim();
@@ -1533,9 +1753,9 @@ function AdvancedSection() {
     <div className="flex shrink-0 flex-col gap-4">
       <section className="content-card flex shrink-0 flex-col gap-1 p-5">
         <h3 className="mb-1 text-[0.875rem] font-semibold text-ink">{t.settings.advanced.dnsTitle}</h3>
-        <SwitchRow label={t.settings.advanced.localDns} checked={adv.use_local_dns} onChange={(v) => patch({ use_local_dns: v })} />
-        <SwitchRow label={t.settings.advanced.dnsFromJson} checked={adv.use_dns_from_json} onChange={(v) => patch({ use_dns_from_json: v })} />
-        <SwitchRow
+        <PrismSwitchRow label={t.settings.advanced.localDns} checked={adv.use_local_dns} onChange={(v) => patch({ use_local_dns: v })} />
+        <PrismSwitchRow label={t.settings.advanced.dnsFromJson} checked={adv.use_dns_from_json} onChange={(v) => patch({ use_dns_from_json: v })} />
+        <PrismSwitchRow
           label={t.settings.advanced.serverResolving}
           hint={t.settings.advanced.serverResolvingHint}
           checked={adv.enable_server_resolving}
@@ -1608,10 +1828,10 @@ function AdvancedSection() {
             </motion.div>
           )}
         </AnimatePresence>
-        <SwitchRow label={t.settings.advanced.packetSniffing} checked={adv.packet_sniffing} onChange={(v) => patch({ packet_sniffing: v })} />
-        <SwitchRow label={t.settings.advanced.launchStartup} checked={adv.launch_at_startup} onChange={(v) => patch({ launch_at_startup: v })} />
-        <SwitchRow label={t.settings.advanced.systemProxy} checked={adv.system_proxy} onChange={(v) => patch({ system_proxy: v })} />
-        <SwitchRow label={t.settings.advanced.bypassLocal} checked={adv.bypass_local_addresses} onChange={(v) => patch({ bypass_local_addresses: v })} />
+        <PrismSwitchRow label={t.settings.advanced.packetSniffing} checked={adv.packet_sniffing} onChange={(v) => patch({ packet_sniffing: v })} />
+        <PrismSwitchRow label={t.settings.advanced.launchStartup} checked={adv.launch_at_startup} onChange={(v) => patch({ launch_at_startup: v })} />
+        <PrismSwitchRow label={t.settings.advanced.systemProxy} checked={adv.system_proxy} onChange={(v) => patch({ system_proxy: v })} />
+        <PrismSwitchRow label={t.settings.advanced.bypassLocal} checked={adv.bypass_local_addresses} onChange={(v) => patch({ bypass_local_addresses: v })} />
       </section>
 
       <section className="content-card flex shrink-0 flex-col gap-4 p-5">
@@ -1632,19 +1852,21 @@ function AdvancedSection() {
           addLabel={t.settings.tunnel.addBtn}
           emptyLabel={t.settings.tunnel.empty}
           removeAriaPrefix={t.common.remove}
+          validate={isValidCidr}
+          invalidHint={t.settings.advanced.invalidCidr}
           onChange={(excluded_routes) => patch({ excluded_routes })}
         />
       </section>
 
       <section className="content-card flex shrink-0 flex-col gap-3 p-5">
         <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.advanced.tunTitle}</h3>
-        <SwitchRow
+        <PrismSwitchRow
           label={t.settings.advanced.tunEnabled}
           hint={t.settings.advanced.tunEnabledHint}
           checked={adv.tun_enabled}
           onChange={(v) => patch({ tun_enabled: v })}
         />
-        <SwitchRow label={t.settings.advanced.tunDns} checked={adv.enable_dns_for_tun} onChange={(v) => patch({ enable_dns_for_tun: v })} />
+        <PrismSwitchRow label={t.settings.advanced.tunDns} checked={adv.enable_dns_for_tun} onChange={(v) => patch({ enable_dns_for_tun: v })} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="flex flex-col gap-1.5">
             <label htmlFor={providerId} className="text-[0.6875rem] text-ink-2">
@@ -1658,7 +1880,7 @@ function AdvancedSection() {
               ariaLabel={t.settings.advanced.tunProvider}
               options={[
                 { value: "sing-box", label: "Sing-box" },
-                { value: "xray", label: "Xray TUN" },
+                { value: "xray", label: "Xray" },
                 { value: "tun2proxy", label: "tun2proxy" },
               ]}
             />
@@ -1736,8 +1958,9 @@ function SubscriptionsSection() {
   };
 
   const copyHwid = async () => {
-    await writeText(identity.hwid);
-    pushToast("success", t.settings.subs.hwidCopied);
+    const res = await copyTextSafe(identity.hwid);
+    if (res.ok) pushToast("success", t.settings.subs.hwidCopied);
+    else pushToast("error", t.errors.clipboardWriteFailed);
   };
 
   const handleRegenerate = async () => {
@@ -1757,7 +1980,7 @@ function SubscriptionsSection() {
   return (
     <div className="flex shrink-0 flex-col gap-4">
       <div className="content-card flex shrink-0 flex-col gap-4 p-5">
-        <SwitchRow
+        <PrismSwitchRow
           label={t.settings.subs.disallowDuplicates}
           hint={t.settings.subs.disallowDuplicatesHint}
           checked={settings.disallow_duplicate_servers}
@@ -1822,7 +2045,7 @@ function SubscriptionsSection() {
           <p className="mt-0.5 text-[0.6875rem] text-ink-2">{t.settings.subs.hwidHint}</p>
         </div>
 
-        <SwitchRow
+        <PrismSwitchRow
           label={t.settings.subs.sendHwid}
           hint={t.settings.subs.sendHwidHint}
           checked={settings.send_hwid}
@@ -1949,10 +2172,28 @@ function PingSection() {
   const modeId = useId();
   const displayId = useId();
 
+  const [testUrlDraft, setTestUrlDraft] = useState("");
+  const currentTestUrl = snapshot?.settings.ping.test_url ?? "";
+  useEffect(() => {
+    setTestUrlDraft(currentTestUrl);
+  }, [currentTestUrl]);
+
   if (!snapshot) return null;
   const p = snapshot.settings.ping;
   const patch = (partial: Partial<typeof p>, immediate = true) =>
-    updateSettings({ ping: { ...p, ...partial } }, immediate);
+    updateSettings({ ping: partial }, immediate);
+
+  const trimmedTestUrl = testUrlDraft.trim();
+  const testUrlInvalid = trimmedTestUrl.length > 0 && !isValidHttpUrl(trimmedTestUrl);
+  const commitTestUrl = () => {
+    if (!trimmedTestUrl || !isValidHttpUrl(trimmedTestUrl)) {
+      setTestUrlDraft(p.test_url);
+      return;
+    }
+    if (trimmedTestUrl !== p.test_url) {
+      void patch({ test_url: trimmedTestUrl }, true);
+    }
+  };
 
   const types: { id: PingType; label: string }[] = [
     { id: "proxy_get", label: t.settings.ping.viaProxyGet },
@@ -2041,10 +2282,29 @@ function PingSection() {
       <label className="flex flex-col gap-1.5 text-[0.75rem] text-ink-2">
         {t.settings.ping.testUrl}
         <input
-          value={p.test_url}
-          onChange={(e) => patch({ test_url: e.target.value }, false)}
-          className="content-input h-11 px-3 font-mono text-[0.75rem]"
+          value={testUrlDraft}
+          onChange={(e) => setTestUrlDraft(e.target.value)}
+          onBlur={commitTestUrl}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitTestUrl();
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              setTestUrlDraft(p.test_url);
+              e.currentTarget.blur();
+            }
+          }}
+          aria-invalid={testUrlInvalid}
+          className={`content-input h-11 px-3 font-mono text-[0.75rem] ${
+            testUrlInvalid ? "!border-[var(--sem-red-fg)]" : ""
+          }`}
         />
+        {testUrlInvalid && (
+          <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">
+            {t.settings.ping.invalidTestUrl}
+          </span>
+        )}
       </label>
     </div>
   );
@@ -2055,6 +2315,7 @@ function CoresSection() {
   const progressMap = usePrismStore((s) => s.downloadProgress);
   const downloadCore = usePrismStore((s) => s.downloadCore);
   const grantTunPrivilege = usePrismStore((s) => s.grantTunPrivilege);
+  const grantingTunBackends = usePrismStore((s) => s.grantingTunBackends);
   const setupLinuxPrivileges = usePrismStore((s) => s.setupLinuxPrivileges);
   const removeLinuxPolkitRule = usePrismStore((s) => s.removeLinuxPolkitRule);
   const isSettingUpPrivileges = usePrismStore((s) => s.isSettingUpPrivileges);
@@ -2065,17 +2326,6 @@ function CoresSection() {
   const theme = useAppTheme();
   const tokens = useMotionTokens();
   if (!snapshot) return null;
-
-  const sourceLabel = (src: string) =>
-    src === "bundled"
-      ? t.settings.cores.sourceBundled
-      : src === "downloaded"
-        ? t.settings.cores.sourceDownloaded
-        : src === "custom"
-          ? t.settings.cores.sourceCustom
-          : src === "system"
-            ? t.settings.cores.sourceSystem
-            : t.settings.cores.sourceMissing;
 
   return (
     <div className="content-card flex shrink-0 flex-col gap-3 p-5">
@@ -2128,7 +2378,8 @@ function CoresSection() {
                     isSettingUpPrivileges ||
                     snapshot.linux_privileges.is_root ||
                     (snapshot.linux_privileges.all_cores_have_caps &&
-                      snapshot.linux_privileges.polkit_rule_installed)
+                      snapshot.linux_privileges.polkit_rule_installed &&
+                      snapshot.linux_privileges.killswitch_helper_installed)
                   }
                   onClick={setupLinuxPrivileges}
                   className="btn-tonal-primary inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.6875rem] font-semibold"
@@ -2136,7 +2387,8 @@ function CoresSection() {
                   {isSettingUpPrivileges ? (
                     <ExpressiveLoader size={14} />
                   ) : snapshot.linux_privileges.all_cores_have_caps &&
-                    snapshot.linux_privileges.polkit_rule_installed ? (
+                    snapshot.linux_privileges.polkit_rule_installed &&
+                    snapshot.linux_privileges.killswitch_helper_installed ? (
                     <CheckCircle2 className="h-3.5 w-3.5 text-[var(--sem-green)]" />
                   ) : (
                     <Shield className="h-3.5 w-3.5" />
@@ -2144,7 +2396,8 @@ function CoresSection() {
                   {isSettingUpPrivileges
                     ? t.settings.cores.settingUp
                     : snapshot.linux_privileges.all_cores_have_caps &&
-                        snapshot.linux_privileges.polkit_rule_installed
+                        snapshot.linux_privileges.polkit_rule_installed &&
+                        snapshot.linux_privileges.killswitch_helper_installed
                       ? t.settings.cores.allSet
                       : t.settings.cores.runOneTimeSetup}
                 </motion.button>
@@ -2169,7 +2422,18 @@ function CoresSection() {
                   ? t.settings.cores.polkitReady
                   : t.settings.cores.polkitMissing}
               </span>
-              <span className="text-ink-3">{snapshot.linux_privileges.summary}</span>
+              <span
+                className={`rounded-tag px-2 py-0.5 font-medium ${
+                  snapshot.linux_privileges.killswitch_helper_installed ? "badge-ok" : "badge-warn"
+                }`}
+              >
+                {snapshot.linux_privileges.killswitch_helper_installed
+                  ? t.settings.cores.ksHelperReady
+                  : t.settings.cores.ksHelperMissing}
+              </span>
+              <span className="text-ink-3">
+                {formatBackendMessage(snapshot.linux_privileges.summary, t)}
+              </span>
             </div>
           </div>
         )}
@@ -2196,7 +2460,7 @@ function CoresSection() {
                     {core.available ? core.version ?? t.settings.cores.installed : t.settings.cores.notFound}
                   </span>
                   <span className="rounded-tag bg-surface-subtle px-2 py-0.5 text-[0.6875rem] text-ink-2">
-                    {sourceLabel(core.source)}
+                    {formatCoreSource(core.source, t)}
                   </span>
                 </div>
 
@@ -2204,10 +2468,15 @@ function CoresSection() {
                   {core.available && !core.has_tun_privilege && snapshot.platform === "linux" && (
                     <button
                       type="button"
-                      onClick={() => grantTunPrivilege(core.backend)}
-                      className="badge-warn inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-medium hover:opacity-90"
+                      disabled={grantingTunBackends.has(core.backend)}
+                      onClick={() => void grantTunPrivilege(core.backend)}
+                      className="badge-warn inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-medium hover:opacity-90 disabled:opacity-60"
                     >
-                      <Shield className="h-3.5 w-3.5" />
+                      {grantingTunBackends.has(core.backend) ? (
+                        <ExpressiveLoader size={14} />
+                      ) : (
+                        <Shield className="h-3.5 w-3.5" />
+                      )}
                       {t.settings.cores.grantTun}
                     </button>
                   )}
@@ -2246,7 +2515,7 @@ function CoresSection() {
                 </p>
               )}
               <p className="selectable mt-1 break-words text-[0.6875rem] text-ink-2 [overflow-wrap:anywhere]">
-                {core.privilege_hint}
+                {formatBackendMessage(core.privilege_hint, t)}
               </p>
 
               <div className="mt-2.5 flex gap-2">
@@ -2275,6 +2544,10 @@ function CoresSection() {
 
 function ResetSection() {
   const pushToast = usePrismStore((s) => s.pushToast);
+  const resetUserData = usePrismStore((s) => s.resetUserData);
+  const resetSettings = usePrismStore((s) => s.resetSettings);
+  const resetTunConfig = usePrismStore((s) => s.resetTunConfig);
+  const restartBackgroundService = usePrismStore((s) => s.restartBackgroundService);
   const { t } = useI18n();
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
@@ -2289,25 +2562,25 @@ function ResetSection() {
       title: t.settings.reset.userData,
       desc: t.settings.reset.userDataDesc,
       danger: true,
-      run: () => api.resetUserData(),
+      run: () => resetUserData(),
     },
     {
       title: t.settings.reset.settings,
       desc: t.settings.reset.settingsDesc,
       danger: false,
-      run: () => api.resetSettings(),
+      run: () => resetSettings(),
     },
     {
       title: t.settings.reset.tun,
       desc: t.settings.reset.tunDesc,
       danger: false,
-      run: () => api.resetTunConfig(),
+      run: () => resetTunConfig(),
     },
     {
       title: t.settings.reset.restart,
       desc: t.settings.reset.restartDesc,
       danger: false,
-      run: () => api.restartBackgroundService(),
+      run: () => restartBackgroundService(),
     },
   ];
 

@@ -10,6 +10,45 @@ use std::time::Duration;
 pub const MAX_SUBSCRIPTION_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
+/// DNS resolver wrapper for `reqwest` that blocks SSRF via DNS rebinding by rejecting
+/// any hostname resolving to a loopback, private, CGNAT, link-local, or reserved IP.
+#[derive(Debug, Clone, Default)]
+pub struct SafeDnsResolver;
+
+impl reqwest::dns::Resolve for SafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { Box::new(e) })?
+                .collect();
+            if addrs.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("DNS lookup returned no addresses for `{}`", host),
+                )
+                .into());
+            }
+            for sa in &addrs {
+                if crate::config_gen::is_private_or_loopback_addr(sa.ip()) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "Blocked SSRF: `{}` resolved to private or loopback IP {}",
+                            host,
+                            sa.ip()
+                        ),
+                    )
+                    .into());
+                }
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 pub fn is_local_or_private_url(u: &url::Url) -> bool {
     let Some(host_raw) = u.host_str() else {
         return true;
@@ -49,7 +88,7 @@ pub fn validate_redirect_target(
     Ok(())
 }
 
-async fn read_bounded_bytes(
+pub async fn read_bounded_bytes(
     resp: reqwest::Response,
     max_bytes: usize,
     label: &str,
@@ -101,13 +140,8 @@ impl Default for FetchOptions {
 }
 
 pub fn resolve_user_agent(tunnel: &TunnelSettings) -> String {
-    match tunnel.user_agent_preset.as_str() {
-        "chrome" => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".into(),
-        "safari_macos" => "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15".into(),
-        "safari_ios" => "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1".into(),
-        "firefox_windows" => "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0".into(),
-        "chrome_android" => "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36".into(),
-        "happ" => "Happ/1.0".into(),
+    match tunnel.user_agent_preset.trim().to_ascii_lowercase().as_str() {
+        "happ" => HAPP_USER_AGENT.into(),
         "incy" => "INCY/1.0".into(),
         "custom" => {
             let c = tunnel.custom_user_agent.trim();
@@ -158,6 +192,18 @@ fn decode_header_text(raw: &str) -> String {
     parser::percent_decode(t)
 }
 
+pub fn sanitize_external_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let u = url::Url::parse(trimmed).ok()?;
+    match u.scheme().to_ascii_lowercase().as_str() {
+        "http" | "https" if u.host_str().is_some() => Some(u.to_string()),
+        _ => None,
+    }
+}
+
 pub fn process_response(
     headers: &HashMap<String, String>,
     body: &str,
@@ -173,13 +219,13 @@ pub fn process_response(
     };
     let title = pick("profile-title").map(|t| decode_header_text(&t)).filter(|t| !t.is_empty());
     let announce = pick("announce").map(|t| decode_header_text(&t)).filter(|t| !t.is_empty());
-    let announce_url = pick("announce-url");
+    let announce_url = pick("announce-url").and_then(|u| sanitize_external_http_url(&u));
     let userinfo = pick("subscription-userinfo").map(|u| parse_userinfo(&u));
     let update_interval_hours = pick("profile-update-interval")
         .and_then(|v| v.trim().parse::<f64>().ok())
         .map(|h| h.max(0.0) as u32);
-    let web_page_url = pick("profile-web-page-url");
-    let support_url = pick("support-url");
+    let web_page_url = pick("profile-web-page-url").and_then(|u| sanitize_external_http_url(&u));
+    let support_url = pick("support-url").and_then(|u| sanitize_external_http_url(&u));
 
     let routing_raw = pick("routing").or_else(|| payload.routing_raw.clone());
     let (routing, routing_error) = match routing_raw {
@@ -230,18 +276,10 @@ pub async fn fetch_subscription_with_options(
         opts.user_agent.trim()
     };
     let primary = fetch_once(&parsed, subscription_id, ua, opts).await;
-    // Some providers (e.g. WPN) only serve the Xray-JSON variant — which carries the
-    // "✨ Умный выбор" balancer entries — to Happ-like clients, and a plain URI list otherwise.
-    // With the stock Prism UA, probe once with the Happ UA and keep it when it yields more nodes.
-    if ua == DEFAULT_USER_AGENT {
+    // Only fall back to the Happ UA when using the stock Prism UA and the primary fetch failed.
+    if ua == DEFAULT_USER_AGENT && primary.is_err() {
         if let Ok(alt) = fetch_once(&parsed, subscription_id, HAPP_USER_AGENT, opts).await {
-            let better = match &primary {
-                Ok(p) => alt.payload.servers.len() > p.payload.servers.len(),
-                Err(_) => true,
-            };
-            if better {
-                return Ok(alt);
-            }
+            return Ok(alt);
         }
     }
     primary
@@ -376,6 +414,9 @@ async fn fetch_once(
         .danger_accept_invalid_certs(opts.allow_insecure)
         .timeout(Duration::from_secs(20))
         .redirect(policy);
+    if !is_local_or_private_url(parsed) {
+        builder = builder.dns_resolver(std::sync::Arc::new(SafeDnsResolver));
+    }
     if matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1" | "[::1]")) {
         builder = builder.no_proxy();
     }
@@ -749,9 +790,14 @@ mod tests {
         for ssrf in [
             "https://127.0.0.1/secret",
             "https://10.0.0.1/secret",
+            "https://100.64.0.1/secret",
             "https://169.254.169.254/latest/meta-data/",
             "https://192.168.1.1/admin",
+            "https://198.18.0.1/secret",
+            "https://0.0.0.0/secret",
             "https://[::1]/secret",
+            "https://[::127.0.0.1]/secret",
+            "https://[fec0::1]/secret",
             "https://localhost/secret",
             "https://[::ffff:127.0.0.1]/secret",
         ] {
@@ -798,5 +844,82 @@ mod tests {
             .unwrap_err();
         let _ = server.await;
         assert!(err.contains("maximum allowed size"), "unexpected err: {}", err);
+    }
+
+    #[test]
+    fn resolve_user_agent_supports_client_presets_and_falls_back_from_browsers() {
+        let mut tun = TunnelSettings::default();
+        for preset in [
+            "default",
+            "chrome",
+            "safari_macos",
+            "safari_ios",
+            "firefox_windows",
+            "chrome_android",
+            "unknown",
+        ] {
+            tun.user_agent_preset = preset.into();
+            assert_eq!(resolve_user_agent(&tun), DEFAULT_USER_AGENT, "preset: {}", preset);
+        }
+
+        tun.user_agent_preset = "happ".into();
+        assert_eq!(resolve_user_agent(&tun), "Happ/1.0");
+
+        tun.user_agent_preset = "incy".into();
+        assert_eq!(resolve_user_agent(&tun), "INCY/1.0");
+
+        tun.user_agent_preset = " HAPP ".into();
+        assert_eq!(resolve_user_agent(&tun), "Happ/1.0");
+
+        tun.user_agent_preset = "custom".into();
+        tun.custom_user_agent = "  MyClient/2.0  ".into();
+        assert_eq!(resolve_user_agent(&tun), "MyClient/2.0");
+
+        tun.custom_user_agent = "   ".into();
+        assert_eq!(resolve_user_agent(&tun), DEFAULT_USER_AGENT);
+    }
+
+    #[test]
+    fn sanitizes_external_subscription_urls() {
+        assert_eq!(
+            sanitize_external_http_url("https://example.com/help").as_deref(),
+            Some("https://example.com/help")
+        );
+        assert_eq!(
+            sanitize_external_http_url("http://example.com/info").as_deref(),
+            Some("http://example.com/info")
+        );
+        assert!(sanitize_external_http_url("javascript:alert(1)").is_none());
+        assert!(sanitize_external_http_url("file:///etc/passwd").is_none());
+        assert!(sanitize_external_http_url("data:text/html,<script>").is_none());
+    }
+
+    #[tokio::test]
+    async fn fetch_makes_single_request_when_primary_succeeds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let body = "vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443?security=tls&sni=example.com#Node\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        let res = fetch_subscription(&format!("http://127.0.0.1:{}/sub", port), "single").await;
+        server.abort();
+        assert!(res.is_ok());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

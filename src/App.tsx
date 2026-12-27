@@ -5,6 +5,7 @@ import { AddConfigModal } from "./components/AddConfigModal";
 import { ConfigPreviewModal } from "./components/ConfigPreviewModal";
 import { EditSubscriptionModal } from "./components/EditSubscriptionModal";
 import { FluidBackdrop } from "./components/FluidBackdrop";
+import { KillSwitchBanner } from "./components/KillSwitchBanner";
 import { LogsPanel } from "./components/LogsPanel";
 import { RoutingView } from "./components/RoutingView";
 import { ServersView } from "./components/ServersView";
@@ -100,7 +101,7 @@ export default function App() {
     const applyScale = (next: number) => {
       const clamped = Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(next / STEP_SCALE) * STEP_SCALE));
       if (clamped === uiScale) return;
-      void updateSettings({ interface: { ...iface, ui_scale: clamped } });
+      void updateSettings({ interface: { ui_scale: clamped } });
     };
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
@@ -140,6 +141,7 @@ export default function App() {
 
           <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
             <TitleBar />
+            <KillSwitchBanner />
 
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <Sidebar />

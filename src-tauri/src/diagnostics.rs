@@ -2,11 +2,55 @@
 //! Routes requests through the active VPN proxy (HTTP or SOCKS5 via local relay), TUN interface, or direct.
 
 use crate::pinger::{self, ProxyPingTarget};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+const MAX_IP_RESPONSE_BYTES: usize = 8 * 1024;
+const MAX_GEO_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_DNS_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_BODY_HINT_BYTES: usize = 1024;
+
+async fn read_bounded_bytes(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let content_len = resp.content_length();
+    if let Some(len) = content_len {
+        if len > max_bytes as u64 {
+            return Err("Response exceeds maximum allowed size".into());
+        }
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::with_capacity(content_len.unwrap_or(0).min(max_bytes as u64) as usize);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("Response exceeded maximum allowed size".into());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn truncate_utf8_lossy(bytes: &[u8], max_bytes: usize) -> String {
+    let slice = &bytes[..bytes.len().min(max_bytes)];
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+async fn read_bounded_prefix_lossy(resp: reqwest::Response, max_bytes: usize) -> Option<String> {
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::with_capacity(max_bytes);
+    while buf.len() < max_bytes {
+        let Some(Ok(chunk)) = stream.next().await else {
+            break;
+        };
+        let remaining = max_bytes - buf.len();
+        buf.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    Some(truncate_utf8_lossy(&buf, max_bytes))
+}
 
 const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -70,24 +114,46 @@ struct DiagnosticsTransport {
     client: reqwest::Client,
     route_kind: String,
     route_detail: String,
-    relay_handle: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl Drop for DiagnosticsTransport {
-    fn drop(&mut self) {
-        if let Some(h) = self.relay_handle.take() {
-            h.abort();
-        }
-    }
+    _relay_handle: Option<pinger::RelayHandle>,
 }
 
 impl DiagnosticsTransport {
-    async fn build(target: Option<ProxyPingTarget>) -> Result<Self, String> {
-        let mut relay_handle: Option<tokio::task::JoinHandle<()>> = None;
+    async fn build(
+        target: Option<ProxyPingTarget>,
+        strict_ssrf_url: Option<url::Url>,
+    ) -> Result<Self, String> {
+        let mut _relay_handle: Option<pinger::RelayHandle> = None;
+        let uses_local_proxy = matches!(
+            target,
+            Some(ProxyPingTarget::Http { .. } | ProxyPingTarget::Socks { .. })
+        );
+        let redirect_policy = if let Some(initial) = strict_ssrf_url {
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 5 {
+                    return attempt.error("Too many redirects");
+                }
+                if crate::subscription::is_local_or_private_url(attempt.url()) {
+                    return attempt.error("Blocked redirect to private or loopback address");
+                }
+                match crate::subscription::validate_redirect_target(
+                    &initial,
+                    attempt.previous(),
+                    attempt.url(),
+                ) {
+                    Ok(()) => attempt.follow(),
+                    Err(msg) => attempt.error(msg),
+                }
+            })
+        } else {
+            reqwest::redirect::Policy::limited(5)
+        };
         let mut builder = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .user_agent(BROWSER_UA)
-            .redirect(reqwest::redirect::Policy::limited(5));
+            .redirect(redirect_policy);
+        if !uses_local_proxy {
+            builder = builder.dns_resolver(Arc::new(crate::subscription::SafeDnsResolver));
+        }
 
         let (route_kind, route_detail) = match target {
             Some(ProxyPingTarget::Http { port, auth }) => {
@@ -100,17 +166,12 @@ impl DiagnosticsTransport {
                 ("http_proxy".to_string(), format!("127.0.0.1:{}", port))
             }
             Some(ProxyPingTarget::Socks { port, auth }) => {
-                let (relay_port, handle) = pinger::spawn_http_to_socks5_relay(port, auth).await?;
-                relay_handle = Some(handle);
-                let proxy = match reqwest::Proxy::all(format!("http://127.0.0.1:{}", relay_port)) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        if let Some(h) = relay_handle.take() {
-                            h.abort();
-                        }
-                        return Err(e.to_string());
-                    }
-                };
+                let (relay_port, relay_token, handle) =
+                    pinger::spawn_http_to_socks5_relay(port, auth).await?;
+                _relay_handle = Some(handle);
+                let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{}", relay_port))
+                    .map_err(|e| e.to_string())?
+                    .basic_auth("prism", &relay_token);
                 builder = builder.proxy(proxy);
                 ("socks5_proxy".to_string(), format!("127.0.0.1:{}", port))
             }
@@ -124,21 +185,13 @@ impl DiagnosticsTransport {
             }
         };
 
-        let client = match builder.build() {
-            Ok(c) => c,
-            Err(e) => {
-                if let Some(h) = relay_handle.take() {
-                    h.abort();
-                }
-                return Err(e.to_string());
-            }
-        };
+        let client = builder.build().map_err(|e| e.to_string())?;
 
         Ok(Self {
             client,
             route_kind,
             route_detail,
-            relay_handle,
+            _relay_handle,
         })
     }
 }
@@ -224,11 +277,13 @@ async fn fetch_ip_only(
 ) -> Option<String> {
     if let Ok(resp) = client.get(json_url).send().await {
         if resp.status().is_success() {
-            if let Ok(val) = resp.json::<Value>().await {
-                if let Some(ip_str) = val.get("ip").and_then(|v| v.as_str()).map(str::trim) {
-                    if let Ok(parsed) = ip_str.parse::<IpAddr>() {
-                        if parsed.is_ipv6() == want_v6 {
-                            return Some(ip_str.to_string());
+            if let Ok(bytes) = read_bounded_bytes(resp, MAX_IP_RESPONSE_BYTES).await {
+                if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(ip_str) = val.get("ip").and_then(|v| v.as_str()).map(str::trim) {
+                        if let Ok(parsed) = ip_str.parse::<IpAddr>() {
+                            if parsed.is_ipv6() == want_v6 {
+                                return Some(ip_str.to_string());
+                            }
                         }
                     }
                 }
@@ -238,7 +293,8 @@ async fn fetch_ip_only(
 
     if let Ok(resp) = client.get(plain_url).send().await {
         if resp.status().is_success() {
-            if let Ok(text) = resp.text().await {
+            if let Ok(bytes) = read_bounded_bytes(resp, MAX_IP_RESPONSE_BYTES).await {
+                let text = String::from_utf8_lossy(&bytes);
                 let ip_str = text.trim();
                 if let Ok(parsed) = ip_str.parse::<IpAddr>() {
                     if parsed.is_ipv6() == want_v6 {
@@ -256,7 +312,8 @@ async fn fetch_geo_details(client: &reqwest::Client) -> Result<(Option<String>, 
     // Primary: ipwho.is
     if let Ok(resp) = client.get("https://ipwho.is/").send().await {
         if resp.status().is_success() {
-            if let Ok(v) = resp.json::<Value>().await {
+            if let Ok(bytes) = read_bounded_bytes(resp, MAX_GEO_RESPONSE_BYTES).await {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                 let success = v.get("success").and_then(|b| b.as_bool()).unwrap_or(true);
                 if success {
                     let ip = non_empty(v.get("ip").and_then(|x| x.as_str()));
@@ -282,6 +339,7 @@ async fn fetch_geo_details(client: &reqwest::Client) -> Result<(Option<String>, 
                         },
                     ));
                 }
+                }
             }
         }
     }
@@ -289,7 +347,8 @@ async fn fetch_geo_details(client: &reqwest::Client) -> Result<(Option<String>, 
     // Fallback 1: ipinfo.io
     if let Ok(resp) = client.get("https://ipinfo.io/json").send().await {
         if resp.status().is_success() {
-            if let Ok(v) = resp.json::<Value>().await {
+            if let Ok(bytes) = read_bounded_bytes(resp, MAX_GEO_RESPONSE_BYTES).await {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                 let ip = non_empty(v.get("ip").and_then(|x| x.as_str()));
                 let org_raw = non_empty(v.get("org").and_then(|x| x.as_str()));
                 let (asn, isp) = match org_raw {
@@ -311,6 +370,7 @@ async fn fetch_geo_details(client: &reqwest::Client) -> Result<(Option<String>, 
                         ..Default::default()
                     },
                 ));
+                }
             }
         }
     }
@@ -318,21 +378,23 @@ async fn fetch_geo_details(client: &reqwest::Client) -> Result<(Option<String>, 
     // Fallback 2: ifconfig.co
     if let Ok(resp) = client.get("https://ifconfig.co/json").send().await {
         if resp.status().is_success() {
-            if let Ok(v) = resp.json::<Value>().await {
+            if let Ok(bytes) = read_bounded_bytes(resp, MAX_GEO_RESPONSE_BYTES).await {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                 let ip = non_empty(v.get("ip").and_then(|x| x.as_str()));
                 let asn = non_empty(v.get("asn").and_then(|x| x.as_str()));
                 let isp = non_empty(v.get("asn_org").and_then(|x| x.as_str()));
-                return Ok((
-                    ip,
-                    IpGeoInfo {
-                        country: non_empty(v.get("country").and_then(|x| x.as_str())),
-                        country_code: non_empty(v.get("country_iso").and_then(|x| x.as_str())),
-                        city: non_empty(v.get("city").and_then(|x| x.as_str())),
-                        isp,
-                        asn,
-                        ..Default::default()
-                    },
-                ));
+                    return Ok((
+                        ip,
+                        IpGeoInfo {
+                            country: non_empty(v.get("country").and_then(|x| x.as_str())),
+                            country_code: non_empty(v.get("country_iso").and_then(|x| x.as_str())),
+                            city: non_empty(v.get("city").and_then(|x| x.as_str())),
+                            isp,
+                            asn,
+                            ..Default::default()
+                        },
+                    ));
+                }
             }
         }
     }
@@ -419,9 +481,10 @@ async fn probe_dns_resolvers(client: &reqwest::Client) -> Result<Vec<DnsResolver
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
-    let items: Vec<Value> = resp
-        .json()
+    let bytes = read_bounded_bytes(resp, MAX_DNS_RESPONSE_BYTES)
         .await
+        .map_err(|_| "Invalid DNS leak response".to_string())?;
+    let items: Vec<Value> = serde_json::from_slice(&bytes)
         .map_err(|_| "Invalid DNS leak response".to_string())?;
 
     let mut seen = HashSet::new();
@@ -584,6 +647,9 @@ pub fn normalize_custom_service_target(input: &str) -> Result<(String, String), 
         .host_str()
         .filter(|h| !h.is_empty() && h.contains('.'))
         .ok_or_else(|| "Enter a valid domain name".to_string())?;
+    if crate::subscription::is_local_or_private_url(&parsed) {
+        return Err("Private or loopback addresses are not allowed for service checks".into());
+    }
     Ok((host.to_string(), parsed.to_string()))
 }
 
@@ -654,10 +720,7 @@ async fn probe_single_service(
                 .max(1.0) as u32;
             let code = resp.status().as_u16();
             let body_hint = if code == 403 || code == 451 {
-                resp.text().await.ok().map(|mut t| {
-                    t.truncate(1024);
-                    t
-                })
+                read_bounded_prefix_lossy(resp, MAX_BODY_HINT_BYTES).await
             } else {
                 None
             };
@@ -703,7 +766,7 @@ pub async fn run_full_diagnostics(
     target: Option<ProxyPingTarget>,
     vpn_connected: bool,
 ) -> Result<NetworkDiagnosticsReport, String> {
-    let transport = DiagnosticsTransport::build(target).await?;
+    let transport = DiagnosticsTransport::build(target, None).await?;
     let (ip_geo, dns_res, services) = tokio::join!(
         fetch_ip_geo(&transport.client),
         probe_dns_resolvers(&transport.client),
@@ -751,7 +814,10 @@ pub async fn check_services(
         None => None,
     };
 
-    let transport = DiagnosticsTransport::build(target).await?;
+    let strict_url = custom
+        .as_ref()
+        .and_then(|(_, u)| url::Url::parse(u).ok());
+    let transport = DiagnosticsTransport::build(target, strict_url).await?;
     if let Some((host, url)) = custom {
         let item = probe_single_service(&transport.client, "custom".into(), host, url, false, false).await;
         Ok(vec![item])
@@ -778,6 +844,28 @@ mod tests {
         assert!(normalize_custom_service_target("file:///etc/passwd").is_err());
         assert!(normalize_custom_service_target("ftp://example.com").is_err());
         assert!(normalize_custom_service_target("localhost").is_err());
+        for ssrf in [
+            "http://127.0.0.1/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.1/",
+            "http://192.168.1.1/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(
+                normalize_custom_service_target(ssrf).is_err(),
+                "expected SSRF target rejected: {}",
+                ssrf
+            );
+        }
+    }
+
+    #[test]
+    fn truncate_utf8_lossy_never_panics_on_cyrillic_boundary() {
+        let s = "я".repeat(600);
+        let odd = format!("a{}", s);
+        let out = truncate_utf8_lossy(odd.as_bytes(), MAX_BODY_HINT_BYTES);
+        assert!(!out.is_empty());
+        assert!(out.len() <= MAX_BODY_HINT_BYTES + 3);
     }
 
     #[test]

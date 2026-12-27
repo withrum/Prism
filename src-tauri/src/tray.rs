@@ -205,6 +205,48 @@ pub fn build_tray_menu(app: &AppHandle, snapshot: &AppStateSnapshot) -> tauri::R
     )
     .checked(snapshot.settings.routing_enabled)
     .build(app)?;
+    let ks = &snapshot.kill_switch;
+    let ks_status_item = if ks.mode != KillSwitchMode::Off || ks.armed {
+        let label = if ks.blocking_traffic {
+            if ru {
+                "Kill Switch • Трафик заблокирован"
+            } else {
+                "Kill Switch • Blocking Traffic"
+            }
+        } else if ks.armed {
+            if ru {
+                "Kill Switch • Активен"
+            } else {
+                "Kill Switch • Active"
+            }
+        } else if ru {
+            "Kill Switch • Режим сессии"
+        } else {
+            "Kill Switch • Session Ready"
+        };
+        Some(
+            MenuItemBuilder::with_id("tray_ks_status", label)
+                .enabled(false)
+                .build(app)?,
+        )
+    } else {
+        None
+    };
+    let ks_disable_item = if ks.armed {
+        Some(
+            MenuItemBuilder::with_id(
+                "tray_disable_killswitch",
+                if ru {
+                    "Отключить Kill Switch"
+                } else {
+                    "Disable Kill Switch"
+                },
+            )
+            .build(app)?,
+        )
+    } else {
+        None
+    };
     let show_item = MenuItemBuilder::with_id(
         "tray_show_window",
         if ru { "Показать окно" } else { "Show Window" },
@@ -216,15 +258,23 @@ pub fn build_tray_menu(app: &AppHandle, snapshot: &AppStateSnapshot) -> tauri::R
     )
     .build(app)?;
 
-    MenuBuilder::new(app)
+    let mut builder = MenuBuilder::new(app)
         .item(&privacy_item)
-        .item(&status_item)
+        .item(&status_item);
+    if let Some(ref item) = ks_status_item {
+        builder = builder.item(item);
+    }
+    builder = builder
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&toggle_item)
         .item(&server_submenu)
         .item(&mode_submenu)
         .item(&import_item)
-        .item(&routing_item)
+        .item(&routing_item);
+    if let Some(ref item) = ks_disable_item {
+        builder = builder.item(item);
+    }
+    builder
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&show_item)
         .item(&quit_item)
@@ -290,6 +340,11 @@ fn handle_menu_event(app: AppHandle, id: String) {
             }
             "tray_import_clipboard" => {
                 if let Err(e) = commands::import_clipboard_internal(&app).await {
+                    commands::emit_toast(&app, "error", &e);
+                }
+            }
+            "tray_disable_killswitch" => {
+                if let Err(e) = commands::disable_kill_switch_internal(&app).await {
                     commands::emit_toast(&app, "error", &e);
                 }
             }

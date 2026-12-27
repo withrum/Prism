@@ -1,6 +1,10 @@
 //! Atomic, mutex-serialized persistence for `state.json` and core PID tracking (`core.pid`).
 
-use crate::models::{InboundAuthMode, PersistedState, ProtocolConfig, ProtocolKind, RoutingProfile};
+use crate::models::{
+    KillSwitchMode, PersistedState, ProtocolConfig, ProtocolKind, RoutingProfile,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,10 +12,52 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("refusing to use symlink directory: {}", path.display()),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("path exists and is not a directory: {}", path.display()),
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if meta.uid() != unsafe { libc::geteuid() } {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("directory is owned by another user: {}", path.display()),
+                    ));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(path)?;
+        }
+        Err(e) => return Err(e),
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to chmod non-directory or symlink: {}", path.display()),
+            ));
+        }
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("directory is owned by another user: {}", path.display()),
+            ));
+        }
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
@@ -20,10 +66,25 @@ pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
 pub fn tighten_file_permissions(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if path.exists() {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to chmod symlink or non-regular file: {}", path.display()),
+            ));
         }
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("file is owned by another user: {}", path.display()),
+            ));
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -31,23 +92,30 @@ pub fn tighten_file_permissions(path: &Path) -> std::io::Result<()> {
 }
 
 pub fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("refusing to write through symlink: {}", path.display()),
+            ));
+        }
+    }
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut f = opts.open(path)?;
-    f.write_all(data)?;
-    f.flush()?;
-    f.sync_all()?;
-    drop(f);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
+    f.write_all(data)?;
+    f.flush()?;
+    f.sync_all()?;
     Ok(())
 }
 
@@ -64,6 +132,149 @@ pub fn state_path(data_dir: &Path) -> PathBuf {
 
 pub fn pid_path(data_dir: &Path) -> PathBuf {
     data_dir.join("core.pid")
+}
+
+pub fn killswitch_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("killswitch.json")
+}
+
+#[cfg(target_os = "linux")]
+pub fn linux_home_from_passwd() -> Option<PathBuf> {
+    let mut buf_size: usize = 1024;
+    loop {
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut buf = vec![0u8; buf_size];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::geteuid(),
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == 0 {
+            if result.is_null() {
+                return None;
+            }
+            let dir_ptr = unsafe { (*result).pw_dir };
+            if dir_ptr.is_null() {
+                return None;
+            }
+            let dir = unsafe { std::ffi::CStr::from_ptr(dir_ptr) }
+                .to_string_lossy()
+                .into_owned();
+            if dir.is_empty() {
+                return None;
+            }
+            return Some(PathBuf::from(dir));
+        }
+        if rc == libc::ERANGE && buf_size < 65536 {
+            buf_size = (buf_size * 2).min(65536);
+            continue;
+        }
+        return None;
+    }
+}
+
+/// Match Tauri's `app_data_dir()` for identifier `dev.prism.vpn` when running headless CLI flags.
+pub fn resolve_default_data_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+            return PathBuf::from(xdg).join("dev.prism.vpn");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
+            return PathBuf::from(home).join(".local/share/dev.prism.vpn");
+        }
+        if let Some(home) = linux_home_from_passwd() {
+            return home.join(".local/share/dev.prism.vpn");
+        }
+        return std::env::temp_dir().join(format!("prism-vpn-{}", unsafe { libc::geteuid() }));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|s| !s.is_empty()) {
+            return PathBuf::from(appdata).join("dev.prism.vpn");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|s| !s.is_empty()) {
+            return PathBuf::from(home).join("Library/Application Support/dev.prism.vpn");
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::env::temp_dir().join("prism-vpn")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct KillSwitchDiskState {
+    pub armed: bool,
+    pub armed_mode: KillSwitchMode,
+    pub allow_lan: bool,
+    pub allow_ipv6_link_local: bool,
+    pub persist_on_reboot: bool,
+    pub prism_pid: Option<u32>,
+    pub armed_at: Option<i64>,
+    #[serde(default)]
+    pub server_ip_cache: HashMap<String, Vec<String>>,
+}
+
+impl Default for KillSwitchDiskState {
+    fn default() -> Self {
+        KillSwitchDiskState {
+            armed: false,
+            armed_mode: KillSwitchMode::Off,
+            allow_lan: true,
+            allow_ipv6_link_local: true,
+            persist_on_reboot: true,
+            prism_pid: None,
+            armed_at: None,
+            server_ip_cache: HashMap::new(),
+        }
+    }
+}
+
+pub fn load_killswitch_state(data_dir: &Path) -> KillSwitchDiskState {
+    let path = killswitch_state_path(data_dir);
+    if path.is_file() {
+        let _ = tighten_file_permissions(&path);
+    }
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<KillSwitchDiskState>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_killswitch_state(data_dir: &Path, state: &KillSwitchDiskState) -> Result<(), String> {
+    let _guard = write_lock().lock().unwrap_or_else(|e| e.into_inner());
+    ensure_private_dir(data_dir).map_err(|e| format!("create data dir: {}", e))?;
+    let path = killswitch_state_path(data_dir);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = data_dir.join(format!("killswitch.json.{}.{}.tmp", std::process::id(), seq));
+    let json =
+        serde_json::to_vec_pretty(state).map_err(|e| format!("serialize killswitch state: {}", e))?;
+    if let Err(e) = write_private_file(&tmp, &json) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write temp killswitch state: {}", e));
+    }
+    if let Err(e) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("commit killswitch.json: {}", e));
+    }
+    Ok(())
+}
+
+pub fn clear_killswitch_armed(data_dir: &Path) -> Result<(), String> {
+    let mut disk = load_killswitch_state(data_dir);
+    disk.armed = false;
+    disk.armed_mode = KillSwitchMode::Off;
+    disk.prism_pid = None;
+    disk.armed_at = None;
+    save_killswitch_state(data_dir, &disk)
 }
 
 pub fn load_state(data_dir: &Path) -> PersistedState {
@@ -126,32 +337,7 @@ fn ensure_defaults(state: &mut PersistedState) {
         state.settings.interface.language = "en".into();
     }
     state.settings.tunnel.sanitize();
-    if state.settings.tunnel.allow_lan {
-        for (mode, user, pass) in [
-            (
-                &mut state.settings.tunnel.socks.auth_mode,
-                &mut state.settings.tunnel.socks.username,
-                &mut state.settings.tunnel.socks.password,
-            ),
-            (
-                &mut state.settings.tunnel.http.auth_mode,
-                &mut state.settings.tunnel.http.username,
-                &mut state.settings.tunnel.http.password,
-            ),
-        ] {
-            if *mode == InboundAuthMode::None || (*mode == InboundAuthMode::Custom && (user.trim().is_empty() || pass.trim().is_empty())) {
-                *mode = InboundAuthMode::Auto;
-            }
-            if *mode == InboundAuthMode::Auto {
-                if user.trim().is_empty() {
-                    *user = "prism".into();
-                }
-                if pass.trim().is_empty() {
-                    *pass = uuid::Uuid::new_v4().simple().to_string()[..16].to_string();
-                }
-            }
-        }
-    }
+    state.settings.tunnel.enforce_lan_auth();
     // Auto-repair legacy Hysteria2 JSON nodes stored with empty auth before `hysteriaSettings.auth` parsing existed.
     for server in &mut state.servers {
         if server.protocol != ProtocolKind::Hysteria2
@@ -178,6 +364,14 @@ fn ensure_defaults(state: &mut PersistedState) {
             }
         }
     }
+    // Deduplicate identical raw_uri copies of Xray JSON nodes after legacy repair finishes.
+    for server in &mut state.servers {
+        if let Some(ref raw_json) = server.raw_json {
+            if !server.raw_uri.is_empty() && server.raw_uri == *raw_json {
+                server.raw_uri.clear();
+            }
+        }
+    }
 }
 
 pub fn save_state(data_dir: &Path, state: &PersistedState) -> Result<(), String> {
@@ -196,11 +390,6 @@ pub fn save_state(data_dir: &Path, state: &PersistedState) -> Result<(), String>
     if let Err(e) = write_private_file(&tmp, &json) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("write temp state: {}", e));
-    }
-
-    #[cfg(target_os = "windows")]
-    if path.exists() {
-        let _ = fs::remove_file(&path);
     }
 
     if let Err(e) = fs::rename(&tmp, &path) {
@@ -380,6 +569,69 @@ mod tests {
         let _ = load_state(&dir);
         assert_eq!(fs::metadata(state_path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinks_in_private_storage_helpers() {
+        let dir = std::env::temp_dir().join(format!("prism-symlink-storage-{}", uuid::Uuid::new_v4()));
+        let target_dir = dir.join("real-dir");
+        let target_file = dir.join("real-file");
+        let link_dir = dir.join("link-dir");
+        let link_file = dir.join("link-file");
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(&target_file, b"original").unwrap();
+        std::os::unix::fs::symlink(&target_dir, &link_dir).unwrap();
+        std::os::unix::fs::symlink(&target_file, &link_file).unwrap();
+
+        assert!(ensure_private_dir(&link_dir).is_err());
+        assert!(tighten_file_permissions(&link_file).is_err());
+        assert!(write_private_file(&link_file, b"overwritten").is_err());
+        assert_eq!(fs::read(&target_file).unwrap(), b"original");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_browser_user_agent_presets_migrate_to_default() {
+        let dir = std::env::temp_dir().join(format!("prism-storage-ua-{}", uuid::Uuid::new_v4()));
+        for legacy in [
+            "chrome",
+            "safari_macos",
+            "safari_ios",
+            "firefox_windows",
+            "chrome_android",
+            "unknown",
+        ] {
+            let mut s = PersistedState::default();
+            s.settings.tunnel.user_agent_preset = legacy.into();
+            save_state(&dir, &s).unwrap();
+            let loaded = load_state(&dir);
+            assert_eq!(
+                loaded.settings.tunnel.user_agent_preset, "default",
+                "expected legacy preset '{}' to reset to 'default'",
+                legacy
+            );
+        }
+
+        for (input, expected) in [
+            ("default", "default"),
+            ("happ", "happ"),
+            ("incy", "incy"),
+            ("custom", "custom"),
+            (" HAPP ", "happ"),
+        ] {
+            let mut s = PersistedState::default();
+            s.settings.tunnel.user_agent_preset = input.into();
+            save_state(&dir, &s).unwrap();
+            let loaded = load_state(&dir);
+            assert_eq!(
+                loaded.settings.tunnel.user_agent_preset, expected,
+                "input '{}' should normalize to '{}'",
+                input, expected
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

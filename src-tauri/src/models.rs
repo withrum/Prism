@@ -195,6 +195,77 @@ impl Default for PingDisplayMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KillSwitchMode {
+    Off,
+    Session,
+    AlwaysOn,
+}
+
+impl Default for KillSwitchMode {
+    fn default() -> Self {
+        KillSwitchMode::Off
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct KillSwitchSettings {
+    pub mode: KillSwitchMode,
+    #[serde(default = "default_true")]
+    pub allow_lan: bool,
+    #[serde(default = "default_true")]
+    pub allow_ipv6_link_local: bool,
+    #[serde(default = "default_true")]
+    pub persist_on_reboot: bool,
+}
+
+impl Default for KillSwitchSettings {
+    fn default() -> Self {
+        KillSwitchSettings {
+            mode: KillSwitchMode::Off,
+            allow_lan: true,
+            allow_ipv6_link_local: true,
+            persist_on_reboot: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct KillSwitchStatus {
+    pub mode: KillSwitchMode,
+    pub armed: bool,
+    pub armed_mode: Option<KillSwitchMode>,
+    pub blocking_traffic: bool,
+    pub recovered_from_crash: bool,
+    pub has_privilege: bool,
+    pub backend_name: String,
+    pub error: Option<String>,
+}
+
+impl Default for KillSwitchStatus {
+    fn default() -> Self {
+        KillSwitchStatus {
+            mode: KillSwitchMode::Off,
+            armed: false,
+            armed_mode: None,
+            blocking_traffic: false,
+            recovered_from_crash: false,
+            has_privilege: false,
+            backend_name: if cfg!(target_os = "linux") {
+                "nftables".into()
+            } else if cfg!(target_os = "windows") {
+                "wfp".into()
+            } else {
+                "unsupported".into()
+            },
+            error: None,
+        }
+    }
+}
+
 // ───────────────────────────── protocol configs ─────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -916,7 +987,7 @@ impl Default for MultiplexerSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TunnelSettings {
-    /// `default` | `chrome` | `happ` | `incy` | `custom`
+    /// `default` | `happ` | `incy` | `custom`
     pub user_agent_preset: String,
     pub custom_user_agent: String,
     pub enable_fragmentation: bool,
@@ -930,10 +1001,62 @@ pub struct TunnelSettings {
     pub allow_lan: bool,
     pub socks: SocksInboundSettings,
     pub http: HttpInboundSettings,
+    #[serde(default)]
+    pub kill_switch: KillSwitchSettings,
+}
+
+pub fn generate_inbound_password() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 impl TunnelSettings {
+    /// Ensures LAN-exposed SOCKS/HTTP inbounds always require non-empty credentials.
+    /// Returns `true` if any field was updated.
+    pub fn enforce_lan_auth(&mut self) -> bool {
+        if !self.allow_lan {
+            return false;
+        }
+        let mut changed = false;
+        for (mode, user, pass) in [
+            (
+                &mut self.socks.auth_mode,
+                &mut self.socks.username,
+                &mut self.socks.password,
+            ),
+            (
+                &mut self.http.auth_mode,
+                &mut self.http.username,
+                &mut self.http.password,
+            ),
+        ] {
+            if *mode == InboundAuthMode::None
+                || (*mode == InboundAuthMode::Custom
+                    && (user.trim().is_empty() || pass.trim().is_empty()))
+            {
+                *mode = InboundAuthMode::Auto;
+                changed = true;
+            }
+            if *mode == InboundAuthMode::Auto {
+                if user.trim().is_empty() {
+                    *user = "prism".into();
+                    changed = true;
+                }
+                if pass.trim().is_empty() {
+                    *pass = generate_inbound_password();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn sanitize(&mut self) {
+        let ua_preset = self.user_agent_preset.trim().to_ascii_lowercase();
+        self.user_agent_preset = match ua_preset.as_str() {
+            "default" | "happ" | "incy" | "custom" => ua_preset,
+            _ => "default".into(),
+        };
+
         let pkts = self.fragmentation.packets.trim().to_string();
         if !is_valid_fragment_packets(&pkts) {
             self.fragmentation.packets = default_frag_packets();
@@ -1017,6 +1140,7 @@ impl Default for TunnelSettings {
             allow_lan: false,
             socks: SocksInboundSettings::default(),
             http: HttpInboundSettings::default(),
+            kill_switch: KillSwitchSettings::default(),
         }
     }
 }
@@ -1123,6 +1247,32 @@ pub struct AppSettings {
     pub tunnel: TunnelSettings,
     pub advanced: AdvancedSettings,
     pub ping: PingSettings,
+}
+
+impl AppSettings {
+    pub fn effective_socks_port(&self) -> u16 {
+        if self.tunnel.socks.port >= 1024 {
+            self.tunnel.socks.port
+        } else {
+            self.mixed_port
+        }
+    }
+
+    pub fn effective_http_port(&self) -> u16 {
+        if self.tunnel.http.port >= 1024 {
+            self.tunnel.http.port
+        } else {
+            self.http_port
+        }
+    }
+
+    pub fn effective_listen_addr(&self) -> &'static str {
+        if self.tunnel.allow_lan {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }
+    }
 }
 
 impl Default for AppSettings {
@@ -1330,6 +1480,8 @@ pub struct LinuxPrivilegeStatus {
     pub is_root: bool,
     pub polkit_rule_installed: bool,
     pub polkit_rule_path: String,
+    pub killswitch_helper_installed: bool,
+    pub nft_available: bool,
     pub all_cores_have_caps: bool,
     pub cores_missing_caps: Vec<CoreBackend>,
     pub summary: String,
@@ -1342,6 +1494,7 @@ pub struct AppStateSnapshot {
     pub routing_profiles: Vec<RoutingProfile>,
     pub settings: AppSettings,
     pub connection: ConnectionInfo,
+    pub kill_switch: KillSwitchStatus,
     pub cores: Vec<CoreBinaryInfo>,
     pub linux_privileges: LinuxPrivilegeStatus,
     pub device_identity: DeviceIdentityInfo,

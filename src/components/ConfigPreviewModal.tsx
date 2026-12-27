@@ -1,7 +1,9 @@
-import { useEffect, useId, useState } from "react";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, Copy, Eye, EyeOff, Info, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { copyTextSafe } from "../lib/clipboard";
+import { formatBackendMessage } from "../lib/errors";
+import { formatConfigPreviewText, redactProxyUrlsAndSecrets } from "../lib/format";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
 import type { GeneratedConfigPreview } from "../types/prism";
@@ -19,29 +21,46 @@ export function ConfigPreviewModal() {
   const [preview, setPreview] = useState<GeneratedConfigPreview | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
-    if (!open) return;
+    const reqId = ++reqIdRef.current;
+    if (!open) {
+      setPreview(null);
+      setErr(null);
+      setRevealed(false);
+      return;
+    }
     setPreview(null);
     setErr(null);
     setRevealed(false);
     api
       .previewCoreConfig(serverId)
-      .then(setPreview)
-      .catch((e) => setErr(String(e)));
+      .then((res) => {
+        if (reqId !== reqIdRef.current) return;
+        setPreview(res);
+      })
+      .catch((e) => {
+        if (reqId !== reqIdRef.current) return;
+        setErr(String(e));
+      });
+    return () => {
+      if (reqId === reqIdRef.current) {
+        reqIdRef.current += 1;
+      }
+    };
   }, [open, serverId, privacy]);
 
-  const copy = async () => {
-    if (!preview) return;
-    const text = preview.primary_config.replace(
-      /([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/gi,
-      "$1***$3",
-    );
-    await writeText(text);
-    pushToast("success", t.configModal.copied);
-  };
-
   const masked = privacy && !revealed;
+
+  const copy = async () => {
+    if (!preview || masked) return;
+    const combined = formatConfigPreviewText(preview, t.logs.pairedConfig);
+    const text = redactProxyUrlsAndSecrets(combined, privacy);
+    const res = await copyTextSafe(text);
+    if (res.ok) pushToast("success", t.configModal.copied);
+    else pushToast("error", t.errors.clipboardWriteFailed);
+  };
 
   return (
     <ModalDialog
@@ -75,8 +94,9 @@ export function ConfigPreviewModal() {
           )}
           <button
             type="button"
-            onClick={copy}
-            disabled={!preview}
+            onClick={() => void copy()}
+            disabled={!preview || masked}
+            title={masked ? t.logs.privacyHiddenHint : t.configModal.copy}
             className="hit-target inline-flex items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-medium text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-40"
           >
             <Copy className="h-3.5 w-3.5" />
@@ -96,7 +116,7 @@ export function ConfigPreviewModal() {
       {preview?.auto_fallback_reason && (
         <div className="badge-info flex shrink-0 items-start gap-2 rounded-row px-3.5 py-2 text-[0.6875rem]">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{preview.auto_fallback_reason}</span>
+          <span>{formatBackendMessage(preview.auto_fallback_reason, t)}</span>
         </div>
       )}
 
@@ -113,16 +133,15 @@ export function ConfigPreviewModal() {
 
       <div className="relative min-h-0 flex-1 overflow-hidden rounded-row">
         <pre
-          className={`content-pane selectable h-full overflow-auto p-4 font-mono text-[0.6875rem] leading-relaxed transition-[filter] duration-150 ${
-            masked ? "select-none blur-sm" : ""
+          aria-hidden={masked}
+          className={`content-pane h-full overflow-auto p-4 font-mono text-[0.6875rem] leading-relaxed transition-[filter] duration-150 ${
+            masked ? "pointer-events-none select-none blur-sm" : "selectable"
           }`}
         >
           {err
             ? err
             : preview
-              ? preview.secondary_config
-                ? `# ${preview.primary_name}\n${preview.primary_config}\n\n# ${t.logs.pairedConfig} ${preview.secondary_name}\n${preview.secondary_config}`
-                : preview.primary_config
+              ? formatConfigPreviewText(preview, t.logs.pairedConfig)
               : t.configModal.generating}
         </pre>
         {masked && (

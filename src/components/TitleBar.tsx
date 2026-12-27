@@ -9,6 +9,7 @@ export function TitleBar() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
+  const flushPendingMutations = usePrismStore((s) => s.flushPendingMutations);
   const { t } = useI18n();
   const [isMaximized, setIsMaximized] = useState(false);
 
@@ -149,7 +150,10 @@ export function TitleBar() {
         <motion.button
           type="button"
           whileTap={{ scale: 0.94 }}
-          onClick={() => win().close()}
+          onClick={async () => {
+            await flushPendingMutations();
+            await win().close();
+          }}
           aria-label={t.titlebar.close}
           title={t.titlebar.close}
           className="hit-target flex items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-[var(--sem-red-soft)] hover:text-[var(--sem-red-fg)]"

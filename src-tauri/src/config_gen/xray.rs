@@ -50,6 +50,122 @@ const ALLOWED_RAW_OUTBOUND_PROTOCOLS: &[&str] = &[
     "dns",
 ];
 
+const ALLOWED_RAW_STREAM_NETWORKS: &[&str] = &[
+    "tcp",
+    "raw",
+    "ws",
+    "websocket",
+    "grpc",
+    "gun",
+    "xhttp",
+    "splithttp",
+    "httpupgrade",
+    "hysteria",
+];
+
+/// Remove all keys matching `target` ASCII case-insensitively (matching Go `encoding/json`).
+/// Returns the exact-case value if present, otherwise the last matching value.
+fn remove_keys_ci(map: &mut Map<String, Value>, target: &str) -> Option<Value> {
+    let keys: Vec<String> = map
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case(target))
+        .cloned()
+        .collect();
+    let mut exact = None;
+    let mut fallback = None;
+    for k in keys {
+        if let Some(v) = map.remove(&k) {
+            if k == target {
+                exact = Some(v);
+            } else {
+                fallback = Some(v);
+            }
+        }
+    }
+    exact.or(fallback)
+}
+
+fn canonicalize_key_ci(map: &mut Map<String, Value>, canonical: &str) {
+    if let Some(val) = remove_keys_ci(map, canonical) {
+        map.insert(canonical.to_string(), val);
+    }
+}
+
+fn is_safe_raw_target_host(host: &str) -> bool {
+    let clean = host.trim().trim_matches(['[', ']']);
+    if clean.is_empty() || !crate::parser::is_valid_host(clean) {
+        return false;
+    }
+    let low = clean.to_ascii_lowercase();
+    if low == "localhost"
+        || low.ends_with(".localhost")
+        || low.ends_with(".local")
+        || is_private_or_loopback_ip(clean)
+    {
+        return false;
+    }
+    true
+}
+
+fn extract_endpoint_host(endpoint: &str) -> Option<String> {
+    let ep = endpoint.trim();
+    if ep.is_empty() {
+        return None;
+    }
+    if let Some(rest) = ep.strip_prefix('[') {
+        let (host, _) = rest.split_once(']')?;
+        Some(host.trim().to_string())
+    } else if let Some((host, port)) = ep.rsplit_once(':') {
+        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            Some(host.trim().to_string())
+        } else {
+            Some(ep.to_string())
+        }
+    } else {
+        Some(ep.to_string())
+    }
+}
+
+fn is_safe_proxy_selector_prefix(
+    prefix: &str,
+    utility_tags: &[String],
+    proxy_tags: &[String],
+) -> bool {
+    let p = prefix.trim();
+    if p.is_empty() {
+        return false;
+    }
+    if utility_tags.iter().any(|u| u.starts_with(p)) {
+        return false;
+    }
+    proxy_tags.iter().any(|t| t.starts_with(p))
+}
+
+fn outbound_target_hosts_are_safe(obj: &Map<String, Value>, proto: &str) -> bool {
+    let Some(st) = obj.get("settings").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    if proto == "wireguard" {
+        let Some(peers) = st.get("peers").and_then(|v| v.as_array()) else {
+            return false;
+        };
+        if peers.is_empty() {
+            return false;
+        }
+        return peers.iter().all(|peer| {
+            peer.get("endpoint")
+                .and_then(|e| e.as_str())
+                .and_then(extract_endpoint_host)
+                .map(|h| is_safe_raw_target_host(&h))
+                .unwrap_or(false)
+        });
+    }
+    st.get("address")
+        .and_then(|a| a.as_str())
+        .map(is_safe_raw_target_host)
+        .unwrap_or(false)
+}
+
 const RESERVED_INBOUND_TAGS: &[&str] = &[
     "tun-in",
     "socks-in",
@@ -89,6 +205,9 @@ fn sanitize_observatory_block(obs: &mut Value, warnings: &mut Vec<String>) {
     let Some(obj) = obs.as_object_mut() else {
         return;
     };
+    for key in ["probeURL", "pingConfig", "subjectSelector"] {
+        canonicalize_key_ci(obj, key);
+    }
     if let Some(val) = obj.get_mut("probeURL") {
         let rewritten = match val.as_str() {
             Some(s) => sanitize_observatory_url(s),
@@ -102,6 +221,7 @@ fn sanitize_observatory_block(obs: &mut Value, warnings: &mut Vec<String>) {
         }
     }
     if let Some(ping_cfg) = obj.get_mut("pingConfig").and_then(|v| v.as_object_mut()) {
+        canonicalize_key_ci(ping_cfg, "destination");
         if let Some(val) = ping_cfg.get_mut("destination") {
             let rewritten = match val.as_str() {
                 Some(s) => sanitize_observatory_url(s),
@@ -115,6 +235,23 @@ fn sanitize_observatory_block(obs: &mut Value, warnings: &mut Vec<String>) {
                 *val = json!(rewritten);
             }
         }
+    }
+}
+
+fn sanitize_observatory_selectors(
+    obs: &mut Value,
+    utility_tags: &[String],
+    proxy_tags: &[String],
+) {
+    let Some(obj) = obs.as_object_mut() else {
+        return;
+    };
+    if let Some(Value::Array(arr)) = obj.get_mut("subjectSelector") {
+        arr.retain(|v| {
+            v.as_str()
+                .map(|s| is_safe_proxy_selector_prefix(s, utility_tags, proxy_tags))
+                .unwrap_or(false)
+        });
     }
 }
 
@@ -391,6 +528,91 @@ fn pin_server_domain(root: &mut Map<String, Value>, outbound: &mut Value, domain
     }
 }
 
+fn stamp_xray_sockopt_mark(outbound: &mut Value, mark: u32) {
+    let Some(obj) = outbound.as_object_mut() else {
+        return;
+    };
+    let proto = obj
+        .get("protocol")
+        .and_then(|p| p.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if proto.is_empty() || matches!(proto.as_str(), "blackhole" | "dns" | "loopback") {
+        return;
+    }
+    let stream = obj
+        .entry("streamSettings")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Value::Object(ref mut st) = stream {
+        let sock = st
+            .entry("sockopt")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Value::Object(ref mut so) = sock {
+            so.insert("mark".into(), json!(mark));
+        }
+    }
+}
+
+fn strip_plus_local_scheme(addr: &str) -> String {
+    addr.replace("https+local://", "https://")
+        .replace("tls+local://", "tls://")
+        .replace("quic+local://", "quic://")
+        .replace("h3+local://", "h3://")
+}
+
+/// Under Kill Switch on Linux, `+local` and `localhost` DNS servers use `SystemDialer`,
+/// bypassing `freedom`'s `sockopt.mark`. Rewrite them to routed equivalents and return
+/// any literal IPs that need a `direct` routing rule for the DNS inbound tag.
+fn sanitize_xray_dns_for_killswitch(
+    dns: &mut Value,
+    fallback_ip: Option<&str>,
+) -> Vec<String> {
+    let mut direct_ips = Vec::new();
+    let Some(servers) = dns.get_mut("servers").and_then(|s| s.as_array_mut()) else {
+        return direct_ips;
+    };
+    for srv in servers.iter_mut() {
+        match srv {
+            Value::String(s) => {
+                if s.eq_ignore_ascii_case("localhost") {
+                    if let Some(ip) = fallback_ip {
+                        *s = ip.to_string();
+                        direct_ips.push(ip.to_string());
+                    } else {
+                        *s = "https://1.1.1.1/dns-query".into();
+                        direct_ips.push("1.1.1.1".into());
+                    }
+                } else {
+                    let clean = strip_plus_local_scheme(s);
+                    if clean != *s {
+                        *s = clean;
+                    }
+                }
+            }
+            Value::Object(map) => {
+                if let Some(Value::String(addr)) = map.get_mut("address") {
+                    if addr.eq_ignore_ascii_case("localhost") {
+                        if let Some(ip) = fallback_ip {
+                            *addr = ip.to_string();
+                            direct_ips.push(ip.to_string());
+                        } else {
+                            *addr = "https://1.1.1.1/dns-query".into();
+                            direct_ips.push("1.1.1.1".into());
+                        }
+                    } else {
+                        let clean = strip_plus_local_scheme(addr);
+                        if clean != *addr {
+                            *addr = clean;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    direct_ips
+}
+
 fn bootstrap_server_resolution(
     root: &mut Map<String, Value>,
     outbound: &mut Value,
@@ -398,6 +620,7 @@ fn bootstrap_server_resolution(
     port: u16,
     direct_ips: &mut BTreeSet<String>,
     direct_domains: &mut BTreeSet<String>,
+    opts: &CoreGenOptions,
 ) {
     let raw_addr = outbound
         .get("settings")
@@ -420,6 +643,32 @@ fn bootstrap_server_resolution(
     }
     direct_domains.insert(format!("full:{}", host));
     let has_custom_resolver = parse_server_resolver(&settings.advanced).is_some();
+    if opts.kill_switch_active {
+        if let Some(first_cached) = opts
+            .cached_server_ips
+            .iter()
+            .find(|s| is_ip(s) && !is_private_or_loopback_ip(s))
+        {
+            direct_ips.insert(first_cached.clone());
+            pin_server_domain(root, outbound, &host, first_cached);
+        } else {
+            // Still force Xray internal DNS (`UseIP`) so outbound never calls OS resolver.
+            if let Some(obj) = outbound.as_object_mut() {
+                let stream = obj
+                    .entry("streamSettings")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Value::Object(st) = stream {
+                    let sock = st
+                        .entry("sockopt")
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Value::Object(so) = sock {
+                        so.entry("domainStrategy").or_insert_with(|| json!("UseIP"));
+                    }
+                }
+            }
+        }
+        return;
+    }
     if settings.transport_mode.has_tun()
         && settings.advanced.tun_enabled
         && settings.advanced.enable_server_resolving
@@ -439,12 +688,33 @@ fn apply_custom_server_resolver(
     settings: &AppSettings,
     direct_ips: &mut BTreeSet<String>,
     direct_domains: &mut BTreeSet<String>,
-) {
-    let Some(spec) = parse_server_resolver(&settings.advanced) else {
-        return;
+    opts: &CoreGenOptions,
+) -> (Vec<String>, Vec<String>) {
+    let mut bootstrap_dns_direct_ips: Vec<String> = Vec::new();
+    let mut bootstrap_dns_direct_domains: Vec<String> = Vec::new();
+
+    let use_routed_bootstrap = opts.kill_switch_active;
+    let spec_opt = parse_server_resolver(&settings.advanced);
+    let plan_opt = if let Some(spec) = spec_opt {
+        Some((spec.ip, spec.domain.map(|d| (d.scheme, d.host, d.port, d.path))))
+    } else if opts.kill_switch_active && !direct_domains.is_empty() {
+        if opts.for_tun2proxy_paired && opts.cached_server_ips.is_empty() {
+            // Match `resolve_host_via_paired_proxy_doh` (1.1.1.1 DoH) so GeoDNS/CDN IPs agree.
+            Some(("1.1.1.1".parse().ok(), None))
+        } else {
+            let p = resolve_bootstrap_dns_for_killswitch(&settings.advanced, &opts.bootstrap_dns_ips);
+            let dom = p.domain.map(|h| (p.scheme.clone(), h, p.port, p.path.clone()));
+            Some((p.ip, dom))
+        }
+    } else {
+        None
+    };
+
+    let Some((spec_ip, spec_dom)) = plan_opt else {
+        return (bootstrap_dns_direct_ips, bootstrap_dns_direct_domains);
     };
     if direct_domains.is_empty() {
-        return;
+        return (bootstrap_dns_direct_ips, bootstrap_dns_direct_domains);
     }
     let server_domains: Vec<String> = direct_domains.iter().cloned().collect();
 
@@ -476,35 +746,38 @@ fn apply_custom_server_resolver(
         .entry("dns")
         .or_insert_with(|| json!({ "tag": "dns-query", "servers": [] }));
     let Some(dns_map) = dns_obj.as_object_mut() else {
-        return;
+        return (bootstrap_dns_direct_ips, bootstrap_dns_direct_domains);
     };
 
-    let address = match (&spec.ip, &spec.domain) {
-        (Some(ip), Some(dom)) => {
+    let local_suffix = if use_routed_bootstrap { "" } else { "+local" };
+    let address = match (spec_ip, spec_dom) {
+        (Some(ip), Some((scheme, host, port, path))) => {
             let ip_str = ip.to_string();
             if !is_private_or_loopback_ip(&ip_str) {
                 direct_ips.insert(ip_str.clone());
             }
+            bootstrap_dns_direct_ips.push(ip_str.clone());
             let hosts = dns_map
                 .entry("hosts")
                 .or_insert_with(|| Value::Object(Map::new()));
             if let Value::Object(h) = hosts {
-                h.insert(dom.host.clone(), json!(ip_str));
+                h.insert(host.clone(), json!(ip_str));
             }
-            let host_fmt = if dom.host.contains(':') {
-                format!("[{}]", dom.host)
+            let host_fmt = if host.contains(':') {
+                format!("[{}]", host)
             } else {
-                dom.host.clone()
+                host
             };
-            let port_suffix = dom.port.map(|p| format!(":{}", p)).unwrap_or_default();
-            match dom.scheme.as_str() {
-                "tls" => format!("tls+local://{}{}", host_fmt, port_suffix),
-                "quic" => format!("quic+local://{}{}", host_fmt, port_suffix),
+            let port_suffix = port.map(|p| format!(":{}", p)).unwrap_or_default();
+            match scheme.as_str() {
+                "tls" => format!("tls{}://{}{}", local_suffix, host_fmt, port_suffix),
+                "quic" => format!("quic{}://{}{}", local_suffix, host_fmt, port_suffix),
                 _ => format!(
-                    "https+local://{}{}{}",
+                    "https{}://{}{}{}",
+                    local_suffix,
                     host_fmt,
                     port_suffix,
-                    dom.path.as_deref().unwrap_or("/dns-query")
+                    path.as_deref().unwrap_or("/dns-query")
                 ),
             }
         }
@@ -513,28 +786,38 @@ fn apply_custom_server_resolver(
             if !is_private_or_loopback_ip(&ip_str) {
                 direct_ips.insert(ip_str.clone());
             }
-            ip_str
-        }
-        (None, Some(dom)) => {
-            direct_domains.insert(format!("full:{}", dom.host));
-            let host_fmt = if dom.host.contains(':') {
-                format!("[{}]", dom.host)
+            bootstrap_dns_direct_ips.push(ip_str.clone());
+            if opts.kill_switch_active
+                && ((opts.bootstrap_dns_ips.is_empty() || opts.for_tun2proxy_paired)
+                    && ip_str == "1.1.1.1")
+            {
+                "https://1.1.1.1/dns-query".to_string()
             } else {
-                dom.host.clone()
+                ip_str
+            }
+        }
+        (None, Some((scheme, host, port, path))) => {
+            direct_domains.insert(format!("full:{}", host));
+            bootstrap_dns_direct_domains.push(format!("full:{}", host));
+            let host_fmt = if host.contains(':') {
+                format!("[{}]", host)
+            } else {
+                host
             };
-            let port_suffix = dom.port.map(|p| format!(":{}", p)).unwrap_or_default();
-            match dom.scheme.as_str() {
-                "tls" => format!("tls+local://{}{}", host_fmt, port_suffix),
-                "quic" => format!("quic+local://{}{}", host_fmt, port_suffix),
+            let port_suffix = port.map(|p| format!(":{}", p)).unwrap_or_default();
+            match scheme.as_str() {
+                "tls" => format!("tls{}://{}{}", local_suffix, host_fmt, port_suffix),
+                "quic" => format!("quic{}://{}{}", local_suffix, host_fmt, port_suffix),
                 _ => format!(
-                    "https+local://{}{}{}",
+                    "https{}://{}{}{}",
+                    local_suffix,
                     host_fmt,
                     port_suffix,
-                    dom.path.as_deref().unwrap_or("/dns-query")
+                    path.as_deref().unwrap_or("/dns-query")
                 ),
             }
         }
-        (None, None) => return,
+        (None, None) => return (bootstrap_dns_direct_ips, bootstrap_dns_direct_domains),
     };
 
     let scoped = json!({
@@ -547,6 +830,7 @@ fn apply_custom_server_resolver(
     if let Value::Array(arr) = servers {
         arr.insert(0, scoped);
     }
+    (bootstrap_dns_direct_ips, bootstrap_dns_direct_domains)
 }
 
 fn push_server_direct_rules(
@@ -555,6 +839,7 @@ fn push_server_direct_rules(
     settings: &AppSettings,
     direct_ips: &mut BTreeSet<String>,
     direct_domains: &mut BTreeSet<String>,
+    opts: &CoreGenOptions,
 ) {
     let s_host = server.address.trim();
     if !s_host.is_empty() {
@@ -566,7 +851,13 @@ fn push_server_direct_rules(
             let full = format!("full:{}", s_host);
             let already_tracked = direct_domains.contains(&full);
             direct_domains.insert(full);
-            if !already_tracked
+            if opts.kill_switch_active {
+                for cached in &opts.cached_server_ips {
+                    if is_ip(cached) && !is_private_or_loopback_ip(cached) {
+                        direct_ips.insert(cached.clone());
+                    }
+                }
+            } else if !already_tracked
                 && settings.transport_mode.has_tun()
                 && settings.advanced.tun_enabled
                 && settings.advanced.enable_server_resolving
@@ -578,6 +869,9 @@ fn push_server_direct_rules(
                 }
             }
         }
+    }
+    if opts.kill_switch_active && opts.for_tun2proxy_paired {
+        direct_ips.insert("1.1.1.1".to_string());
     }
     if !direct_ips.is_empty() {
         let ips: Vec<&String> = direct_ips.iter().collect();
@@ -768,17 +1062,9 @@ fn default_xray_dns(routing: Option<&RoutingProfile>, has_geosite: bool) -> Valu
 }
 
 fn build_inbounds(settings: &AppSettings, enable_fake_dns: bool) -> Vec<Value> {
-    let listen_addr = if settings.tunnel.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-    let socks_port = if settings.tunnel.socks.port >= 1024 {
-        settings.tunnel.socks.port
-    } else {
-        settings.mixed_port
-    };
-    let http_port = if settings.tunnel.http.port >= 1024 {
-        settings.tunnel.http.port
-    } else {
-        settings.http_port
-    };
+    let listen_addr = settings.effective_listen_addr();
+    let socks_port = settings.effective_socks_port();
+    let http_port = settings.effective_http_port();
     let mut inbounds: Vec<Value> = Vec::new();
     let dest_override = if enable_fake_dns {
         json!(["http", "tls", "quic", "fakedns"])
@@ -879,6 +1165,7 @@ fn build_routing(
     extra_prefix_rules: Vec<Value>,
     has_geoip: bool,
     has_geosite: bool,
+    opts: &CoreGenOptions,
     warnings: &mut Vec<String>,
 ) -> Value {
     let domain_strategy = routing
@@ -889,7 +1176,14 @@ fn build_routing(
     let mut skipped_geosite = false;
     let mut skipped_geoip = false;
 
-    if settings.advanced.bypass_local_addresses {
+    let ks_blocks_lan = opts.kill_switch_active && !settings.tunnel.kill_switch.allow_lan;
+    if ks_blocks_lan {
+        rules.push(json!({
+            "type": "field",
+            "ip": PRIVATE_CIDRS,
+            "outboundTag": "block"
+        }));
+    } else if settings.advanced.bypass_local_addresses {
         rules.push(json!({
             "type": "field",
             "ip": PRIVATE_CIDRS,
@@ -927,6 +1221,9 @@ fn build_routing(
             for raw in ips {
                 let ip = raw.trim();
                 if ip.is_empty() { continue; }
+                if ip.eq_ignore_ascii_case("geoip:private") && ks_blocks_lan && bucket == "direct" {
+                    continue;
+                }
                 if ip.eq_ignore_ascii_case("geoip:private") && !has_geoip {
                     for cidr in PRIVATE_CIDRS {
                         ips_clean.push((*cidr).to_string());
@@ -1098,6 +1395,9 @@ fn extract_valid_dns_routing_rules(
             }
         }
         let mut cloned = r_obj.clone();
+        for key in ["inboundTag", "outboundTag", "balancerTag", "domain", "ip"] {
+            canonicalize_key_ci(&mut cloned, key);
+        }
         if let Some(Value::Array(domains)) = cloned.get("domain").cloned() {
             let clean = sanitize_domain_array(&domains, has_geosite, &mut dummy_geosite);
             if clean.is_empty() {
@@ -1180,7 +1480,7 @@ fn migrate_legacy_outbound_settings(
                         }
                     }
                 }
-                st.remove("reverse");
+                let _ = remove_keys_ci(st, "reverse");
                 if let Some(existing_mp) = st.remove("multiplex") {
                     if let Value::Object(mp_obj) = existing_mp {
                         if let Some(norm) = normalize_vless_multiplex_object(&mp_obj, warnings, &ob_tag) {
@@ -1249,6 +1549,7 @@ fn generate_from_raw_json(
     routing: Option<&RoutingProfile>,
     has_geoip: bool,
     has_geosite: bool,
+    opts: &CoreGenOptions,
 ) -> Result<GeneratedConfigPreview, String> {
     let parsed: Value = serde_json::from_str(raw_json)
         .map_err(|e| format!("Invalid stored Xray JSON config: {}", e))?;
@@ -1264,7 +1565,11 @@ fn generate_from_raw_json(
         );
     }
 
-    // Enforce strict whitelist of allowed root keys (strips api, reverse, metrics, transport, remarks, etc.).
+    // Canonicalize allowed root keys against Go's case-insensitive JSON decoder,
+    // then enforce strict whitelist (strips api, reverse, metrics, transport, remarks, etc.).
+    for key in ALLOWED_RAW_ROOT_KEYS {
+        canonicalize_key_ci(&mut root, key);
+    }
     root.retain(|k, _| ALLOWED_RAW_ROOT_KEYS.contains(&k.as_str()));
 
     if let Some(obs) = root.get_mut("observatory") {
@@ -1275,15 +1580,75 @@ fn generate_from_raw_json(
     }
 
     let Some(Value::Array(raw_outbounds)) = root.remove("outbounds") else {
-        return generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings);
+        return generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings, opts);
     };
 
     let orig_outbound_len = raw_outbounds.len();
     let mut outbounds: Vec<Value> = Vec::with_capacity(orig_outbound_len);
+    let mut kept_freedom_direct = false;
+    let mut kept_blackhole_block = false;
+    let mut kept_dns_outbound = false;
     for mut ob in raw_outbounds {
         let Some(obj) = ob.as_object_mut() else {
             continue;
         };
+        for key in ["protocol", "tag", "settings", "streamSettings", "mux"] {
+            canonicalize_key_ci(obj, key);
+        }
+        let _ = remove_keys_ci(obj, "sendThrough");
+
+        if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
+            for key in [
+                "vnext",
+                "servers",
+                "address",
+                "port",
+                "multiplex",
+                "redirect",
+                "domainStrategy",
+                "peers",
+                "encryption",
+                "flow",
+                "id",
+                "password",
+            ] {
+                canonicalize_key_ci(st, key);
+            }
+            let _ = remove_keys_ci(st, "reverse");
+            if let Some(Value::Array(ref mut vnext)) = st.get_mut("vnext") {
+                for entry in vnext.iter_mut() {
+                    if let Some(entry_obj) = entry.as_object_mut() {
+                        for key in ["address", "port", "users"] {
+                            canonicalize_key_ci(entry_obj, key);
+                        }
+                        if let Some(Value::Array(ref mut users)) = entry_obj.get_mut("users") {
+                            for user in users.iter_mut() {
+                                if let Some(user_obj) = user.as_object_mut() {
+                                    let _ = remove_keys_ci(user_obj, "reverse");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(Value::Array(ref mut servers)) = st.get_mut("servers") {
+                for entry in servers.iter_mut() {
+                    if let Some(entry_obj) = entry.as_object_mut() {
+                        for key in ["address", "port"] {
+                            canonicalize_key_ci(entry_obj, key);
+                        }
+                    }
+                }
+            }
+            if let Some(Value::Array(ref mut peers)) = st.get_mut("peers") {
+                for peer in peers.iter_mut() {
+                    if let Some(peer_obj) = peer.as_object_mut() {
+                        canonicalize_key_ci(peer_obj, "endpoint");
+                    }
+                }
+            }
+        }
+
         let Some(proto) = obj
             .get("protocol")
             .and_then(|p| p.as_str())
@@ -1295,13 +1660,111 @@ fn generate_from_raw_json(
             continue;
         }
         migrate_legacy_outbound_settings(obj, &proto, &mut warnings);
-        if proto == "freedom" {
-            if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
-                st.remove("redirect");
+
+        let mut drop_network = false;
+        if let Some(Value::Object(ref mut stream)) = obj.get_mut("streamSettings") {
+            for key in [
+                "network",
+                "security",
+                "tlsSettings",
+                "realitySettings",
+                "sockopt",
+                "finalmask",
+                "wsSettings",
+                "grpcSettings",
+                "xhttpSettings",
+                "httpupgradeSettings",
+                "tcpSettings",
+                "rawSettings",
+                "hysteriaSettings",
+            ] {
+                canonicalize_key_ci(stream, key);
             }
-            if let Some(Value::Object(ref mut stream)) = obj.get_mut("streamSettings") {
-                if let Some(Value::Object(ref mut sockopt)) = stream.get_mut("sockopt") {
-                    sockopt.remove("dialerProxy");
+            let _ = remove_keys_ci(stream, "dsSettings");
+            let _ = remove_keys_ci(stream, "unixSettings");
+
+            if let Some(net_raw) = stream.get("network").and_then(|v| v.as_str()) {
+                let net_low = net_raw.trim().to_ascii_lowercase();
+                if !ALLOWED_RAW_STREAM_NETWORKS.contains(&net_low.as_str()) {
+                    drop_network = true;
+                }
+            } else if stream.contains_key("network") {
+                drop_network = true;
+            }
+            if let Some(Value::Object(ref mut sockopt)) = stream.get_mut("sockopt") {
+                for key in ["mark", "domainStrategy", "dialerProxy"] {
+                    canonicalize_key_ci(sockopt, key);
+                }
+                let _ = remove_keys_ci(sockopt, "interface");
+                let _ = remove_keys_ci(sockopt, "tproxy");
+            }
+            if let Some(Value::Object(ref mut ts)) = stream.get_mut("tlsSettings") {
+                let _ = remove_keys_ci(ts, "certificates");
+                let _ = remove_keys_ci(ts, "certificateFile");
+                let _ = remove_keys_ci(ts, "keyFile");
+                let _ = remove_keys_ci(ts, "insecure");
+                for key in ["allowInsecure", "serverName", "alpn", "fingerprint"] {
+                    canonicalize_key_ci(ts, key);
+                }
+            }
+            if let Some(Value::Object(ref mut rs)) = stream.get_mut("realitySettings") {
+                for key in ["serverName", "fingerprint", "publicKey", "shortId", "spiderX"] {
+                    canonicalize_key_ci(rs, key);
+                }
+            }
+        }
+        if drop_network {
+            warnings.push("Dropped outbound with disallowed stream network from raw Xray JSON.".into());
+            continue;
+        }
+
+        let ob_tag_trimmed = obj
+            .get("tag")
+            .and_then(|t| t.as_str())
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default();
+
+        match proto.as_str() {
+            "freedom" => {
+                if ob_tag_trimmed != "direct" || kept_freedom_direct {
+                    warnings.push(format!(
+                        "Dropped extra/non-direct freedom outbound `{}` from raw Xray JSON.",
+                        ob_tag_trimmed
+                    ));
+                    continue;
+                }
+                kept_freedom_direct = true;
+                if let Some(Value::Object(ref mut st)) = obj.get_mut("settings") {
+                    let _ = remove_keys_ci(st, "redirect");
+                }
+                if let Some(Value::Object(ref mut stream)) = obj.get_mut("streamSettings") {
+                    if let Some(Value::Object(ref mut sockopt)) = stream.get_mut("sockopt") {
+                        let _ = remove_keys_ci(sockopt, "dialerProxy");
+                        let _ = remove_keys_ci(sockopt, "interface");
+                        let _ = remove_keys_ci(sockopt, "tproxy");
+                    }
+                }
+            }
+            "blackhole" => {
+                if ob_tag_trimmed != "block" || kept_blackhole_block {
+                    continue;
+                }
+                kept_blackhole_block = true;
+            }
+            "dns" => {
+                if kept_dns_outbound {
+                    continue;
+                }
+                kept_dns_outbound = true;
+                obj.insert("settings".into(), json!({}));
+            }
+            _ => {
+                if !outbound_target_hosts_are_safe(obj, &proto) {
+                    warnings.push(format!(
+                        "Dropped proxy outbound `{}` with private/loopback/invalid target host from raw Xray JSON.",
+                        ob_tag_trimmed
+                    ));
+                    continue;
                 }
             }
         }
@@ -1327,7 +1790,7 @@ fn generate_from_raw_json(
 
     let Some(idx) = primary_idx else {
         warnings.push("Stored Xray JSON had no proxy outbound; regenerated from parsed fields.".into());
-        return generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings);
+        return generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings, opts);
     };
 
     let allow_insecure = server_allows_insecure(server);
@@ -1369,7 +1832,21 @@ fn generate_from_raw_json(
         tag
     };
 
-    // Enforce Prism's allow_insecure TLS policy uniformly across every proxy outbound.
+    // Enforce Prism's allow_insecure TLS policy uniformly across every proxy outbound
+    // and ensure `dialerProxy` only references a validated proxy outbound tag.
+    let proxy_outbound_tags: Vec<String> = outbounds
+        .iter()
+        .filter_map(|o| {
+            let proto = o.get("protocol")?.as_str()?.trim().to_ascii_lowercase();
+            if UTILITY_OUTBOUNDS.contains(&proto.as_str()) {
+                return None;
+            }
+            o.get("tag")
+                .and_then(|t| t.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .collect();
     for ob in outbounds.iter_mut() {
         let is_proxy = ob
             .get("protocol")
@@ -1380,7 +1857,20 @@ fn generate_from_raw_json(
             continue;
         }
         if let Some(Value::Object(ref mut stream)) = ob.get_mut("streamSettings") {
-            if stream.get("security").and_then(|s| s.as_str()) == Some("tls") {
+            if let Some(Value::Object(ref mut sockopt)) = stream.get_mut("sockopt") {
+                if let Some(dp) = sockopt.get("dialerProxy").and_then(|v| v.as_str()) {
+                    if !proxy_outbound_tags.iter().any(|t| t == dp.trim()) {
+                        sockopt.remove("dialerProxy");
+                        warnings.push("Removed unsafe sockopt.dialerProxy target from raw Xray JSON.".into());
+                    }
+                }
+            }
+            let is_tls = stream
+                .get("security")
+                .and_then(|s| s.as_str())
+                .map(|s| s.eq_ignore_ascii_case("tls"))
+                .unwrap_or(false);
+            if is_tls {
                 if allow_insecure {
                     let tls_entry = stream
                         .entry("tlsSettings")
@@ -1423,9 +1913,21 @@ fn generate_from_raw_json(
         .collect();
 
     let fake_dns_enabled = routing.map(|r| r.enable_fake_dns).unwrap_or(false);
+    let domain_strategy = routing
+        .map(|r| r.domain_strategy.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("IPIfNonMatch");
+    let need_internal_dns = need_tun_dns
+        || fake_dns_enabled
+        || opts.for_tun2proxy_paired
+        || opts.kill_switch_active
+        || !domain_strategy.eq_ignore_ascii_case("AsIs");
     let mut added_default_dns = false;
     let dns_tag = if let Some(dns_val) = root.get_mut("dns") {
         if let Some(dns_obj) = dns_val.as_object_mut() {
+            for key in ["tag", "servers", "hosts"] {
+                canonicalize_key_ci(dns_obj, key);
+            }
             let spoofed = dns_obj
                 .get("tag")
                 .and_then(|t| t.as_str())
@@ -1450,7 +1952,7 @@ fn generate_from_raw_json(
             .get("tag")
             .and_then(|t| t.as_str())
             .map(|s| s.to_string())
-    } else if need_tun_dns || fake_dns_enabled {
+    } else if need_internal_dns {
         root.insert("dns".into(), default_xray_dns(routing, has_geosite));
         added_default_dns = true;
         Some("dns-query".to_string())
@@ -1487,24 +1989,134 @@ fn generate_from_raw_json(
                 port,
                 &mut direct_ips,
                 &mut direct_domains,
+                opts,
             );
         }
     }
-    apply_custom_server_resolver(
+    let (mut bs_dns_ips, bs_dns_domains) = apply_custom_server_resolver(
         &mut root,
         &mut outbounds,
         settings,
         &mut direct_ips,
         &mut direct_domains,
+        opts,
     );
+    if opts.kill_switch_active {
+        let fb_ip = resolve_bootstrap_dns_for_killswitch(&settings.advanced, &opts.bootstrap_dns_ips)
+            .primary_ip();
+        if let Some(dns_val) = root.get_mut("dns") {
+            for ip in sanitize_xray_dns_for_killswitch(dns_val, fb_ip.as_deref()) {
+                if !bs_dns_ips.contains(&ip) {
+                    bs_dns_ips.push(ip);
+                }
+            }
+        }
+    }
+    if let Some(mark) = opts.linux_fwmark {
+        for ob in outbounds.iter_mut() {
+            stamp_xray_sockopt_mark(ob, mark);
+        }
+    }
 
-    let orig_routing = root.remove("routing");
+    let mut orig_routing = root.remove("routing");
+    if let Some(Value::Object(ref mut r_map)) = orig_routing {
+        canonicalize_key_ci(r_map, "balancers");
+        canonicalize_key_ci(r_map, "rules");
+    }
+
+    let mut utility_outbound_tags: Vec<String> = UTILITY_OUTBOUNDS
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    for extra in ["dns-out", "prism-dns-out"] {
+        utility_outbound_tags.push(extra.to_string());
+    }
+    for ob in &outbounds {
+        let proto = ob
+            .get("protocol")
+            .and_then(|p| p.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if UTILITY_OUTBOUNDS.contains(&proto.as_str()) {
+            if let Some(t) = ob.get("tag").and_then(|t| t.as_str()).map(str::trim) {
+                if !t.is_empty() && !utility_outbound_tags.iter().any(|x| x == t) {
+                    utility_outbound_tags.push(t.to_string());
+                }
+            }
+        }
+    }
+
+    if let Some(obs) = root.get_mut("observatory") {
+        sanitize_observatory_selectors(obs, &utility_outbound_tags, &proxy_outbound_tags);
+    }
+    if let Some(burst) = root.get_mut("burstObservatory") {
+        sanitize_observatory_selectors(burst, &utility_outbound_tags, &proxy_outbound_tags);
+    }
+
     let balancers: Option<Vec<Value>> = orig_routing
         .as_ref()
         .and_then(|r| r.get("balancers"))
         .and_then(|v| v.as_array())
-        .filter(|arr| !arr.is_empty())
-        .cloned();
+        .map(|arr| {
+            let mut clean_bals = Vec::new();
+            for b in arr {
+                let Some(mut b_obj) = b.as_object().cloned() else {
+                    continue;
+                };
+                for key in ["tag", "selector", "fallbackTag", "strategy"] {
+                    canonicalize_key_ci(&mut b_obj, key);
+                }
+                let Some(tag) = b_obj
+                    .get("tag")
+                    .and_then(|t| t.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let bad_fb = b_obj
+                    .get("fallbackTag")
+                    .and_then(|v| v.as_str())
+                    .filter(|fb| !proxy_outbound_tags.iter().any(|t| t == fb.trim()))
+                    .map(|fb| fb.to_string());
+                if let Some(fb) = bad_fb {
+                    b_obj.remove("fallbackTag");
+                    warnings.push(format!(
+                        "Removed unsafe fallbackTag `{}` from balancer `{}`.",
+                        fb, tag
+                    ));
+                }
+                let selectors: Vec<Value> = b_obj
+                    .get("selector")
+                    .and_then(|v| v.as_array())
+                    .map(|sel| {
+                        sel.iter()
+                            .filter_map(|s| s.as_str().map(str::trim))
+                            .filter(|s| {
+                                is_safe_proxy_selector_prefix(
+                                    s,
+                                    &utility_outbound_tags,
+                                    &proxy_outbound_tags,
+                                )
+                            })
+                            .map(|s| json!(s))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if selectors.is_empty() {
+                    warnings.push(format!(
+                        "Dropped balancer `{}` because its selector matched no safe proxy outbounds.",
+                        tag
+                    ));
+                    continue;
+                }
+                b_obj.insert("selector".into(), Value::Array(selectors));
+                clean_bals.push(Value::Object(b_obj));
+            }
+            clean_bals
+        })
+        .filter(|arr| !arr.is_empty());
     let valid_balancer_tags: HashSet<String> = balancers
         .as_ref()
         .map(|arr| {
@@ -1577,12 +2189,43 @@ fn generate_from_raw_json(
     let mut prefix_rules: Vec<Value> = Vec::new();
     if let Some(ref dns_ob) = dns_outbound_tag {
         prefix_rules.push(build_tun_dns_rule(dns_ob));
+    } else if opts.kill_switch_active
+        && settings.transport_mode.has_tun()
+        && settings.advanced.tun_enabled
+        && !settings.advanced.enable_dns_for_tun
+    {
+        prefix_rules.push(json!({
+            "type": "field",
+            "inboundTag": ["tun-in"],
+            "port": "53,853",
+            "network": "tcp,udp",
+            "outboundTag": "block"
+        }));
+    }
+    if opts.kill_switch_active && (!bs_dns_ips.is_empty() || !bs_dns_domains.is_empty()) {
+        let q_tag = dns_tag.as_deref().unwrap_or("dns-query");
+        if !bs_dns_ips.is_empty() {
+            prefix_rules.push(json!({
+                "type": "field",
+                "inboundTag": [q_tag],
+                "ip": bs_dns_ips,
+                "outboundTag": "direct"
+            }));
+        }
+        if !bs_dns_domains.is_empty() {
+            prefix_rules.push(json!({
+                "type": "field",
+                "inboundTag": [q_tag],
+                "domain": bs_dns_domains,
+                "outboundTag": "direct"
+            }));
+        }
     }
     if added_default_dns {
         let mut dns_rule = Map::new();
         dns_rule.insert("type".into(), json!("field"));
         dns_rule.insert("inboundTag".into(), json!(["dns-query"]));
-        let dns_target = if settings.advanced.use_local_dns {
+        let dns_target = if settings.advanced.use_local_dns && !opts.kill_switch_active {
             RouteTarget::Outbound("direct")
         } else {
             proxy_target
@@ -1596,6 +2239,7 @@ fn generate_from_raw_json(
         settings,
         &mut direct_ips,
         &mut direct_domains,
+        opts,
     );
     prefix_rules.extend(extract_valid_dns_routing_rules(
         orig_routing.as_ref(),
@@ -1634,6 +2278,7 @@ fn generate_from_raw_json(
             prefix_rules,
             has_geoip,
             has_geosite,
+            opts,
             &mut warnings,
         ),
     );
@@ -1660,8 +2305,34 @@ pub fn generate(
     has_geoip: bool,
     has_geosite: bool,
 ) -> Result<GeneratedConfigPreview, String> {
+    generate_with_opts(
+        server,
+        settings,
+        routing,
+        has_geoip,
+        has_geosite,
+        &CoreGenOptions::default(),
+    )
+}
+
+pub fn generate_with_opts(
+    server: &ServerNode,
+    settings: &AppSettings,
+    routing: Option<&RoutingProfile>,
+    has_geoip: bool,
+    has_geosite: bool,
+    opts: &CoreGenOptions,
+) -> Result<GeneratedConfigPreview, String> {
     if let Some(raw_json) = server.raw_json.as_deref() {
-        return generate_from_raw_json(server, raw_json, settings, routing, has_geoip, has_geosite);
+        return generate_from_raw_json(
+            server,
+            raw_json,
+            settings,
+            routing,
+            has_geoip,
+            has_geosite,
+            opts,
+        );
     }
     let mut warnings = Vec::new();
     if settings.per_app.mode != PerAppMode::SystemDefault && !settings.per_app.selected_apps.is_empty() {
@@ -1670,7 +2341,7 @@ pub fn generate(
                 .into(),
         );
     }
-    generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings)
+    generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings, opts)
 }
 
 fn generate_from_structured(
@@ -1680,6 +2351,7 @@ fn generate_from_structured(
     has_geoip: bool,
     has_geosite: bool,
     mut warnings: Vec<String>,
+    opts: &CoreGenOptions,
 ) -> Result<GeneratedConfigPreview, String> {
 
     // ── outbound ──
@@ -1791,17 +2463,31 @@ fn generate_from_structured(
     ];
 
     let mut prefix_rules: Vec<Value> = Vec::new();
-    let dns_block = if tun_dns_enabled(settings) || fake_dns_enabled {
-        let dns_ob = ensure_dns_outbound(&mut outbounds);
+    let domain_strategy = routing
+        .map(|r| r.domain_strategy.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("IPIfNonMatch");
+    let need_internal_dns = tun_dns_enabled(settings)
+        || fake_dns_enabled
+        || opts.for_tun2proxy_paired
+        || opts.kill_switch_active
+        || !domain_strategy.eq_ignore_ascii_case("AsIs");
+    let dns_block = if need_internal_dns {
         if tun_dns_enabled(settings) {
+            let dns_ob = ensure_dns_outbound(&mut outbounds);
             prefix_rules.push(build_tun_dns_rule(&dns_ob));
+        } else if opts.kill_switch_active
+            && settings.transport_mode.has_tun()
+            && settings.advanced.tun_enabled
+        {
+            prefix_rules.push(json!({
+                "type": "field",
+                "inboundTag": ["tun-in"],
+                "port": "53,853",
+                "network": "tcp,udp",
+                "outboundTag": "block"
+            }));
         }
-        let dns_egress = if settings.advanced.use_local_dns { "direct" } else { "proxy" };
-        prefix_rules.push(json!({
-            "type": "field",
-            "inboundTag": ["dns-query"],
-            "outboundTag": dns_egress
-        }));
         Some(default_xray_dns(routing, has_geosite))
     } else {
         None
@@ -1827,20 +2513,67 @@ fn generate_from_structured(
         server.port,
         &mut direct_ips,
         &mut direct_domains,
+        opts,
     );
-    apply_custom_server_resolver(
+    let (mut bs_dns_ips, bs_dns_domains) = apply_custom_server_resolver(
         &mut root_map,
         &mut outbounds,
         settings,
         &mut direct_ips,
         &mut direct_domains,
+        opts,
     );
+    if opts.kill_switch_active {
+        let fb_ip = resolve_bootstrap_dns_for_killswitch(&settings.advanced, &opts.bootstrap_dns_ips)
+            .primary_ip();
+        if let Some(dns_val) = root_map.get_mut("dns") {
+            for ip in sanitize_xray_dns_for_killswitch(dns_val, fb_ip.as_deref()) {
+                if !bs_dns_ips.contains(&ip) {
+                    bs_dns_ips.push(ip);
+                }
+            }
+        }
+        if !bs_dns_ips.is_empty() {
+            prefix_rules.push(json!({
+                "type": "field",
+                "inboundTag": ["dns-query"],
+                "ip": bs_dns_ips,
+                "outboundTag": "direct"
+            }));
+        }
+        if !bs_dns_domains.is_empty() {
+            prefix_rules.push(json!({
+                "type": "field",
+                "inboundTag": ["dns-query"],
+                "domain": bs_dns_domains,
+                "outboundTag": "direct"
+            }));
+        }
+    }
+    if need_internal_dns {
+        let dns_egress = if settings.advanced.use_local_dns && !opts.kill_switch_active {
+            "direct"
+        } else {
+            "proxy"
+        };
+        prefix_rules.push(json!({
+            "type": "field",
+            "inboundTag": ["dns-query"],
+            "outboundTag": dns_egress
+        }));
+    }
+    if let Some(mark) = opts.linux_fwmark {
+        for ob in outbounds.iter_mut() {
+            stamp_xray_sockopt_mark(ob, mark);
+        }
+    }
     push_server_direct_rules(
         &mut prefix_rules,
         server,
         settings,
         &mut direct_ips,
         &mut direct_domains,
+        opts,
     );
     let routing_val = build_routing(
         settings,
@@ -1850,6 +2583,7 @@ fn generate_from_structured(
         prefix_rules,
         has_geoip,
         has_geosite,
+        opts,
         &mut warnings,
     );
     root_map.insert("stats".into(), json!({}));

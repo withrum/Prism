@@ -99,6 +99,7 @@
   --sem-orange-soft: var(--warning-container);
   --sem-orange-border: var(--warning);
   --sem-red: var(--error);
+  --sem-red-on: var(--on-error);
   --sem-red-fg: var(--on-error-container);
   --sem-red-soft: var(--error-container);
   --sem-red-border: var(--error);
@@ -188,6 +189,7 @@ html[data-theme="material3"] {
   --sem-orange-soft: var(--m3-warning-container);
   --sem-orange-border: var(--m3-warning);
   --sem-red: var(--m3-error);
+  --sem-red-on: var(--m3-on-error);
   --sem-red-fg: var(--m3-on-error-container);
   --sem-red-soft: var(--m3-error-container);
   --sem-red-border: var(--m3-error);
@@ -283,6 +285,7 @@ html[data-theme="liquid-fluid"][data-mode="dark"] {
   --sem-orange-soft: rgba(251, 191, 36, 0.15);
   --sem-orange-border: rgba(251, 191, 36, 0.38);
   --sem-red: #f87171;
+  --sem-red-on: #1f0707;
   --sem-red-fg: #fca5a5;
   --sem-red-soft: rgba(248, 113, 113, 0.15);
   --sem-red-border: rgba(248, 113, 113, 0.38);
@@ -323,6 +326,7 @@ html[data-theme="liquid-fluid"][data-mode="light"] {
   --sem-orange-soft: rgba(217, 119, 6, 0.14);
   --sem-orange-border: rgba(180, 83, 9, 0.4);
   --sem-red: #b91c1c;
+  --sem-red-on: #ffffff;
   --sem-red-fg: #7f1d1d;
   --sem-red-soft: rgba(220, 38, 38, 0.12);
   --sem-red-border: rgba(185, 28, 28, 0.38);
@@ -353,12 +357,14 @@ body {
   font-size: 0.8125rem;
 }
 
-input,
-textarea,
-pre,
-code,
-.selectable {
-  user-select: text;
+@layer components {
+  input,
+  textarea,
+  pre,
+  code,
+  .selectable {
+    user-select: text;
+  }
 }
 
 select option {

@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -14,6 +13,7 @@ import {
   FileCode2,
   Globe,
   Info,
+  KeyRound,
   Lock,
   MoreHorizontal,
   Pencil,
@@ -21,12 +21,16 @@ import {
   RefreshCw,
   Search,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Wifi,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { copyTextSafe } from "../lib/clipboard";
 import { formatBackendMessage } from "../lib/errors";
+import { isValidHttpUrl } from "../lib/validation";
 import {
   extractFlag,
   formatBytes,
@@ -38,8 +42,10 @@ import {
   maskSensitive,
   pingTone,
   protocolTag,
+  sanitizeDisplayText,
 } from "../lib/format";
 import { usePrismStore } from "../store/usePrismStore";
+import { api } from "../lib/tauri";
 import { useAppTheme, useMotionTokens } from "../lib/motion";
 import type {
   CoreBackend,
@@ -57,14 +63,51 @@ import { FloatingMenu } from "./ui/FloatingMenu";
 
 const CORES: { id: CoreBackend; label: string }[] = [
   { id: "sing-box", label: "Sing-box" },
-  { id: "xray", label: "Xray TUN" },
+  { id: "xray", label: "Xray" },
   { id: "tun2proxy", label: "tun2proxy" },
 ];
 
+const ConnectionUptime = function ConnectionUptime({
+  connectedAt,
+  isConnected,
+}: {
+  connectedAt: number | null;
+  isConnected: boolean;
+}) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!isConnected) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isConnected]);
+  return (
+    <span className="font-mono text-[1.25rem] font-semibold tracking-wider tabular-nums text-ink">
+      {isConnected ? formatUptime(connectedAt, now) : "00:00:00"}
+    </span>
+  );
+};
+
+const LiveTrafficPill = function LiveTrafficPill() {
+  const currentTraffic = usePrismStore((s) => s.currentTraffic);
+  return (
+    <div className="flex items-center justify-between rounded-row border border-line-subtle bg-surface-pane px-3 py-2 font-mono text-[0.6875rem] tabular-nums">
+      <span className="flex items-center gap-1 text-accent">
+        <ArrowDown className="h-3.5 w-3.5" />
+        {formatSpeed(currentTraffic.down_bps)}
+      </span>
+      <span className="flex items-center gap-1 text-accent-2">
+        <ArrowUp className="h-3.5 w-3.5" />
+        {formatSpeed(currentTraffic.up_bps)}
+      </span>
+    </div>
+  );
+};
+
 export function ServersView() {
   const snapshot = usePrismStore((s) => s.snapshot);
-  const currentTraffic = usePrismStore((s) => s.currentTraffic);
   const pingingIds = usePrismStore((s) => s.pingingIds);
+  const pingingSubIds = usePrismStore((s) => s.pingingSubIds);
   const pendingDeletedIds = usePrismStore((s) => s.pendingDeletedServerIds);
   const isPingingAll = usePrismStore((s) => s.isPingingAll);
   const isConnecting = usePrismStore((s) => s.isConnecting);
@@ -72,6 +115,7 @@ export function ServersView() {
   const toggleSubCollapsed = usePrismStore((s) => s.toggleSubCollapsed);
   const setAllSubsCollapsed = usePrismStore((s) => s.setAllSubsCollapsed);
   const selectServer = usePrismStore((s) => s.selectServer);
+  const connectToServer = usePrismStore((s) => s.connectToServer);
   const deleteServer = usePrismStore((s) => s.deleteServer);
   const pingServer = usePrismStore((s) => s.pingServer);
   const pingAll = usePrismStore((s) => s.pingAll);
@@ -96,23 +140,16 @@ export function ServersView() {
   const [query, setQuery] = useState("");
   const [listMenuOpen, setListMenuOpen] = useState(false);
   const [subMenuId, setSubMenuId] = useState<string | null>(null);
-  const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
+  const [refreshingSubIds, setRefreshingSubIds] = useState<Set<string>>(() => new Set());
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [deleteSubTarget, setDeleteSubTarget] = useState<Subscription | null>(null);
-  const [now, setNow] = useState(Date.now());
 
   const listBtnRef = useRef<HTMLButtonElement | null>(null);
   const modeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const subBtnRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const activeSubAnchorRef = useRef<HTMLElement | null>(null);
 
   const connectedAt = snapshot?.connection.connected_at ?? null;
   const isConnected = snapshot?.connection.status === "connected";
-
-  useEffect(() => {
-    if (!isConnected) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [isConnected]);
 
   const rawServers = snapshot?.servers ?? [];
   const subscriptions = snapshot?.subscriptions ?? [];
@@ -201,13 +238,16 @@ export function ServersView() {
         .sort((a, b) => (a.ping_ms ?? 9e9) - (b.ping_ms ?? 9e9))[0] ?? visibleServers[0]
     : visibleServers.find((s) => s.id === settings.active_server_id) ?? visibleServers[0];
 
-  const activeUsesXhttp =
+  const activeUsesXrayTransport =
     activeServer?.config.kind === "vless" || activeServer?.config.kind === "trojan"
-      ? activeServer.config.transport.network === "xhttp"
+      ? activeServer.config.transport.network === "xhttp" ||
+        (activeServer.config.transport.network === "grpc" &&
+          (activeServer.config.transport.service_name ?? "").trimStart().startsWith("/"))
       : false;
   const effectiveCorePreview: CoreBackend =
     settings.core_backend === "sing-box" &&
-    (activeUsesXhttp || (Boolean(activeServer?.raw_json) && activeServer?.protocol !== "hysteria2"))
+    (activeUsesXrayTransport ||
+      (Boolean(activeServer?.raw_json) && activeServer?.protocol !== "hysteria2"))
       ? "xray"
       : settings.core_backend;
 
@@ -233,7 +273,7 @@ export function ServersView() {
     ? targetPingServer.ping_ms !== null
       ? ` · ${targetPingServer.ping_ms}ms`
       : targetPingServer.ping_error
-        ? " · n/a"
+        ? ` · ${t.servers.pingUnavailable}`
         : ""
     : "";
 
@@ -257,17 +297,20 @@ export function ServersView() {
   };
 
   const handleRefreshSub = async (id: string) => {
-    setRefreshingSubId(id);
-    await refreshSubscription(id);
-    setRefreshingSubId(null);
-  };
-
-  const handleDoubleClickConnect = async (srvId: string) => {
-    const isAlreadyConnectedHere = isConnected && connection.server_id === srvId;
-    if (isAlreadyConnectedHere) return;
-    await selectServer(srvId, false);
-    if (!isConnected && !connecting) {
-      await toggleConnect();
+    if (refreshingSubIds.has(id)) return;
+    setRefreshingSubIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    try {
+      await refreshSubscription(id);
+    } finally {
+      setRefreshingSubIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -275,7 +318,7 @@ export function ServersView() {
   const activeMenuSub = subMenuId ? subscriptions.find((s) => s.id === subMenuId) ?? null : null;
 
   return (
-    <div className="grid h-full min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto] gap-4 md:grid-cols-[minmax(0,1fr)_clamp(15.5rem,28vw,19.5rem)] md:grid-rows-[minmax(0,1fr)]">
+    <div className="grid h-full min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto] gap-4 md:grid-cols-[minmax(0,1fr)_clamp(220px,30vw,min(19.5rem,38vw))] md:grid-rows-[minmax(0,1fr)]">
       {/* ── LEFT COLUMN: Search + Scrollable Subscription Cards & Server Rows ── */}
       <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
         <div className="flex shrink-0 items-center gap-2">
@@ -461,6 +504,11 @@ export function ServersView() {
                               <Lock className="h-3.5 w-3.5" />
                             </span>
                           )}
+                          {sub?.encrypted && (
+                            <span title={t.servers.encryptedHint} className="text-ink-3">
+                              <KeyRound className="h-3.5 w-3.5" />
+                            </span>
+                          )}
                         </div>
                         {sub && (
                           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.6875rem] text-ink-3">
@@ -470,7 +518,9 @@ export function ServersView() {
                             <span>·</span>
                             <span>
                               {t.servers.autoUpdate}:{" "}
-                              {formatInterval(settings.auto_update_interval_minutes, t.servers.off, lang)}
+                              {sub.enabled
+                                ? formatInterval(settings.auto_update_interval_minutes, t.servers.off, lang)
+                                : t.servers.off}
                             </span>
                             {sub.sort_field && (
                               <>
@@ -490,12 +540,13 @@ export function ServersView() {
                       <div className="relative flex shrink-0 items-center">
                         <button
                           type="button"
-                          onClick={() => handleRefreshSub(sub.id)}
+                          disabled={refreshingSubIds.has(sub.id)}
+                          onClick={() => void handleRefreshSub(sub.id)}
                           title={t.servers.refreshSub}
                           aria-label={t.servers.refreshSub}
-                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
+                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-60"
                         >
-                          {refreshingSubId === sub.id ? (
+                          {refreshingSubIds.has(sub.id) ? (
                             <ExpressiveLoader size={16} color="var(--accent)" />
                           ) : (
                             <RefreshCw className="h-4 w-4" />
@@ -503,19 +554,20 @@ export function ServersView() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => pingAll(sub.id)}
+                          disabled={isPingingAll || pingingSubIds.has(sub.id) || items.length === 0}
+                          onClick={() => void pingAll(sub.id)}
                           title={t.servers.pingSub}
                           aria-label={t.servers.pingSub}
-                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-[var(--sem-green)]"
+                          className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-[var(--sem-green)] disabled:opacity-40"
                         >
                           <Activity className="h-4 w-4" />
                         </button>
                         <button
-                          ref={(el) => {
-                            subBtnRefs.current.set(sub.id, el);
-                          }}
                           type="button"
-                          onClick={() => setSubMenuId(subMenuId === sub.id ? null : sub.id)}
+                          onClick={(e) => {
+                            activeSubAnchorRef.current = e.currentTarget;
+                            setSubMenuId(subMenuId === sub.id ? null : sub.id);
+                          }}
                           title={t.servers.subMenu}
                           aria-label={t.servers.subMenu}
                           aria-haspopup="menu"
@@ -553,12 +605,16 @@ export function ServersView() {
                       )}
                       {sub.announce && (
                         <div className="badge-info break-words rounded-lg px-2.5 py-1.5 text-[0.6875rem] [overflow-wrap:anywhere]">
-                          {sub.announce}
+                          {privacy ? "••••••" : sanitizeDisplayText(sub.announce)}
                         </div>
                       )}
                       {sub.last_error && (
-                        <div className="badge-error selectable break-words rounded-lg px-2.5 py-1.5 text-[0.6875rem] [overflow-wrap:anywhere]">
-                          {formatBackendMessage(sub.last_error, t)}
+                        <div
+                          className={`badge-error break-words rounded-lg px-2.5 py-1.5 text-[0.6875rem] [overflow-wrap:anywhere] ${
+                            privacy ? "" : "selectable"
+                          }`}
+                        >
+                          {privacy ? t.logs.privacyHiddenHint : formatBackendMessage(sub.last_error, t)}
                         </div>
                       )}
                     </div>
@@ -575,7 +631,7 @@ export function ServersView() {
                         className="overflow-hidden border-t border-line-subtle"
                       >
                         <div
-                          role="listbox"
+                          role="list"
                           aria-label={sub ? maskSensitive(sub.name, privacy, t.servers.hiddenSubscription) : t.servers.manualGroup}
                           className="m3-group-list p-2.5"
                         >
@@ -622,23 +678,55 @@ export function ServersView() {
                               return (
                                 <div
                                   key={srv.id}
-                                  role="option"
-                                  tabIndex={0}
-                                  aria-selected={isSelected}
-                                  title={t.servers.doubleClickConnect}
-                                  onClick={() => selectServer(srv.id, false)}
-                                  onDoubleClick={() => void handleDoubleClickConnect(srv.id)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" || e.key === " ") {
-                                      e.preventDefault();
-                                      void selectServer(srv.id, false);
-                                    }
-                                  }}
-                                  className={`m3-group-item group relative flex cursor-pointer items-center justify-between gap-2.5 px-3 py-2 active:scale-[0.99] ${
+                                  role="listitem"
+                                  className={`m3-group-item group flex items-center justify-between gap-2 px-3 py-2 focus-within:ring-1 focus-within:ring-accent/40 ${
                                     isSelected ? "m3-group-item-selected" : ""
                                   }`}
                                 >
-                                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                                  <button
+                                    type="button"
+                                    data-server-row-btn
+                                    aria-pressed={isSelected}
+                                    title={t.servers.doubleClickConnect}
+                                    onClick={(e) => {
+                                      if (e.detail > 1) return;
+                                      void selectServer(srv.id, false);
+                                    }}
+                                    onDoubleClick={() => void connectToServer(srv.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        e.preventDefault();
+                                        if (isSelected) void connectToServer(srv.id);
+                                        else void selectServer(srv.id, false);
+                                      } else if (
+                                        e.key === "ArrowDown" ||
+                                        e.key === "ArrowUp" ||
+                                        e.key === "Home" ||
+                                        e.key === "End"
+                                      ) {
+                                        const listEl = e.currentTarget.closest('[role="list"]');
+                                        if (!listEl) return;
+                                        const btns = Array.from(
+                                          listEl.querySelectorAll<HTMLButtonElement>(
+                                            "[data-server-row-btn]",
+                                          ),
+                                        );
+                                        const curIdx = btns.indexOf(e.currentTarget);
+                                        if (curIdx === -1 || btns.length === 0) return;
+                                        e.preventDefault();
+                                        const nextIdx =
+                                          e.key === "ArrowDown"
+                                            ? Math.min(btns.length - 1, curIdx + 1)
+                                            : e.key === "ArrowUp"
+                                              ? Math.max(0, curIdx - 1)
+                                              : e.key === "Home"
+                                                ? 0
+                                                : btns.length - 1;
+                                        btns[nextIdx]?.focus();
+                                      }
+                                    }}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus:outline-none active:scale-[0.99]"
+                                  >
                                     <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-subtle text-[0.9375rem]">
                                       {privacy ? (
                                         <Globe className="h-4 w-4 text-ink-2" />
@@ -682,19 +770,15 @@ export function ServersView() {
                                             title={t.servers.insecureTlsHint}
                                             className="badge-warn shrink-0 rounded px-1 py-0.2 font-sans text-[0.5625rem] font-semibold tracking-wide"
                                           >
-                                            INSECURE
+                                            {t.servers.insecureBadge}
                                           </span>
                                         )}
                                       </div>
                                     </div>
-                                  </div>
+                                  </button>
 
-                                  {/* Overlay hover/focus actions: zero permanent width reserved at rest */}
-                                  <div
-                                    onClick={(e) => e.stopPropagation()}
-                                    onDoubleClick={(e) => e.stopPropagation()}
-                                    className="pointer-events-none absolute right-[5.25rem] top-1/2 hidden -translate-y-1/2 items-center rounded-full border border-line bg-surface-card/95 p-0.5 opacity-0 shadow-sm transition-opacity duration-150 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 sm:flex"
-                                  >
+                                  {/* In-flow hover/focus actions so long server names truncate cleanly */}
+                                  <div className="hidden shrink-0 items-center rounded-full border border-line bg-surface-card/95 p-0.5 shadow-sm group-focus-within:flex group-hover:flex">
                                     <button
                                       type="button"
                                       onClick={() => pingServer(srv.id)}
@@ -718,8 +802,16 @@ export function ServersView() {
                                         <button
                                           type="button"
                                           onClick={async () => {
-                                            await writeText(srv.raw_uri);
-                                            pushToast("success", t.servers.uriCopied);
+                                            try {
+                                              const raw =
+                                                srv.raw_uri ||
+                                                (await api.getServerRawConfig(srv.id));
+                                              const res = await copyTextSafe(raw);
+                                              if (res.ok) pushToast("success", t.servers.uriCopied);
+                                              else pushToast("error", t.errors.clipboardWriteFailed);
+                                            } catch (e) {
+                                              pushToast("error", String(e));
+                                            }
                                           }}
                                           title={t.servers.copyUri}
                                           aria-label={t.servers.copyUri}
@@ -767,7 +859,7 @@ export function ServersView() {
                                           )}
                                         </>
                                       ) : (
-                                        "n/a"
+                                        t.servers.pingUnavailable
                                       )}
                                     </span>
                                     <span className="flex h-4 w-4 shrink-0 items-center justify-center">
@@ -799,7 +891,7 @@ export function ServersView() {
       {/* Shared portal menu for subscription `...` actions */}
       <FloatingMenu
         open={Boolean(activeMenuSub)}
-        anchorRef={{ current: activeMenuSub ? subBtnRefs.current.get(activeMenuSub.id) ?? null : null }}
+        anchorRef={activeSubAnchorRef}
         onClose={() => setSubMenuId(null)}
         ariaLabel={t.servers.subMenu}
         className="w-56"
@@ -864,15 +956,68 @@ export function ServersView() {
               type="button"
               role="menuitem"
               onClick={async () => {
+                const urlToCopy = activeMenuSub.url;
                 setSubMenuId(null);
-                await writeText(activeMenuSub.url);
-                pushToast("success", t.servers.subUrlCopied);
+                const res = await copyTextSafe(urlToCopy);
+                if (res.ok) pushToast("success", t.servers.subUrlCopied);
+                else pushToast("error", t.errors.clipboardWriteFailed);
               }}
               className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
             >
               <Copy className="h-3.5 w-3.5 text-ink-2" />
               {t.servers.copySubUrl}
             </button>
+            {activeMenuSub.web_page_url && isValidHttpUrl(activeMenuSub.web_page_url) && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={async () => {
+                  const urlToCopy = activeMenuSub.web_page_url!;
+                  setSubMenuId(null);
+                  const res = await copyTextSafe(urlToCopy);
+                  if (res.ok) pushToast("success", t.servers.webPageCopied);
+                  else pushToast("error", t.errors.clipboardWriteFailed);
+                }}
+                className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              >
+                <Globe className="h-3.5 w-3.5 text-ink-2" />
+                {t.servers.copyWebPage}
+              </button>
+            )}
+            {activeMenuSub.support_url && isValidHttpUrl(activeMenuSub.support_url) && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={async () => {
+                  const urlToCopy = activeMenuSub.support_url!;
+                  setSubMenuId(null);
+                  const res = await copyTextSafe(urlToCopy);
+                  if (res.ok) pushToast("success", t.servers.supportUrlCopied);
+                  else pushToast("error", t.errors.clipboardWriteFailed);
+                }}
+                className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              >
+                <Info className="h-3.5 w-3.5 text-ink-2" />
+                {t.servers.copySupportUrl}
+              </button>
+            )}
+            {activeMenuSub.announce_url && isValidHttpUrl(activeMenuSub.announce_url) && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={async () => {
+                  const urlToCopy = activeMenuSub.announce_url!;
+                  setSubMenuId(null);
+                  const res = await copyTextSafe(urlToCopy);
+                  if (res.ok) pushToast("success", t.servers.announceUrlCopied);
+                  else pushToast("error", t.errors.clipboardWriteFailed);
+                }}
+                className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              >
+                <Copy className="h-3.5 w-3.5 text-ink-2" />
+                {t.servers.copyAnnounceUrl}
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -1001,13 +1146,12 @@ export function ServersView() {
             status={connection.status}
             isBusy={isConnecting}
             label={isConnected ? t.servers.connected : connecting ? t.servers.connecting : t.servers.connect}
+            cancelLabel={t.servers.cancelConnecting}
             onClick={toggleConnect}
           />
 
           <div className="flex w-full max-w-[10.5rem] flex-col items-center gap-1">
-            <span className="font-mono text-[1.25rem] font-semibold tracking-wider tabular-nums text-ink">
-              {isConnected ? formatUptime(connectedAt, now) : "00:00:00"}
-            </span>
+            <ConnectionUptime connectedAt={connectedAt} isConnected={isConnected} />
             {connecting && <WavyProgress indeterminate color="var(--sem-orange)" theme={theme} />}
           </div>
 
@@ -1045,6 +1189,47 @@ export function ServersView() {
                 {t.servers.effectiveCore}: {effectiveCorePreview}
               </span>
             )}
+            {(() => {
+              const ks = snapshot.kill_switch;
+              const pill = ks.blocking_traffic
+                ? {
+                    cls: "badge-error",
+                    icon: ShieldAlert,
+                    text: t.killSwitch.pillBlocking,
+                  }
+                : ks.armed
+                  ? {
+                      cls: "badge-ok",
+                      icon: ShieldCheck,
+                      text:
+                        ks.armed_mode === "always_on"
+                          ? t.killSwitch.pillStrict
+                          : t.killSwitch.pillProtected,
+                    }
+                  : ks.mode === "session"
+                    ? {
+                        cls: "badge-info",
+                        icon: Shield,
+                        text: t.killSwitch.pillStandby,
+                      }
+                    : {
+                        cls: "border border-line bg-surface-subtle text-ink-3 hover:text-ink",
+                        icon: Shield,
+                        text: t.killSwitch.pillOff,
+                      };
+              const KsIcon = pill.icon;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("settings", "tunnel")}
+                  title={t.killSwitch.openSettingsHint}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium transition-opacity hover:opacity-90 ${pill.cls}`}
+                >
+                  <KsIcon className="h-3 w-3 shrink-0" />
+                  <span>{pill.text}</span>
+                </button>
+              );
+            })()}
           </div>
         </div>
 
@@ -1058,7 +1243,7 @@ export function ServersView() {
               </div>
               <button
                 type="button"
-                onClick={() => updateSettings({ advanced: { ...settings.advanced, tun_enabled: true } }, true)}
+                onClick={() => updateSettings({ advanced: { tun_enabled: true } }, true)}
                 className="btn-secondary inline-flex h-8 items-center justify-center rounded-full px-3 text-[0.6875rem] font-semibold"
               >
                 {t.servers.enableTun}
@@ -1088,16 +1273,7 @@ export function ServersView() {
             </span>
           </motion.button>
 
-          <div className="flex items-center justify-between rounded-row border border-line-subtle bg-surface-pane px-3 py-2 font-mono text-[0.6875rem] tabular-nums">
-            <span className="flex items-center gap-1 text-accent">
-              <ArrowDown className="h-3.5 w-3.5" />
-              {formatSpeed(currentTraffic.down_bps)}
-            </span>
-            <span className="flex items-center gap-1 text-accent-2">
-              <ArrowUp className="h-3.5 w-3.5" />
-              {formatSpeed(currentTraffic.up_bps)}
-            </span>
-          </div>
+          <LiveTrafficPill />
 
           {selectedCoreInfo && !selectedCoreInfo.available && (
             <div className="badge-warn flex min-w-0 flex-col gap-2 rounded-row p-3 text-[0.6875rem]">
@@ -1120,8 +1296,14 @@ export function ServersView() {
 
           {connection.error && (
             <div className="badge-error flex max-h-32 min-w-0 w-full flex-col gap-2 overflow-y-auto rounded-row p-2.5 text-[0.6875rem]">
-              <p className="selectable break-words leading-relaxed [overflow-wrap:anywhere]">
-                {connection.error}
+              <p
+                className={`break-words leading-relaxed [overflow-wrap:anywhere] ${
+                  privacy ? "" : "selectable"
+                }`}
+              >
+                {privacy
+                  ? t.logs.privacyHiddenHint
+                  : sanitizeDisplayText(formatBackendMessage(connection.error, t))}
               </p>
               {connection.needs_tun_privilege && platform === "linux" && (
                 <button

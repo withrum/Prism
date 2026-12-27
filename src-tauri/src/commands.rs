@@ -4,6 +4,7 @@ use crate::config_gen;
 use crate::core_manager::{self, CoreRuntime};
 use crate::cores;
 use crate::diagnostics;
+use crate::killswitch::KillSwitchManager;
 use crate::models::*;
 use crate::parser;
 use crate::pinger;
@@ -13,6 +14,7 @@ use crate::subscription::{self, FetchOptions};
 use crate::tray;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -22,22 +24,102 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub persisted: RwLock<PersistedState>,
     pub runtime: Mutex<CoreRuntime>,
+    pub kill_switch: Mutex<KillSwitchManager>,
     pub cores: RwLock<Vec<CoreBinaryInfo>>,
+    pub linux_privileges: RwLock<LinuxPrivilegeStatus>,
+    pub device_identity: RwLock<DeviceIdentityInfo>,
     pub scheduler_notify: Arc<Notify>,
+    pub should_hide_on_close: AtomicBool,
+    pub connect_gen: AtomicU64,
+    pub connect_cancel: Arc<Notify>,
+    pub quitting: AtomicBool,
 }
 
 impl AppState {
     pub fn new(data_dir: PathBuf) -> Self {
         let persisted = storage::load_state(&data_dir);
         let cores = core_manager::detect_core_binaries(&data_dir, &persisted.settings.custom_core_paths);
+        let linux_privileges = cores::detect_linux_privilege_status(&cores);
+        let device_identity = crate::hwid::collect_device_identity(
+            &data_dir,
+            persisted.settings.hwid_override.as_deref(),
+            &persisted.settings.device_name,
+        );
+        let mut ks = KillSwitchManager::new();
+        let core_paths =
+            core_manager::resolve_all_core_binary_paths(&data_dir, &persisted.settings.custom_core_paths);
+        ks.init_on_startup(&data_dir, &persisted.settings, &core_paths);
+        let hide_init = ks.is_blocking_session();
         Self {
             data_dir,
             persisted: RwLock::new(persisted),
             runtime: Mutex::new(CoreRuntime::default()),
+            kill_switch: Mutex::new(ks),
             cores: RwLock::new(cores),
+            linux_privileges: RwLock::new(linux_privileges),
+            device_identity: RwLock::new(device_identity),
             scheduler_notify: Arc::new(Notify::new()),
+            should_hide_on_close: AtomicBool::new(hide_init),
+            connect_gen: AtomicU64::new(0),
+            connect_cancel: Arc::new(Notify::new()),
+            quitting: AtomicBool::new(false),
         }
     }
+}
+
+pub async fn refresh_cores_and_privileges(app: &AppHandle) -> Vec<CoreBinaryInfo> {
+    let st = app.state::<AppState>();
+    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let data_dir = st.data_dir.clone();
+    let (detected, privs) = tokio::task::spawn_blocking(move || {
+        let detected = core_manager::detect_core_binaries(&data_dir, &custom);
+        let privs = cores::detect_linux_privilege_status(&detected);
+        (detected, privs)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), LinuxPrivilegeStatus::default()));
+    *st.cores.write().await = detected.clone();
+    *st.linux_privileges.write().await = privs;
+    detected
+}
+
+pub async fn refresh_device_identity(app: &AppHandle) -> DeviceIdentityInfo {
+    let st = app.state::<AppState>();
+    let (data_dir, hwid_override, device_name) = {
+        let p = st.persisted.read().await;
+        (
+            st.data_dir.clone(),
+            p.settings.hwid_override.clone(),
+            p.settings.device_name.clone(),
+        )
+    };
+    let identity = tokio::task::spawn_blocking(move || {
+        crate::hwid::collect_device_identity(&data_dir, hwid_override.as_deref(), &device_name)
+    })
+    .await
+    .unwrap_or_else(|_| DeviceIdentityInfo {
+        hwid: String::new(),
+        device_os: std::env::consts::OS.to_string(),
+        ver_os: String::new(),
+        device_model: String::new(),
+        default_device_model: String::new(),
+        is_overridden: false,
+    });
+    *st.device_identity.write().await = identity.clone();
+    identity
+}
+
+pub fn update_close_hint(
+    st: &AppState,
+    conn_status: ConnectionStatus,
+    ks_blocking_session: bool,
+) {
+    let active = matches!(
+        conn_status,
+        ConnectionStatus::Connected | ConnectionStatus::Connecting
+    );
+    st.should_hide_on_close
+        .store(active || ks_blocking_session, Ordering::Relaxed);
 }
 
 pub fn emit_toast(app: &AppHandle, level: &str, message: &str) {
@@ -52,21 +134,33 @@ pub fn emit_toast(app: &AppHandle, level: &str, message: &str) {
 
 pub async fn build_snapshot(app: &AppHandle) -> AppStateSnapshot {
     let st = app.state::<AppState>();
-    let persisted = st.persisted.read().await.clone();
+    let mut persisted = st.persisted.read().await.clone();
+    // Project heavy raw_json payloads to a minimal placeholder so IPC snapshots stay compact;
+    // full raw config is fetched on demand via `get_server_raw_config`.
+    for srv in &mut persisted.servers {
+        if srv.raw_json.is_some() {
+            srv.raw_json = Some("{}".into());
+        }
+    }
     let cores = st.cores.read().await.clone();
-    let linux_privileges = cores::detect_linux_privilege_status(&cores);
-    let device_identity = crate::hwid::collect_device_identity(
-        &st.data_dir,
-        persisted.settings.hwid_override.as_deref(),
-        &persisted.settings.device_name,
-    );
+    let linux_privileges = st.linux_privileges.read().await.clone();
+    let device_identity = st.device_identity.read().await.clone();
     let connection = st.runtime.lock().await.connection.clone();
+    let (kill_switch, ks_blocking_session) = {
+        let ks = st.kill_switch.lock().await;
+        (
+            ks.status_snapshot(&persisted.settings.tunnel.kill_switch, connection.status),
+            ks.is_blocking_session(),
+        )
+    };
+    update_close_hint(&st, connection.status, ks_blocking_session);
     AppStateSnapshot {
         servers: persisted.servers,
         subscriptions: persisted.subscriptions,
         routing_profiles: persisted.routing_profiles,
         settings: persisted.settings,
         connection,
+        kill_switch,
         cores,
         linux_privileges,
         device_identity,
@@ -77,11 +171,14 @@ pub async fn build_snapshot(app: &AppHandle) -> AppStateSnapshot {
 
 pub async fn persist_emit_and_tray(app: &AppHandle) {
     let st = app.state::<AppState>();
-    {
-        let p = st.persisted.read().await;
-        if let Err(e) = storage::save_state(&st.data_dir, &p) {
-            emit_toast(app, "error", &format!("Failed to save state: {}", e));
-        }
+    let data_dir = st.data_dir.clone();
+    let state_copy = st.persisted.read().await.clone();
+    let save_res = tokio::task::spawn_blocking(move || storage::save_state(&data_dir, &state_copy))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    if let Err(e) = save_res {
+        emit_toast(app, "error", &format!("Failed to save state: {}", e));
     }
     let snap = build_snapshot(app).await;
     tray::rebuild_tray_menu(app, &snap);
@@ -119,6 +216,14 @@ fn resolve_target_server(state: &PersistedState) -> Result<ServerNode, String> {
 pub async fn connect_internal_with_options(
     app: &AppHandle,
     allow_hot_switch: bool,
+) -> Result<(), String> {
+    connect_internal_ex(app, allow_hot_switch, false).await
+}
+
+async fn connect_internal_ex(
+    app: &AppHandle,
+    allow_hot_switch: bool,
+    preserve_session_killswitch: bool,
 ) -> Result<(), String> {
     let st = app.state::<AppState>();
     let (server, all_servers, settings, routing_opt) = {
@@ -180,9 +285,44 @@ pub async fn connect_internal_with_options(
         }
     }
 
+    let core_paths =
+        core_manager::resolve_all_core_binary_paths(&st.data_dir, &settings.custom_core_paths);
+    let was_already_connected = {
+        let rt = st.runtime.lock().await;
+        rt.connection.status == ConnectionStatus::Connected
+    };
+    let (ks_was_armed, cached_server_ips) = {
+        let ks = st.kill_switch.lock().await;
+        (ks.is_armed(), ks.get_cached_server_ips(&server.id))
+    };
+    let ks_mode = settings.tunnel.kill_switch.mode;
+    let ks_active_for_core = ks_mode != KillSwitchMode::Off || ks_was_armed;
+    let mut armed_by_this_connect = false;
+
+    if ks_mode == KillSwitchMode::Session && !ks_was_armed {
+        let arm_res = {
+            let mut ks = st.kill_switch.lock().await;
+            ks.arm_for_session(&st.data_dir, &settings.tunnel.kill_switch, &core_paths)
+        };
+        if let Err(msg) = arm_res {
+            {
+                let mut rt = st.runtime.lock().await;
+                rt.connection.status = ConnectionStatus::Error;
+                rt.connection.error = Some(msg.clone());
+                core_manager::push_log(app, &rt.logs, "error", "prism", msg.clone());
+            }
+            persist_emit_and_tray(app).await;
+            return Err(msg);
+        }
+        armed_by_this_connect = true;
+    }
+
     let (effective, fallback_reason) = config_gen::resolve_effective_backend(&server, &settings);
-    {
+    let my_gen = st.connect_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    st.connect_cancel.notify_waiters();
+    let logs = {
         let mut rt = st.runtime.lock().await;
+        core_manager::stop_processes_only(app, &st.data_dir, &mut rt).await;
         rt.connection = ConnectionInfo {
             status: ConnectionStatus::Connecting,
             server_id: Some(server.id.clone()),
@@ -197,25 +337,45 @@ pub async fn connect_internal_with_options(
             error: None,
             connected_at: None,
         };
-    }
+        update_close_hint(&st, ConnectionStatus::Connecting, ks_was_armed || armed_by_this_connect);
+        rt.logs.clone()
+    };
     let snap = build_snapshot(app).await;
     tray::rebuild_tray_menu(app, &snap);
     let _ = app.emit("state-changed", &snap);
 
-    let result = {
+    // Run blocking config generation, DNS resolution, spawn & readiness check WITHOUT holding st.runtime!
+    let prepare_res = core_manager::prepare_and_spawn_connection(
+        app,
+        &st.data_dir,
+        &server,
+        &all_servers,
+        &settings,
+        routing_opt.as_ref(),
+        &logs,
+        ks_active_for_core,
+        &cached_server_ips,
+        &st.connect_gen,
+        my_gen,
+        &st.connect_cancel,
+    )
+    .await;
+
+    let (result, resolved_ips, needs_tun) = {
         let mut rt = st.runtime.lock().await;
-        match core_manager::start_connection(
-            app,
-            &st.data_dir,
-            &server,
-            &all_servers,
-            &settings,
-            routing_opt.as_ref(),
-            &mut rt,
-        )
-        .await
-        {
-            Ok((_eff, _reason)) => Ok(()),
+        if st.connect_gen.load(Ordering::SeqCst) != my_gen {
+            drop(rt);
+            if let Ok(started) = prepare_res {
+                core_manager::abort_started_connection(started).await;
+            }
+            return Err("Connection attempt canceled".into());
+        }
+        match prepare_res {
+            Ok(started) => {
+                let needs_tun = started.needs_tun;
+                core_manager::commit_started_connection(app, &st.data_dir, started, &mut rt).await;
+                (Ok(()), rt.last_resolved_server_ips.clone(), needs_tun)
+            }
             Err((msg, needs_priv, eff, reason)) => {
                 rt.connection.status = ConnectionStatus::Error;
                 rt.connection.error = Some(msg.clone());
@@ -223,10 +383,42 @@ pub async fn connect_internal_with_options(
                 rt.connection.effective_backend = eff;
                 rt.connection.auto_fallback_reason = reason;
                 core_manager::push_log(app, &rt.logs, "error", "prism", msg.clone());
-                Err(msg)
+                (Err(msg), Vec::new(), false)
             }
         }
     };
+
+    if result.is_ok() {
+        #[cfg(target_os = "windows")]
+        if needs_tun && ks_active_for_core {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+            while !crate::killswitch::windows::is_tun_interface_present(config_gen::TUN_INTERFACE_NAME)
+            {
+                if tokio::time::Instant::now() >= deadline
+                    || st.connect_gen.load(Ordering::SeqCst) != my_gen
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+        let _ = needs_tun;
+        if st.connect_gen.load(Ordering::SeqCst) == my_gen {
+            let mut ks = st.kill_switch.lock().await;
+            ks.on_vpn_connected(config_gen::TUN_INTERFACE_NAME);
+            if !resolved_ips.is_empty() {
+                ks.record_resolved_server_ips(&st.data_dir, &server.id, resolved_ips);
+            }
+        }
+    } else if armed_by_this_connect
+        && !was_already_connected
+        && !preserve_session_killswitch
+        && st.connect_gen.load(Ordering::SeqCst) == my_gen
+    {
+        // Roll back Session Kill Switch only when an initial cold connect failed.
+        let mut ks = st.kill_switch.lock().await;
+        ks.on_vpn_disconnected_manual(&st.data_dir, &settings.tunnel.kill_switch);
+    }
 
     persist_emit_and_tray(app).await;
     result
@@ -238,9 +430,17 @@ pub async fn connect_internal(app: &AppHandle) -> Result<(), String> {
 
 pub async fn disconnect_internal(app: &AppHandle) {
     let st = app.state::<AppState>();
+    // Cancel any in-flight connect attempt immediately before waiting on st.runtime.
+    st.connect_gen.fetch_add(1, Ordering::SeqCst);
+    st.connect_cancel.notify_waiters();
+    let ks_settings = st.persisted.read().await.settings.tunnel.kill_switch.clone();
     {
         let mut rt = st.runtime.lock().await;
         core_manager::stop_connection(app, &st.data_dir, &mut rt).await;
+    }
+    {
+        let mut ks = st.kill_switch.lock().await;
+        ks.on_vpn_disconnected_manual(&st.data_dir, &ks_settings);
     }
     persist_emit_and_tray(app).await;
 }
@@ -248,15 +448,24 @@ pub async fn disconnect_internal(app: &AppHandle) {
 pub async fn handle_unexpected_exit(app: &AppHandle, proc_name: String, status: String) {
     let msg = format!("Core `{}` exited unexpectedly ({})", proc_name, status);
     let st = app.state::<AppState>();
-    {
+    let should_notify = {
         let mut rt = st.runtime.lock().await;
         if rt.connection.status != ConnectionStatus::Connected {
-            return;
+            false
+        } else {
+            core_manager::stop_connection(app, &st.data_dir, &mut rt).await;
+            rt.connection.status = ConnectionStatus::Error;
+            rt.connection.error = Some(msg.clone());
+            core_manager::push_log(app, &rt.logs, "error", "prism", msg.clone());
+            true
         }
-        core_manager::stop_connection(app, &st.data_dir, &mut rt).await;
-        rt.connection.status = ConnectionStatus::Error;
-        rt.connection.error = Some(msg.clone());
-        core_manager::push_log(app, &rt.logs, "error", "prism", msg.clone());
+    };
+    if !should_notify {
+        return;
+    }
+    {
+        let mut ks = st.kill_switch.lock().await;
+        ks.on_vpn_unexpected_exit();
     }
     emit_toast(app, "error", &msg);
     persist_emit_and_tray(app).await;
@@ -285,14 +494,23 @@ pub async fn toggle_privacy_internal(app: &AppHandle) {
 }
 
 pub async fn toggle_routing_internal(app: &AppHandle) {
-    let enabled = {
+    let (enabled, was_connected) = {
         let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
         p.settings.routing_enabled = !p.settings.routing_enabled;
-        p.settings.routing_enabled
+        let rt = st.runtime.lock().await;
+        (
+            p.settings.routing_enabled,
+            rt.connection.status == ConnectionStatus::Connected,
+        )
     };
     persist_emit_and_tray(app).await;
     emit_toast(app, "info", if enabled { "Routing rules enabled" } else { "Routing rules bypassed" });
+    if was_connected {
+        if let Err(e) = connect_internal_ex(app, false, true).await {
+            emit_toast(app, "error", &e);
+        }
+    }
 }
 
 pub async fn select_server_internal(
@@ -323,41 +541,17 @@ pub async fn select_server_internal(
 }
 
 pub fn enforce_lan_inbound_auth(tun: &mut TunnelSettings) -> bool {
-    if !tun.allow_lan {
-        return false;
-    }
-    let mut changed = false;
-    for (mode, user, pass) in [
-        (&mut tun.socks.auth_mode, &mut tun.socks.username, &mut tun.socks.password),
-        (&mut tun.http.auth_mode, &mut tun.http.username, &mut tun.http.password),
-    ] {
-        if *mode == InboundAuthMode::None
-            || (*mode == InboundAuthMode::Custom
-                && (user.trim().is_empty() || pass.trim().is_empty()))
-        {
-            *mode = InboundAuthMode::Auto;
-            changed = true;
-        }
-        if *mode == InboundAuthMode::Auto {
-            if user.trim().is_empty() {
-                *user = "prism".into();
-                changed = true;
-            }
-            if pass.trim().is_empty() {
-                *pass = uuid::Uuid::new_v4().simple().to_string()[..16].to_string();
-                changed = true;
-            }
-        }
-    }
-    changed
+    tun.enforce_lan_auth()
 }
 
 pub fn enforce_subscription_tls_policy(server: &mut ServerNode, sub_allow_insecure: bool) {
-    match &mut server.config {
-        ProtocolConfig::Vless(v) => v.tls.insecure = sub_allow_insecure,
-        ProtocolConfig::Trojan(t) => t.tls.insecure = sub_allow_insecure,
-        ProtocolConfig::Hysteria2(h) => h.insecure = sub_allow_insecure,
-        ProtocolConfig::WireGuard(_) => {}
+    if !sub_allow_insecure {
+        match &mut server.config {
+            ProtocolConfig::Vless(v) => v.tls.insecure = false,
+            ProtocolConfig::Trojan(t) => t.tls.insecure = false,
+            ProtocolConfig::Hysteria2(h) => h.insecure = false,
+            ProtocolConfig::WireGuard(_) => {}
+        }
     }
 }
 
@@ -425,9 +619,11 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
     let st = app.state::<AppState>();
     let mut notify_scheduler = false;
     let mut rescan_cores = false;
+    let mut refresh_device_id = false;
     let mut reconnect = false;
     let mut startup_change: Option<bool> = None;
     let mut lan_auth_auto_enabled = false;
+    let mut pending_ks_change: Option<KillSwitchSettings> = None;
 
     {
         let mut p = st.persisted.write().await;
@@ -462,7 +658,10 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
             s.send_hwid = sh;
         }
         if let Some(dn) = patch.device_name {
-            s.device_name = dn;
+            if s.device_name != dn {
+                s.device_name = dn;
+                refresh_device_id = true;
+            }
         }
         if let Some(sm) = patch.smart_select {
             s.smart_select = sm;
@@ -544,12 +743,12 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
         }
         if let Some(mut tun) = patch.tunnel {
             if tun.socks.auth_mode == InboundAuthMode::Auto && tun.socks.password.is_empty() {
-                tun.socks.password = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+                tun.socks.password = generate_inbound_password();
             }
             if tun.http.auth_mode == InboundAuthMode::Auto && tun.http.password.is_empty() {
-                tun.http.password = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+                tun.http.password = generate_inbound_password();
             }
-            if enforce_lan_inbound_auth(&mut tun) {
+            if tun.enforce_lan_auth() {
                 lan_auth_auto_enabled = true;
             }
             if tun.socks.port >= 1024 {
@@ -559,8 +758,20 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
                 s.http_port = tun.http.port;
             }
             tun.sanitize();
+            // Do not restart the VPN tunnel when only Kill Switch settings changed;
+            // `apply_kill_switch_internal` handles live firewall transitions cleanly.
+            let mut old_without_ks = s.tunnel.clone();
+            old_without_ks.kill_switch = tun.kill_switch.clone();
+            let non_ks_changed = serde_json::to_string(&old_without_ks).ok()
+                != serde_json::to_string(&tun).ok();
+            let ks_changed = s.tunnel.kill_switch != tun.kill_switch;
+            if ks_changed {
+                pending_ks_change = Some(tun.kill_switch.clone());
+            }
             s.tunnel = tun;
-            reconnect = true;
+            if non_ks_changed {
+                reconnect = true;
+            }
         }
         if let Some(mut adv) = patch.advanced {
             if adv.launch_at_startup != s.advanced.launch_at_startup {
@@ -568,8 +779,21 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
             }
             adv.server_resolving_dns_ip = adv.server_resolving_dns_ip.trim().to_string();
             adv.server_resolving_dns_domain = adv.server_resolving_dns_domain.trim().to_string();
+            let core_adv_changed = adv.use_local_dns != s.advanced.use_local_dns
+                || adv.enable_server_resolving != s.advanced.enable_server_resolving
+                || adv.server_resolving_dns_ip != s.advanced.server_resolving_dns_ip
+                || adv.server_resolving_dns_domain != s.advanced.server_resolving_dns_domain
+                || adv.packet_sniffing != s.advanced.packet_sniffing
+                || adv.bypass_local_addresses != s.advanced.bypass_local_addresses
+                || adv.excluded_routes != s.advanced.excluded_routes
+                || adv.tun_enabled != s.advanced.tun_enabled
+                || adv.tun_stack != s.advanced.tun_stack
+                || adv.tun_config_preset != s.advanced.tun_config_preset
+                || adv.enable_dns_for_tun != s.advanced.enable_dns_for_tun;
             s.advanced = adv;
-            reconnect = true;
+            if core_adv_changed {
+                reconnect = true;
+            }
         }
         if let Some(mut pg) = patch.ping {
             pg.max_concurrent = pg.max_concurrent.clamp(1, 64);
@@ -583,6 +807,9 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
         }
     }
 
+    if let Some(new_ks) = pending_ks_change {
+        let _ = apply_kill_switch_internal(app, new_ks).await;
+    }
     if let Some(enabled) = startup_change {
         if let Err(e) = core_manager::sync_launch_at_startup(enabled) {
             emit_toast(app, "warn", &format!("Autostart update failed: {}", e));
@@ -594,10 +821,18 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
     if notify_scheduler {
         st.scheduler_notify.notify_waiters();
     }
+    if refresh_device_id {
+        let _ = refresh_device_identity(app).await;
+    }
     if rescan_cores {
-        let custom = st.persisted.read().await.settings.custom_core_paths.clone();
-        let detected = core_manager::detect_core_binaries(&st.data_dir, &custom);
-        *st.cores.write().await = detected;
+        let _ = refresh_cores_and_privileges(app).await;
+        let (ks_cfg, custom) = {
+            let p = st.persisted.read().await;
+            (p.settings.tunnel.kill_switch.clone(), p.settings.custom_core_paths.clone())
+        };
+        let core_paths = core_manager::resolve_all_core_binary_paths(&st.data_dir, &custom);
+        let mut ks = st.kill_switch.lock().await;
+        let _ = ks.refresh_core_paths(&st.data_dir, &ks_cfg, &core_paths);
     }
 
     persist_emit_and_tray(app).await;
@@ -605,7 +840,7 @@ pub async fn apply_settings_patch(app: &AppHandle, patch: SettingsPatch) -> Resu
     if reconnect {
         let is_connected = st.runtime.lock().await.connection.status == ConnectionStatus::Connected;
         if is_connected {
-            if let Err(e) = connect_internal(app).await {
+            if let Err(e) = connect_internal_ex(app, false, true).await {
                 emit_toast(app, "error", &e);
             }
         }
@@ -925,12 +1160,106 @@ async fn add_subscription_internal(
     refresh_subscription_internal(app, &id).await
 }
 
-pub async fn quit_internal(app: &AppHandle) {
+pub async fn apply_kill_switch_internal(
+    app: &AppHandle,
+    new_ks: KillSwitchSettings,
+) -> Result<(), String> {
     let st = app.state::<AppState>();
+    let (prev_ks, custom_paths) = {
+        let p = st.persisted.read().await;
+        (
+            p.settings.tunnel.kill_switch.clone(),
+            p.settings.custom_core_paths.clone(),
+        )
+    };
+    let (is_connected, has_fwmark) = {
+        let rt = st.runtime.lock().await;
+        (
+            rt.connection.status == ConnectionStatus::Connected,
+            rt.core_has_fwmark,
+        )
+    };
+    let core_paths = core_manager::resolve_all_core_binary_paths(&st.data_dir, &custom_paths);
+
+    // If enabling Kill Switch on Linux while already connected to a core WITHOUT fwmark,
+    // reconnect cleanly first so the new core emits SO_MARK before the firewall drops traffic.
+    #[cfg(target_os = "linux")]
+    let need_fwmark_reconnect =
+        is_connected && new_ks.mode != KillSwitchMode::Off && !has_fwmark;
+    #[cfg(not(target_os = "linux"))]
+    let need_fwmark_reconnect = {
+        let _ = has_fwmark;
+        false
+    };
+
+    {
+        let mut p = st.persisted.write().await;
+        p.settings.tunnel.kill_switch = new_ks.clone();
+    }
+
+    if need_fwmark_reconnect {
+        if let Err(e) = connect_internal_ex(app, false, true).await {
+            let mut p = st.persisted.write().await;
+            p.settings.tunnel.kill_switch = prev_ks;
+            persist_emit_and_tray(app).await;
+            return Err(e);
+        }
+    }
+
+    let apply_res = {
+        let mut ks = st.kill_switch.lock().await;
+        ks.apply_settings_change(&st.data_dir, &new_ks, is_connected, &core_paths)
+    };
+    if let Err(e) = apply_res {
+        // Restore previous persisted mode so UI & disk stay honest if privilege/nft failed.
+        {
+            let mut p = st.persisted.write().await;
+            p.settings.tunnel.kill_switch = prev_ks;
+        }
+        persist_emit_and_tray(app).await;
+        return Err(e);
+    }
+
+    persist_emit_and_tray(app).await;
+    Ok(())
+}
+
+pub async fn disable_kill_switch_internal(app: &AppHandle) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let res = {
+        let mut ks = st.kill_switch.lock().await;
+        ks.emergency_disable(&st.data_dir)
+    };
+    if let Err(e) = res {
+        persist_emit_and_tray(app).await;
+        return Err(e);
+    }
+    {
+        let mut p = st.persisted.write().await;
+        p.settings.tunnel.kill_switch.mode = KillSwitchMode::Off;
+    }
+    persist_emit_and_tray(app).await;
+    emit_toast(app, "info", "Kill Switch disabled");
+    Ok(())
+}
+
+pub async fn disconnect_for_quit(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    st.connect_gen.fetch_add(1, Ordering::SeqCst);
+    st.connect_cancel.notify_waiters();
+    let ks_settings = st.persisted.read().await.settings.tunnel.kill_switch.clone();
     {
         let mut rt = st.runtime.lock().await;
         core_manager::stop_connection(app, &st.data_dir, &mut rt).await;
     }
+    {
+        let mut ks = st.kill_switch.lock().await;
+        ks.on_app_quit(&st.data_dir, &ks_settings);
+    }
+}
+
+pub async fn quit_internal(app: &AppHandle) {
+    disconnect_for_quit(app).await;
     app.exit(0);
 }
 
@@ -1065,9 +1394,22 @@ pub async fn update_subscription(
 
 #[tauri::command]
 pub async fn delete_subscription(app: AppHandle, id: String) -> Result<(), String> {
-    {
+    let deleted_connected = {
         let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
+        let connected_id = {
+            let rt = st.runtime.lock().await;
+            if rt.connection.status == ConnectionStatus::Connected {
+                rt.connection.server_id.clone()
+            } else {
+                None
+            }
+        };
+        let was_connected_removed = connected_id.as_deref().map(|cid| {
+            p.servers
+                .iter()
+                .any(|srv| srv.id == cid && srv.subscription_id.as_deref() == Some(id.as_str()))
+        }).unwrap_or(false);
         p.subscriptions.retain(|s| s.id != id);
         p.servers.retain(|srv| srv.subscription_id.as_deref() != Some(id.as_str()));
         let emb_id = format!("sub-{}", id);
@@ -1080,6 +1422,10 @@ pub async fn delete_subscription(app: AppHandle, id: String) -> Result<(), Strin
                 p.settings.active_server_id = p.servers.first().map(|s| s.id.clone());
             }
         }
+        was_connected_removed
+    };
+    if deleted_connected {
+        disconnect_internal(&app).await;
     }
     persist_emit_and_tray(&app).await;
     Ok(())
@@ -1101,13 +1447,22 @@ pub async fn refresh_all_subscriptions(app: AppHandle) -> Result<usize, String> 
 
 #[tauri::command]
 pub async fn delete_server(app: AppHandle, id: String) -> Result<(), String> {
-    {
+    let deleted_connected = {
         let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
+        let was_connected_removed = {
+            let rt = st.runtime.lock().await;
+            rt.connection.status == ConnectionStatus::Connected
+                && rt.connection.server_id.as_deref() == Some(id.as_str())
+        };
         p.servers.retain(|s| s.id != id);
         if p.settings.active_server_id.as_deref() == Some(id.as_str()) {
             p.settings.active_server_id = p.servers.first().map(|s| s.id.clone());
         }
+        was_connected_removed
+    };
+    if deleted_connected {
+        disconnect_internal(&app).await;
     }
     persist_emit_and_tray(&app).await;
     Ok(())
@@ -1127,6 +1482,7 @@ fn resolve_active_proxy_ping_target(
     connection: &ConnectionInfo,
     server_id: Option<&str>,
     active_server: Option<&ServerNode>,
+    t2p_session_auth: Option<&(String, String)>,
 ) -> Option<pinger::ProxyPingTarget> {
     if connection.status != ConnectionStatus::Connected {
         return None;
@@ -1139,16 +1495,8 @@ fn resolve_active_proxy_ping_target(
     if !settings.transport_mode.has_proxy() {
         return Some(pinger::ProxyPingTarget::DirectTun);
     }
-    let socks_port = if settings.tunnel.socks.port >= 1024 {
-        settings.tunnel.socks.port
-    } else {
-        settings.mixed_port
-    };
-    let http_port = if settings.tunnel.http.port >= 1024 {
-        settings.tunnel.http.port
-    } else {
-        settings.http_port
-    };
+    let socks_port = settings.effective_socks_port();
+    let http_port = settings.effective_http_port();
     let socks_auth = if settings.tunnel.socks.auth_mode != InboundAuthMode::None
         && !settings.tunnel.socks.username.is_empty()
         && !settings.tunnel.socks.password.is_empty()
@@ -1158,7 +1506,7 @@ fn resolve_active_proxy_ping_target(
             settings.tunnel.socks.password.clone(),
         ))
     } else {
-        None
+        t2p_session_auth.cloned()
     };
     let http_auth = if settings.tunnel.http.auth_mode != InboundAuthMode::None
         && !settings.tunnel.http.username.is_empty()
@@ -1193,6 +1541,21 @@ fn resolve_active_proxy_ping_target(
     }
 }
 
+fn resolve_diagnostics_target(
+    settings: &AppSettings,
+    connection: &ConnectionInfo,
+    active_server: Option<&ServerNode>,
+    t2p_session_auth: Option<&(String, String)>,
+) -> Option<pinger::ProxyPingTarget> {
+    if connection.status != ConnectionStatus::Connected {
+        return None;
+    }
+    if settings.transport_mode.has_tun() && settings.advanced.tun_enabled {
+        return Some(pinger::ProxyPingTarget::DirectTun);
+    }
+    resolve_active_proxy_ping_target(settings, connection, None, active_server, t2p_session_auth)
+}
+
 #[tauri::command]
 pub async fn ping_server(app: AppHandle, id: String) -> Result<PingResult, String> {
     let (host, port, proto, ping_settings, proxy_target) = {
@@ -1200,11 +1563,13 @@ pub async fn ping_server(app: AppHandle, id: String) -> Result<PingResult, Strin
         let p = st.persisted.read().await;
         let rt = st.runtime.lock().await;
         let s = p.servers.iter().find(|n| n.id == id).ok_or("Server not found")?;
+        let t2p_auth = rt.tun2proxy_session.as_ref().and_then(|sess| sess.socks_auth.as_ref());
         let target = resolve_active_proxy_ping_target(
             &p.settings,
             &rt.connection,
             Some(id.as_str()),
             Some(s),
+            t2p_auth,
         );
         (s.address.clone(), s.port, s.protocol, p.settings.ping.clone(), target)
     };
@@ -1250,16 +1615,18 @@ pub async fn ping_all_servers(
         let active_server_node = active_srv
             .as_deref()
             .and_then(|sid| p.servers.iter().find(|s| s.id == sid));
+        let t2p_auth = rt.tun2proxy_session.as_ref().and_then(|sess| sess.socks_auth.as_ref());
         let active_target = resolve_active_proxy_ping_target(
             &p.settings,
             &rt.connection,
             None,
             active_server_node,
+            t2p_auth,
         );
         (targets, p.settings.ping.clone(), active_srv, active_target)
     };
     let count = targets.len();
-    let results = Arc::new(Mutex::new(Vec::with_capacity(count)));
+    let results = Arc::new(std::sync::Mutex::new(Vec::with_capacity(count)));
     let results_cb = results.clone();
     let app_cb = app.clone();
 
@@ -1270,17 +1637,15 @@ pub async fn ping_all_servers(
         active_target,
         Arc::new(move |r| {
             let _ = app_cb.emit("ping-result", &r);
-            let res_c = results_cb.clone();
-            tauri::async_runtime::spawn(async move {
-                res_c.lock().await.push(r);
-            });
+            if let Ok(mut guard) = results_cb.lock() {
+                guard.push(r);
+            }
         }),
     )
     .await;
 
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let batch = std::mem::take(&mut *results.lock().unwrap_or_else(|e| e.into_inner()));
     {
-        let batch = results.lock().await;
         let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
         let ts = now_ms();
@@ -1404,6 +1769,26 @@ pub async fn import_routing_profile(
     Ok(profile)
 }
 
+static GEO_DOWNLOAD_LOCK: Mutex<()> = Mutex::const_new(());
+static GEO_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn is_trusted_geo_asset_host(host: &str) -> bool {
+    let low = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "github.com"
+            | "raw.githubusercontent.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "cdn.jsdelivr.net"
+    )
+}
+
+fn is_github_host(host: &str) -> bool {
+    let low = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    low == "github.com" || low.ends_with(".githubusercontent.com")
+}
+
 #[tauri::command]
 pub async fn download_geo_asset(
     app: AppHandle,
@@ -1411,6 +1796,7 @@ pub async fn download_geo_asset(
     url: String,
     profile_id: Option<String>,
 ) -> Result<i64, String> {
+    let _geo_guard = GEO_DOWNLOAD_LOCK.lock().await;
     let kind_clean = kind.trim().to_lowercase();
     let (file_name, sibling_name) = match kind_clean.as_str() {
         "geoip" => ("geoip.dat", "geosite.dat"),
@@ -1422,18 +1808,40 @@ pub async fn download_geo_asset(
     if parsed.scheme() != "https" {
         return Err("Geo asset URL must use https://".into());
     }
+    if subscription::is_local_or_private_url(&parsed) {
+        return Err("Geo asset URL must not target a private or loopback address".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Geo asset URL is missing a host".to_string())?
+        .to_string();
 
-    let (ua, data_dir, custom_paths) = {
+    let (ua, data_dir, custom_paths, is_sub_profile) = {
         let st = app.state::<AppState>();
         let p = st.persisted.read().await;
+        let is_sub = profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|pid| p.routing_profiles.iter().find(|r| r.id == pid))
+            .map(|r| matches!(r.source, RoutingSource::Subscription { .. }))
+            .unwrap_or(false);
         (
             subscription::resolve_user_agent(&p.settings.tunnel),
             st.data_dir.clone(),
             p.settings.custom_core_paths.clone(),
+            is_sub,
         )
     };
+    if is_sub_profile && !is_trusted_geo_asset_host(&host) {
+        return Err(format!(
+            "Refusing untrusted geo asset host `{}` for subscription routing profile",
+            host
+        ));
+    }
 
     const MAX_GEO_ASSET_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_GEO_CHECKSUM_BYTES: usize = 64 * 1024;
     let initial = parsed.clone();
     let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
         match subscription::validate_redirect_target(&initial, attempt.previous(), attempt.url()) {
@@ -1444,6 +1852,7 @@ pub async fn download_geo_asset(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
         .redirect(redirect_policy)
+        .dns_resolver(Arc::new(subscription::SafeDnsResolver))
         .user_agent(ua)
         .build()
         .map_err(|e| e.to_string())?;
@@ -1455,34 +1864,40 @@ pub async fn download_geo_asset(
     if !resp.status().is_success() {
         return Err(format!("Failed to download {}: HTTP {}", file_name, resp.status()));
     }
-    let content_len = resp.content_length();
-    if let Some(len) = content_len {
-        if len > MAX_GEO_ASSET_BYTES as u64 {
-            return Err(format!(
-                "Geo asset {} exceeds maximum allowed size ({} > {} bytes)",
-                file_name, len, MAX_GEO_ASSET_BYTES
-            ));
-        }
-    }
-    use futures::StreamExt;
-    let mut stream = resp.bytes_stream();
-    let mut bytes = Vec::with_capacity(
-        content_len
-            .unwrap_or(0)
-            .min(MAX_GEO_ASSET_BYTES as u64) as usize,
-    );
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Failed to read {} body: {}", file_name, e))?;
-        if bytes.len().saturating_add(chunk.len()) > MAX_GEO_ASSET_BYTES {
-            return Err(format!(
-                "Geo asset {} exceeded maximum allowed size ({} bytes)",
-                file_name, MAX_GEO_ASSET_BYTES
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = subscription::read_bounded_bytes(resp, MAX_GEO_ASSET_BYTES, file_name).await?;
     if bytes.len() < 1024 {
         return Err(format!("Downloaded {} looks too small ({} bytes)", file_name, bytes.len()));
+    }
+
+    // Verify SHA-256 sidecar checksum (fail-closed for GitHub hosts; best-effort verified elsewhere).
+    let checksum_url = format!("{}.sha256sum", url_clean);
+    let github_host = is_github_host(&host);
+    let mut expected_sha256: Option<String> = None;
+    match client
+        .get(&checksum_url)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+    {
+        Ok(cs_resp) if cs_resp.status().is_success() => {
+            if let Ok(cs_bytes) =
+                subscription::read_bounded_bytes(cs_resp, MAX_GEO_CHECKSUM_BYTES, "geo checksum")
+                    .await
+            {
+                let cs_text = String::from_utf8_lossy(&cs_bytes);
+                expected_sha256 = cores::parse_sha256_from_checksum_text(&cs_text, file_name);
+            }
+        }
+        _ => {}
+    }
+    if let Some(exp) = expected_sha256 {
+        cores::verify_sha256(&bytes, &exp)
+            .map_err(|e| format!("Integrity check failed for {}: {}", file_name, e))?;
+    } else if github_host {
+        return Err(format!(
+            "Refusing to install {}: missing verified .sha256sum checksum from {}",
+            file_name, host
+        ));
     }
 
     let cores_dir = data_dir.join("cores");
@@ -1501,8 +1916,12 @@ pub async fn download_geo_asset(
     }
 
     let dest = cores_dir.join(file_name);
-    let tmp = cores_dir.join(format!("{}.tmp", file_name));
-    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    let seq = GEO_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = cores_dir.join(format!("{}.{}.{}.tmp", file_name, std::process::id(), seq));
+    if let Err(e) = storage::write_private_file(&tmp, &bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write temp {}: {}", file_name, e));
+    }
     std::fs::rename(&tmp, &dest).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
@@ -1579,8 +1998,27 @@ pub fn validate_routing_json(json_str: String) -> Result<RoutingProfile, String>
 }
 
 #[tauri::command]
-pub fn discover_installed_apps() -> Vec<InstalledApp> {
-    routing::discover_installed_apps()
+pub async fn discover_installed_apps() -> Vec<InstalledApp> {
+    tokio::task::spawn_blocking(routing::discover_installed_apps)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn get_server_raw_config(app: AppHandle, id: String) -> Result<String, String> {
+    let st = app.state::<AppState>();
+    let p = st.persisted.read().await;
+    let srv = p
+        .servers
+        .iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| "Server not found".to_string())?;
+    if let Some(ref raw_json) = srv.raw_json {
+        if !raw_json.is_empty() {
+            return Ok(raw_json.clone());
+        }
+    }
+    Ok(srv.raw_uri.clone())
 }
 
 #[tauri::command]
@@ -1589,31 +2027,43 @@ pub async fn preview_core_config(
     server_id: Option<String>,
 ) -> Result<GeneratedConfigPreview, String> {
     let st = app.state::<AppState>();
-    let p = st.persisted.read().await;
-    let server = if let Some(id) = server_id {
-        p.servers
-            .iter()
-            .find(|s| s.id == id)
-            .cloned()
-            .ok_or_else(|| "Server not found".to_string())?
-    } else {
-        resolve_target_server(&p)?
+    let (server, settings, routing_opt, data_dir, privacy_mode) = {
+        let p = st.persisted.read().await;
+        let server = if let Some(id) = server_id {
+            p.servers
+                .iter()
+                .find(|s| s.id == id)
+                .cloned()
+                .ok_or_else(|| "Server not found".to_string())?
+        } else {
+            resolve_target_server(&p)?
+        };
+        (
+            server,
+            p.settings.clone(),
+            active_routing(&p).cloned(),
+            st.data_dir.clone(),
+            p.settings.privacy_mode,
+        )
     };
-    let routing_opt = active_routing(&p);
-    let xray_bin = core_manager::resolve_binary_path(
-        CoreBackend::Xray,
-        &st.data_dir,
-        &p.settings.custom_core_paths,
-    );
-    let asset_dir = config_gen::find_xray_asset_dir(&st.data_dir, xray_bin.as_deref());
-    let mut preview = config_gen::generate_config(
-        &server,
-        &p.settings,
-        routing_opt,
-        "<generated-at-connect>",
-        asset_dir.as_deref(),
-    )?;
-    if p.settings.privacy_mode {
+    let mut preview = tokio::task::spawn_blocking(move || {
+        let xray_bin = core_manager::resolve_binary_path(
+            CoreBackend::Xray,
+            &data_dir,
+            &settings.custom_core_paths,
+        );
+        let asset_dir = config_gen::find_xray_asset_dir(&data_dir, xray_bin.as_deref());
+        config_gen::generate_config(
+            &server,
+            &settings,
+            routing_opt.as_ref(),
+            "<generated-at-connect>",
+            asset_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if privacy_mode {
         redact_config_preview(&mut preview);
     }
     Ok(preview)
@@ -1621,10 +2071,7 @@ pub async fn preview_core_config(
 
 #[tauri::command]
 pub async fn detect_cores(app: AppHandle) -> Result<Vec<CoreBinaryInfo>, String> {
-    let st = app.state::<AppState>();
-    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
-    let detected = core_manager::detect_core_binaries(&st.data_dir, &custom);
-    *st.cores.write().await = detected.clone();
+    let detected = refresh_cores_and_privileges(&app).await;
     persist_emit_and_tray(&app).await;
     Ok(detected)
 }
@@ -1632,11 +2079,21 @@ pub async fn detect_cores(app: AppHandle) -> Result<Vec<CoreBinaryInfo>, String>
 #[tauri::command]
 pub async fn download_core(app: AppHandle, backend: CoreBackend) -> Result<CoreBinaryInfo, String> {
     let st = app.state::<AppState>();
-    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
+    let (custom, ks_cfg) = {
+        let p = st.persisted.read().await;
+        (
+            p.settings.custom_core_paths.clone(),
+            p.settings.tunnel.kill_switch.clone(),
+        )
+    };
     let data_dir = st.data_dir.clone();
     let info = cores::download_and_install_core(&app, &data_dir, backend, &custom).await?;
-    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
-    *st.cores.write().await = detected;
+    let _ = refresh_cores_and_privileges(&app).await;
+    let core_paths = core_manager::resolve_all_core_binary_paths(&data_dir, &custom);
+    {
+        let mut ks = st.kill_switch.lock().await;
+        let _ = ks.refresh_core_paths(&data_dir, &ks_cfg, &core_paths);
+    }
     persist_emit_and_tray(&app).await;
     emit_toast(
         &app,
@@ -1653,18 +2110,29 @@ pub async fn grant_tun_privilege(app: AppHandle, backend: CoreBackend) -> Result
     let data_dir = st.data_dir.clone();
     let (path, source) = core_manager::resolve_binary_with_source(backend, &data_dir, &custom)
         .ok_or_else(|| format!("{} binary not found", backend.label()))?;
-    if source == "custom" {
-        return Err(
-            "Automatic TUN privilege elevation is disabled for custom core paths (`custom`) for security reasons. Apply setcap manually if you trust this binary."
-                .into(),
-        );
+    if source == "custom" || source == "system" {
+        return Err(format!(
+            "Automatic TUN privilege elevation is disabled for `{}` core paths for security reasons. Apply setcap manually if you trust this binary.",
+            source
+        ));
     }
     let canon = cores::validate_cap_target_path(&path)?;
+    let promoted_check = if source == "downloaded" {
+        canon
+            .file_name()
+            .map(|n| PathBuf::from(cores::LINUX_PRIVILEGED_CORES_DIR).join(n))
+    } else {
+        None
+    };
     let msg = tokio::task::spawn_blocking(move || cores::grant_tun_capability(&canon))
         .await
         .map_err(|e| e.to_string())??;
-    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
-    *st.cores.write().await = detected;
+    if let Some(promoted) = promoted_check {
+        if promoted.is_file() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    let _ = refresh_cores_and_privileges(&app).await;
     persist_emit_and_tray(&app).await;
     emit_toast(&app, "success", &msg);
     Ok(msg)
@@ -1677,23 +2145,39 @@ pub async fn setup_linux_privileges(app: AppHandle) -> Result<String, String> {
     let data_dir = st.data_dir.clone();
     let current = core_manager::detect_core_binaries(&data_dir, &custom);
     let mut bins: Vec<PathBuf> = Vec::new();
+    let mut downloaded_to_cleanup: Vec<PathBuf> = Vec::new();
     for c in current.iter().filter(|c| c.available && !c.has_tun_privilege) {
-        if c.source == "custom" {
+        if c.source == "custom" || c.source == "system" {
             return Err(format!(
-                "Automatic TUN privilege elevation is disabled for custom core paths (`custom`) for security reasons ({}). Remove the custom override or apply setcap manually.",
+                "Automatic TUN privilege elevation is disabled for `{}` core paths for security reasons ({}). Remove the override or apply setcap manually.",
+                c.source,
                 c.backend.label()
             ));
         }
         if let Some(ref p) = c.path {
-            bins.push(cores::validate_cap_target_path(&PathBuf::from(p))?);
+            let canon = cores::validate_cap_target_path(&PathBuf::from(p))?;
+            if c.source == "downloaded" {
+                downloaded_to_cleanup.push(canon.clone());
+            }
+            bins.push(canon);
         }
     }
-    let need_polkit = !cores::check_dns_polkit_rule_installed();
+    let need_polkit =
+        !cores::check_dns_polkit_rule_installed() || !cores::check_killswitch_polkit_rule_installed();
     let msg = tokio::task::spawn_blocking(move || cores::install_linux_privileges_once(&bins, need_polkit))
         .await
         .map_err(|e| e.to_string())??;
-    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
-    *st.cores.write().await = detected;
+    for old_dl in downloaded_to_cleanup {
+        if let Some(name) = old_dl.file_name() {
+            if PathBuf::from(cores::LINUX_PRIVILEGED_CORES_DIR)
+                .join(name)
+                .is_file()
+            {
+                let _ = std::fs::remove_file(&old_dl);
+            }
+        }
+    }
+    let _ = refresh_cores_and_privileges(&app).await;
     persist_emit_and_tray(&app).await;
     emit_toast(&app, "success", &msg);
     Ok(msg)
@@ -1702,13 +2186,18 @@ pub async fn setup_linux_privileges(app: AppHandle) -> Result<String, String> {
 #[tauri::command]
 pub async fn remove_linux_polkit_rule(app: AppHandle) -> Result<String, String> {
     let st = app.state::<AppState>();
-    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
     let data_dir = st.data_dir.clone();
     let msg = tokio::task::spawn_blocking(cores::remove_linux_polkit_rule)
         .await
         .map_err(|e| e.to_string())??;
-    let detected = core_manager::detect_core_binaries(&data_dir, &custom);
-    *st.cores.write().await = detected;
+    {
+        st.kill_switch.lock().await.mark_externally_disabled(&data_dir);
+    }
+    {
+        let mut p = st.persisted.write().await;
+        p.settings.tunnel.kill_switch.mode = KillSwitchMode::Off;
+    }
+    let _ = refresh_cores_and_privileges(&app).await;
     persist_emit_and_tray(&app).await;
     emit_toast(&app, "info", &msg);
     Ok(msg)
@@ -1717,12 +2206,8 @@ pub async fn remove_linux_polkit_rule(app: AppHandle) -> Result<String, String> 
 #[tauri::command]
 pub async fn get_about_info(app: AppHandle) -> Result<SystemAboutInfo, String> {
     let st = app.state::<AppState>();
-    let (custom, hwid_override) = {
-        let p = st.persisted.read().await;
-        (p.settings.custom_core_paths.clone(), p.settings.hwid_override.clone())
-    };
-    let cores = core_manager::detect_core_binaries(&st.data_dir, &custom);
-    *st.cores.write().await = cores.clone();
+    let hwid_override = st.persisted.read().await.settings.hwid_override.clone();
+    let cores = refresh_cores_and_privileges(&app).await;
     Ok(core_manager::get_system_about_info(
         &st.data_dir,
         hwid_override.as_deref(),
@@ -1732,39 +2217,31 @@ pub async fn get_about_info(app: AppHandle) -> Result<SystemAboutInfo, String> {
 
 #[tauri::command]
 pub async fn regenerate_hwid(app: AppHandle) -> Result<DeviceIdentityInfo, String> {
-    let st = app.state::<AppState>();
-    let identity = {
+    {
+        let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
-        let seed = uuid::Uuid::new_v4().to_string();
-        p.settings.hwid_override = Some(seed);
-        crate::hwid::collect_device_identity(
-            &st.data_dir,
-            p.settings.hwid_override.as_deref(),
-            &p.settings.device_name,
-        )
-    };
+        p.settings.hwid_override = Some(uuid::Uuid::new_v4().to_string());
+    }
+    let identity = refresh_device_identity(&app).await;
     persist_emit_and_tray(&app).await;
     Ok(identity)
 }
 
 #[tauri::command]
 pub async fn reset_hwid(app: AppHandle) -> Result<DeviceIdentityInfo, String> {
-    let st = app.state::<AppState>();
-    let identity = {
+    {
+        let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
         p.settings.hwid_override = None;
-        crate::hwid::collect_device_identity(
-            &st.data_dir,
-            None,
-            &p.settings.device_name,
-        )
-    };
+    }
+    let identity = refresh_device_identity(&app).await;
     persist_emit_and_tray(&app).await;
     Ok(identity)
 }
 
 #[tauri::command]
 pub async fn reset_user_data(app: AppHandle) -> Result<(), String> {
+    let _ = disable_kill_switch_internal(&app).await;
     disconnect_internal(&app).await;
     let st = app.state::<AppState>();
     {
@@ -1782,6 +2259,8 @@ pub async fn reset_user_data(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn reset_settings(app: AppHandle) -> Result<(), String> {
+    let _ = disable_kill_switch_internal(&app).await;
+    disconnect_internal(&app).await;
     let st = app.state::<AppState>();
     {
         let mut p = st.persisted.write().await;
@@ -1791,8 +2270,8 @@ pub async fn reset_settings(app: AppHandle) -> Result<(), String> {
         p.settings.active_server_id = active_srv;
         p.settings.active_routing_id = active_rt;
     }
-    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
-    *st.cores.write().await = core_manager::detect_core_binaries(&st.data_dir, &custom);
+    let _ = refresh_cores_and_privileges(&app).await;
+    let _ = refresh_device_identity(&app).await;
     st.scheduler_notify.notify_waiters();
     persist_emit_and_tray(&app).await;
     emit_toast(&app, "info", "Settings reset to defaults");
@@ -1801,8 +2280,8 @@ pub async fn reset_settings(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn reset_tun_config(app: AppHandle) -> Result<(), String> {
-    let st = app.state::<AppState>();
-    {
+    let was_connected = {
+        let st = app.state::<AppState>();
         let mut p = st.persisted.write().await;
         p.settings.advanced.tun_enabled = true;
         p.settings.advanced.tun_stack = "mixed".into();
@@ -1810,8 +2289,15 @@ pub async fn reset_tun_config(app: AppHandle) -> Result<(), String> {
         p.settings.advanced.enable_dns_for_tun = true;
         p.settings.advanced.excluded_routes.clear();
         p.settings.transport_mode = TransportMode::TunProxy;
-    }
+        let rt = st.runtime.lock().await;
+        rt.connection.status == ConnectionStatus::Connected
+    };
     persist_emit_and_tray(&app).await;
+    if was_connected {
+        if let Err(e) = connect_internal_ex(&app, false, true).await {
+            emit_toast(&app, "error", &e);
+        }
+    }
     emit_toast(&app, "info", "TUN configuration reset");
     Ok(())
 }
@@ -1823,13 +2309,14 @@ pub async fn restart_background_service(app: AppHandle) -> Result<(), String> {
         let rt = st.runtime.lock().await;
         rt.connection.status == ConnectionStatus::Connected
     };
-    let st = app.state::<AppState>();
-    core_manager::cleanup_orphaned_processes(&st.data_dir);
-    let custom = st.persisted.read().await.settings.custom_core_paths.clone();
-    *st.cores.write().await = core_manager::detect_core_binaries(&st.data_dir, &custom);
+    if !was_connected {
+        let st = app.state::<AppState>();
+        core_manager::cleanup_orphaned_processes(&st.data_dir);
+    }
+    let _ = refresh_cores_and_privileges(&app).await;
     if was_connected {
-        disconnect_internal(&app).await;
-        connect_internal(&app).await?;
+        // Reconnect atomically while preserving any active Session Kill Switch firewall rules.
+        connect_internal_ex(&app, false, true).await?;
     } else {
         persist_emit_and_tray(&app).await;
     }
@@ -1842,7 +2329,7 @@ pub async fn regenerate_inbound_credentials(app: AppHandle, kind: String) -> Res
     let st = app.state::<AppState>();
     {
         let mut p = st.persisted.write().await;
-        let pwd = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+        let pwd = generate_inbound_password();
         if kind == "http" {
             p.settings.tunnel.http.username = "prism".into();
             p.settings.tunnel.http.password = pwd;
@@ -1885,12 +2372,8 @@ pub async fn run_network_diagnostics(
             .server_id
             .as_deref()
             .and_then(|sid| p.servers.iter().find(|s| s.id == sid));
-        let target = resolve_active_proxy_ping_target(
-            &p.settings,
-            &rt.connection,
-            None,
-            active_server,
-        );
+        let t2p_auth = rt.tun2proxy_session.as_ref().and_then(|sess| sess.socks_auth.as_ref());
+        let target = resolve_diagnostics_target(&p.settings, &rt.connection, active_server, t2p_auth);
         let connected = rt.connection.status == ConnectionStatus::Connected;
         (target, connected)
     };
@@ -1911,14 +2394,30 @@ pub async fn check_service_availability(
             .server_id
             .as_deref()
             .and_then(|sid| p.servers.iter().find(|s| s.id == sid));
-        resolve_active_proxy_ping_target(
-            &p.settings,
-            &rt.connection,
-            None,
-            active_server,
-        )
+        let t2p_auth = rt.tun2proxy_session.as_ref().and_then(|sess| sess.socks_auth.as_ref());
+        resolve_diagnostics_target(&p.settings, &rt.connection, active_server, t2p_auth)
     };
     diagnostics::check_services(proxy_target, target).await
+}
+
+#[tauri::command]
+pub async fn set_kill_switch_settings(
+    app: AppHandle,
+    settings: KillSwitchSettings,
+) -> Result<(), String> {
+    apply_kill_switch_internal(&app, settings).await
+}
+
+#[tauri::command]
+pub async fn disable_kill_switch(app: AppHandle) -> Result<(), String> {
+    disable_kill_switch_internal(&app).await
+}
+
+#[tauri::command]
+pub async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    crate::killswitch::relaunch_as_admin()?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1941,8 +2440,53 @@ mod security_tests {
         assert!(matches!(&node.config, ProtocolConfig::Trojan(t) if t.tls.insecure));
         enforce_subscription_tls_policy(&mut node, false);
         assert!(matches!(&node.config, ProtocolConfig::Trojan(t) if !t.tls.insecure));
-        enforce_subscription_tls_policy(&mut node, true);
-        assert!(matches!(&node.config, ProtocolConfig::Trojan(t) if t.tls.insecure));
+
+        // Re-parse insecure node: sub_allow_insecure=true permits it to remain insecure.
+        let mut insecure_node = parser::parse_uri(
+            "trojan://pw@t.example.com:443?security=tls&allowInsecure=1#T",
+            Some("sub1"),
+        )
+        .unwrap();
+        enforce_subscription_tls_policy(&mut insecure_node, true);
+        assert!(matches!(&insecure_node.config, ProtocolConfig::Trojan(t) if t.tls.insecure));
+
+        // Secure node MUST NEVER be downgraded to insecure=true by subscription flag!
+        let mut secure_node = parser::parse_uri(
+            "trojan://pw@t.example.com:443?security=tls#T-Secure",
+            Some("sub1"),
+        )
+        .unwrap();
+        assert!(matches!(&secure_node.config, ProtocolConfig::Trojan(t) if !t.tls.insecure));
+        enforce_subscription_tls_policy(&mut secure_node, true);
+        assert!(matches!(&secure_node.config, ProtocolConfig::Trojan(t) if !t.tls.insecure));
+    }
+
+    #[test]
+    fn resolve_diagnostics_target_uses_direct_tun_for_tun_proxy_and_tun_only() {
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.advanced.tun_enabled = true;
+        let mut conn = ConnectionInfo::default();
+        conn.status = ConnectionStatus::Connected;
+        conn.effective_backend = CoreBackend::SingBox;
+
+        settings.transport_mode = TransportMode::TunProxy;
+        assert!(matches!(
+            resolve_diagnostics_target(&settings, &conn, None, None),
+            Some(pinger::ProxyPingTarget::DirectTun)
+        ));
+
+        settings.transport_mode = TransportMode::TunOnly;
+        assert!(matches!(
+            resolve_diagnostics_target(&settings, &conn, None, None),
+            Some(pinger::ProxyPingTarget::DirectTun)
+        ));
+
+        settings.transport_mode = TransportMode::ProxyOnly;
+        assert!(matches!(
+            resolve_diagnostics_target(&settings, &conn, None, None),
+            Some(pinger::ProxyPingTarget::Http { .. })
+        ));
     }
 
     #[test]
@@ -1954,9 +2498,19 @@ mod security_tests {
         let changed = enforce_lan_inbound_auth(&mut tun);
         assert!(changed);
         assert_eq!(tun.socks.auth_mode, InboundAuthMode::Auto);
-        assert!(!tun.socks.password.is_empty());
+        assert_eq!(tun.socks.password.len(), 32);
         assert_eq!(tun.http.auth_mode, InboundAuthMode::Auto);
-        assert!(!tun.http.password.is_empty());
+        assert_eq!(tun.http.password.len(), 32);
+    }
+
+    #[test]
+    fn validates_trusted_geo_asset_hosts() {
+        assert!(is_trusted_geo_asset_host("github.com"));
+        assert!(is_trusted_geo_asset_host("raw.githubusercontent.com"));
+        assert!(is_trusted_geo_asset_host("cdn.jsdelivr.net"));
+        assert!(is_trusted_geo_asset_host("GITHUB.COM."));
+        assert!(!is_trusted_geo_asset_host("evil.example.com"));
+        assert!(!is_trusted_geo_asset_host("github.com.evil.test"));
     }
 
     #[test]

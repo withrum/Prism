@@ -1,6 +1,6 @@
 # Maintainer: withrum <domaska3443@gmail.com>
 pkgname=prism
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Cross-platform desktop VPN client built with Tauri 2, Rust, and React (sing-box, Xray-core, tun2proxy)"
 arch=('x86_64')
@@ -10,6 +10,7 @@ depends=('webkit2gtk-4.1' 'gtk3' 'dbus' 'libcap' 'polkit')
 optdepends=(
   'libayatana-appindicator: system tray icon support'
   'libappindicator-gtk3: system tray icon support (GTK3)'
+  'nftables: Linux Kill Switch firewall support'
 )
 install=prism.install
 options=('!strip' '!debug')

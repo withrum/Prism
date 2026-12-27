@@ -1,10 +1,12 @@
 import { useEffect, useId, useState } from "react";
 import { X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { isValidHttpUrl } from "../lib/validation";
 import { usePrismStore } from "../store/usePrismStore";
 import { ExpressiveLoader } from "./ui/ExpressiveShape";
 import { ModalDialog } from "./ui/ModalDialog";
 import { PrismSelect } from "./ui/PrismSelect";
+import { PrismSwitchRow } from "./ui/PrismSwitch";
 
 type HwidMode = "inherit" | "on" | "off";
 
@@ -50,20 +52,26 @@ export function EditSubscriptionModal() {
 
   const close = () => setEditingId(null);
 
+  const trimmedUrl = url.trim();
+  const urlValid = isValidHttpUrl(trimmedUrl);
+  const showUrlError = trimmedUrl.length > 0 && !urlValid;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sub || !url.trim()) return;
+    if (!sub || !trimmedUrl || !urlValid || busy) return;
     setBusy(true);
     try {
-      await updateSubscription(sub.id, name.trim() || sub.name, url.trim(), enabled, {
+      const ok = await updateSubscription(sub.id, name.trim() || sub.name, trimmedUrl, enabled, {
         hideSettings,
         encrypted,
         allowInsecure,
       });
+      if (!ok) return;
       const nextHwid = hwidMode === "on" ? true : hwidMode === "off" ? false : null;
       const curHwid = sub.send_hwid_override ?? null;
       if (nextHwid !== curHwid) {
-        await setSubscriptionHwidOverride(sub.id, nextHwid);
+        const hwidOk = await setSubscriptionHwidOverride(sub.id, nextHwid);
+        if (!hwidOk) return;
       }
       pushToast("success", t.editSubModal.subSaved);
       close();
@@ -121,30 +129,42 @@ export function EditSubscriptionModal() {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="https://example.com/sub/…"
-            className="content-input h-11 px-3.5 font-mono text-[0.75rem] placeholder:text-ink-3"
+            aria-invalid={showUrlError}
+            className={`content-input h-11 px-3.5 font-mono text-[0.75rem] placeholder:text-ink-3 ${
+              showUrlError ? "!border-[var(--sem-red-fg)]" : ""
+            }`}
           />
+          {showUrlError && (
+            <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">
+              {t.errors.invalidSubUrl}
+            </span>
+          )}
         </label>
 
         <div className="content-pane flex flex-col gap-1.5 p-2.5">
-          <SubToggleRow
+          <PrismSwitchRow
+            compact
             label={t.editSubModal.enabled}
             hint={t.editSubModal.enabledHint}
             checked={enabled}
             onChange={setEnabled}
           />
-          <SubToggleRow
+          <PrismSwitchRow
+            compact
             label={t.addModal.hideSettings}
             hint={t.addModal.hideSettingsHint}
             checked={hideSettings}
             onChange={setHideSettings}
           />
-          <SubToggleRow
+          <PrismSwitchRow
+            compact
             label={t.addModal.encrypted}
             hint={t.addModal.encryptedHint}
             checked={encrypted}
             onChange={setEncrypted}
           />
-          <SubToggleRow
+          <PrismSwitchRow
+            compact
             label={t.addModal.allowInsecure}
             hint={t.addModal.allowInsecureHint}
             checked={allowInsecure}
@@ -181,7 +201,7 @@ export function EditSubscriptionModal() {
         </button>
         <button
           type="submit"
-          disabled={busy || !url.trim()}
+          disabled={busy || !urlValid}
           className="btn-tonal-primary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
         >
           {busy && <ExpressiveLoader size={16} />}
@@ -189,48 +209,5 @@ export function EditSubscriptionModal() {
         </button>
       </div>
     </ModalDialog>
-  );
-}
-
-function SubToggleRow({
-  label,
-  hint,
-  checked,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-2 py-1 text-left hover:bg-surface-hover"
-    >
-      <div className="flex flex-col">
-        <span className="text-[0.75rem] font-medium text-ink">{label}</span>
-        <span className="text-[0.6875rem] text-ink-3">{hint}</span>
-      </div>
-      <span
-        aria-hidden="true"
-        className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
-          checked
-            ? "border-transparent bg-accent"
-            : "border-[var(--switch-thumb-off)] bg-[var(--switch-track-off)]"
-        }`}
-      >
-        <span
-          className={`h-4 w-4 rounded-full shadow transition-transform ${
-            checked
-              ? "translate-x-5 bg-[var(--on-accent)]"
-              : "translate-x-0.5 bg-[var(--switch-thumb-off)]"
-          }`}
-        />
-      </span>
-    </button>
   );
 }

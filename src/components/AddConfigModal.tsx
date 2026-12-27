@@ -1,10 +1,12 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ClipboardPaste, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { isValidHttpUrl } from "../lib/validation";
 import { usePrismStore } from "../store/usePrismStore";
 import { ExpressiveLoader } from "./ui/ExpressiveShape";
 import { ModalDialog } from "./ui/ModalDialog";
 import { PrismSelect } from "./ui/PrismSelect";
+import { PrismSwitchRow } from "./ui/PrismSwitch";
 
 type ConfigType = "subscription" | "uri" | "raw";
 type HwidMode = "inherit" | "on" | "off";
@@ -13,6 +15,9 @@ export function AddConfigModal() {
   const open = usePrismStore((s) => s.addModalOpen);
   const setOpen = usePrismStore((s) => s.setAddModalOpen);
   const addSubscription = usePrismStore((s) => s.addSubscription);
+  const updateSubscription = usePrismStore((s) => s.updateSubscription);
+  const setSubscriptionHwidOverride = usePrismStore((s) => s.setSubscriptionHwidOverride);
+  const refreshSubscription = usePrismStore((s) => s.refreshSubscription);
   const importFromText = usePrismStore((s) => s.importFromText);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const { t } = useI18n();
@@ -30,40 +35,84 @@ export function AddConfigModal() {
   const [hwidMode, setHwidMode] = useState<HwidMode>("inherit");
   const [rawText, setRawText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [createdSubId, setCreatedSubId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setCreatedSubId(null);
+    }
+  }, [open]);
+
+  const trimmedUrl = url.trim();
+  const subUrlValid = isValidHttpUrl(trimmedUrl);
+  const showSubUrlError = configType === "subscription" && trimmedUrl.length > 0 && !subUrlValid;
+
+  const resetAndClose = () => {
+    setName("");
+    setUrl("");
+    setRawText("");
+    setHideSettings(false);
+    setEncrypted(false);
+    setAllowInsecure(false);
+    setHwidMode("inherit");
+    setCreatedSubId(null);
+    setOpen(false);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setBusy(true);
     let ok = false;
-    if (configType === "subscription") {
-      if (!url.trim()) {
-        setBusy(false);
-        return;
+    try {
+      if (configType === "subscription") {
+        if (!trimmedUrl || !subUrlValid) return;
+        const sendHwidOverride = hwidMode === "on" ? true : hwidMode === "off" ? false : null;
+        const existingSub = createdSubId
+          ? usePrismStore.getState().snapshot?.subscriptions.find((s) => s.id === createdSubId)
+          : undefined;
+
+        if (existingSub) {
+          const updated = await updateSubscription(
+            existingSub.id,
+            name.trim() || existingSub.name,
+            trimmedUrl,
+            existingSub.enabled,
+            { hideSettings, encrypted, allowInsecure },
+          );
+          if (!updated) return;
+          const hwidOk = await setSubscriptionHwidOverride(existingSub.id, sendHwidOverride);
+          if (!hwidOk) return;
+          ok = await refreshSubscription(existingSub.id);
+        } else {
+          const beforeIds = new Set(
+            (usePrismStore.getState().snapshot?.subscriptions ?? []).map((s) => s.id),
+          );
+          ok = await addSubscription(trimmedUrl, {
+            name: name.trim() || undefined,
+            hideSettings,
+            encrypted,
+            allowInsecure,
+            sendHwidOverride,
+          });
+          if (!ok) {
+            const created = (usePrismStore.getState().snapshot?.subscriptions ?? []).find(
+              (s) => !beforeIds.has(s.id) && s.url === trimmedUrl,
+            );
+            if (created) {
+              setCreatedSubId(created.id);
+            }
+          }
+        }
+      } else {
+        if (!rawText.trim()) return;
+        ok = await importFromText(rawText.trim());
       }
-      ok = await addSubscription(url.trim(), {
-        name: name.trim() || undefined,
-        hideSettings,
-        encrypted,
-        allowInsecure,
-        sendHwidOverride: hwidMode === "on" ? true : hwidMode === "off" ? false : null,
-      });
-    } else {
-      if (!rawText.trim()) {
-        setBusy(false);
-        return;
-      }
-      ok = await importFromText(rawText.trim());
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
     if (ok) {
-      setName("");
-      setUrl("");
-      setRawText("");
-      setHideSettings(false);
-      setEncrypted(false);
-      setAllowInsecure(false);
-      setHwidMode("inherit");
-      setOpen(false);
+      resetAndClose();
     }
   };
 
@@ -104,7 +153,10 @@ export function AddConfigModal() {
         <PrismSelect<ConfigType>
           id={typeId}
           value={configType}
-          onChange={setConfigType}
+          onChange={(next) => {
+            setConfigType(next);
+            setCreatedSubId(null);
+          }}
           ariaLabel={t.addModal.typeLabel}
           options={[
             { value: "subscription", label: t.addModal.typeSub },
@@ -134,24 +186,35 @@ export function AddConfigModal() {
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://example.com/sub/…"
-              className="content-input h-11 px-3.5 font-mono text-[0.75rem] placeholder:text-ink-3"
+              aria-invalid={showSubUrlError}
+              className={`content-input h-11 px-3.5 font-mono text-[0.75rem] placeholder:text-ink-3 ${
+                showSubUrlError ? "!border-[var(--sem-red-fg)]" : ""
+              }`}
             />
+            {showSubUrlError && (
+              <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">
+                {t.errors.invalidSubUrl}
+              </span>
+            )}
           </label>
 
           <div className="content-pane flex flex-col gap-1.5 p-2.5">
-            <ToggleRow
+            <PrismSwitchRow
+              compact
               label={t.addModal.hideSettings}
               hint={t.addModal.hideSettingsHint}
               checked={hideSettings}
               onChange={setHideSettings}
             />
-            <ToggleRow
+            <PrismSwitchRow
+              compact
               label={t.addModal.encrypted}
               hint={t.addModal.encryptedHint}
               checked={encrypted}
               onChange={setEncrypted}
             />
-            <ToggleRow
+            <PrismSwitchRow
+              compact
               label={t.addModal.allowInsecure}
               hint={t.addModal.allowInsecureHint}
               checked={allowInsecure}
@@ -196,11 +259,18 @@ export function AddConfigModal() {
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button
           type="button"
+          disabled={busy}
           onClick={async () => {
-            await importFromClipboard();
-            setOpen(false);
+            setBusy(true);
+            let ok = false;
+            try {
+              ok = await importFromClipboard();
+            } finally {
+              setBusy(false);
+            }
+            if (ok) resetAndClose();
           }}
-          className="btn-secondary inline-flex h-11 items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium"
+          className="btn-secondary inline-flex h-11 items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium disabled:opacity-50"
         >
           <ClipboardPaste className="h-4 w-4" />
           {t.addModal.fromClipboard}
@@ -216,7 +286,7 @@ export function AddConfigModal() {
           </button>
           <button
             type="submit"
-            disabled={busy || (configType === "subscription" ? !url.trim() : !rawText.trim())}
+            disabled={busy || (configType === "subscription" ? !subUrlValid : !rawText.trim())}
             className="btn-tonal-primary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
           >
             {busy && <ExpressiveLoader size={16} />}
@@ -225,48 +295,5 @@ export function AddConfigModal() {
         </div>
       </div>
     </ModalDialog>
-  );
-}
-
-function ToggleRow({
-  label,
-  hint,
-  checked,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-2 py-1 text-left hover:bg-surface-hover"
-    >
-      <div className="flex flex-col">
-        <span className="text-[0.75rem] font-medium text-ink">{label}</span>
-        <span className="text-[0.6875rem] text-ink-3">{hint}</span>
-      </div>
-      <span
-        aria-hidden="true"
-        className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
-          checked
-            ? "border-transparent bg-accent"
-            : "border-[var(--switch-thumb-off)] bg-[var(--switch-track-off)]"
-        }`}
-      >
-        <span
-          className={`h-4 w-4 rounded-full shadow transition-transform ${
-            checked
-              ? "translate-x-5 bg-[var(--on-accent)]"
-              : "translate-x-0.5 bg-[var(--switch-thumb-off)]"
-          }`}
-        />
-      </span>
-    </button>
   );
 }

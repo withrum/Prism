@@ -30,11 +30,7 @@ fn pct_encode(s: &str) -> String {
 }
 
 pub fn build_proxy_url(settings: &AppSettings) -> String {
-    let socks_port = if settings.tunnel.socks.port >= 1024 {
-        settings.tunnel.socks.port
-    } else {
-        settings.mixed_port
-    };
+    let socks_port = settings.effective_socks_port();
     if settings.tunnel.socks.auth_mode != InboundAuthMode::None
         && !settings.tunnel.socks.username.is_empty()
         && !settings.tunnel.socks.password.is_empty()
@@ -70,12 +66,38 @@ pub fn generate_with_bypasses(
     has_geosite: bool,
     extra_bypass_ips: &[String],
 ) -> Result<GeneratedConfigPreview, String> {
+    generate_with_bypasses_and_opts(
+        server,
+        settings,
+        routing,
+        api_secret,
+        has_geoip,
+        has_geosite,
+        extra_bypass_ips,
+        &CoreGenOptions::default(),
+    )
+}
+
+pub fn generate_with_bypasses_and_opts(
+    server: &ServerNode,
+    settings: &AppSettings,
+    routing: Option<&RoutingProfile>,
+    api_secret: &str,
+    has_geoip: bool,
+    has_geosite: bool,
+    extra_bypass_ips: &[String],
+    opts: &CoreGenOptions,
+) -> Result<GeneratedConfigPreview, String> {
     let mut local_settings = settings.clone();
     local_settings.transport_mode = TransportMode::ProxyOnly;
+    let mut paired_opts = opts.clone();
+    paired_opts.for_tun2proxy_paired = true;
     let proxy_backend = paired_proxy_backend(server);
     let proxy_preview = match proxy_backend {
-        CoreBackend::Xray => xray::generate(server, &local_settings, routing, has_geoip, has_geosite)?,
-        _ => singbox::generate(server, &local_settings, routing, api_secret)?,
+        CoreBackend::Xray => {
+            xray::generate_with_opts(server, &local_settings, routing, has_geoip, has_geosite, &paired_opts)?
+        }
+        _ => singbox::generate_with_opts(server, &local_settings, routing, api_secret, &paired_opts)?,
     };
 
     let mut warnings = proxy_preview.warnings;
@@ -113,7 +135,21 @@ pub fn generate_with_bypasses(
         _ => "info",
     };
 
-    let bypass_host = resolve_host_ip(&server.address, server.port);
+    let bypass_host = if opts.kill_switch_active && !is_ip(&server.address) {
+        extra_bypass_ips
+            .iter()
+            .find(|ip| is_valid_ip_or_cidr(ip) && !is_private_or_loopback_ip(ip))
+            .cloned()
+            .or_else(|| {
+                opts.cached_server_ips
+                    .iter()
+                    .find(|ip| is_valid_ip_or_cidr(ip) && !is_private_or_loopback_ip(ip))
+                    .cloned()
+            })
+            .unwrap_or_else(|| server.address.clone())
+    } else {
+        resolve_host_ip(&server.address, server.port)
+    };
     let mut cli_args = vec![
         "--setup".into(),
         "--proxy".into(),
@@ -138,9 +174,41 @@ pub fn generate_with_bypasses(
             bypass_host
         ));
     }
-    for static_bypass in ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
-        cli_args.push("--bypass".into());
-        cli_args.push(static_bypass.into());
+    let ks_blocks_lan = opts.kill_switch_active && !settings.tunnel.kill_switch.allow_lan;
+    cli_args.push("--bypass".into());
+    cli_args.push("127.0.0.0/8".into());
+    seen_bypasses.insert("127.0.0.0/8".into());
+    if settings.advanced.bypass_local_addresses && !ks_blocks_lan {
+        for static_bypass in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"] {
+            cli_args.push("--bypass".into());
+            cli_args.push(static_bypass.into());
+            seen_bypasses.insert(static_bypass.into());
+        }
+    }
+    if opts.kill_switch_active {
+        let mut ks_bootstrap_ips: Vec<String> = opts
+            .bootstrap_dns_ips
+            .iter()
+            .map(|ip| ip.to_string())
+            .collect();
+        if let Some(spec) = parse_server_resolver(&settings.advanced) {
+            if let Some(ip) = spec.ip {
+                ks_bootstrap_ips.push(ip.to_string());
+            }
+        }
+        ks_bootstrap_ips.push("1.1.1.1".into());
+        for ip in ks_bootstrap_ips {
+            if seen_bypasses.len() > 96 {
+                break;
+            }
+            if is_valid_ip_or_cidr(&ip)
+                && !is_private_or_loopback_ip(&ip)
+                && seen_bypasses.insert(ip.clone())
+            {
+                cli_args.push("--bypass".into());
+                cli_args.push(ip);
+            }
+        }
     }
     for raw in extra_bypass_ips {
         if seen_bypasses.len() > 96 {

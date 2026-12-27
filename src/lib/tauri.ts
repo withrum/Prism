@@ -9,6 +9,7 @@ import type {
   GeneratedConfigPreview,
   ImportReport,
   InstalledApp,
+  KillSwitchSettings,
   LogEntry,
   NetworkDiagnosticsReport,
   PingResult,
@@ -108,6 +109,7 @@ export const api = {
   discoverInstalledApps: () => invoke<InstalledApp[]>("discover_installed_apps"),
   previewCoreConfig: (serverId?: string | null) =>
     invoke<GeneratedConfigPreview>("preview_core_config", { serverId: serverId ?? null }),
+  getServerRawConfig: (id: string) => invoke<string>("get_server_raw_config", { id }),
   detectCores: () => invoke<CoreBinaryInfo[]>("detect_cores"),
   downloadCore: (backend: CoreBackend) => invoke<CoreBinaryInfo>("download_core", { backend }),
   grantTunPrivilege: (backend: CoreBackend) => invoke<string>("grant_tun_privilege", { backend }),
@@ -127,6 +129,10 @@ export const api = {
   runNetworkDiagnostics: () => invoke<NetworkDiagnosticsReport>("run_network_diagnostics"),
   checkServiceAvailability: (target?: string | null) =>
     invoke<ServiceCheckItem[]>("check_service_availability", { target: target ?? null }),
+  setKillSwitchSettings: (settings: KillSwitchSettings) =>
+    invoke<void>("set_kill_switch_settings", { settings }),
+  disableKillSwitch: () => invoke<void>("disable_kill_switch"),
+  relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
   quitApp: () => invoke<void>("quit_app"),
 };
 

@@ -9,15 +9,18 @@ use futures::StreamExt;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 const MAX_LOG_LINES: usize = 500;
 const MAX_STARTUP_TAIL: usize = 20;
+const MAX_CORE_LOG_LINE_BYTES: usize = 64 * 1024;
 
 /// Strip ANSI CSI (`\x1b[...m`) and OSC (`\x1b]...\x07`) escape sequences.
 pub fn strip_ansi(input: &str) -> String {
@@ -79,9 +82,34 @@ pub struct ActiveTun2ProxySession {
     pub proxy_url: String,
     pub socks_port: u16,
     pub listen_addr: String,
+    pub socks_auth: Option<(String, String)>,
     pub preferred_ip_type: String,
     pub excluded_routes: Vec<String>,
     pub bypass_ips: HashSet<String>,
+}
+
+fn apply_tun2proxy_session_auth(
+    settings: &AppSettings,
+    existing: Option<&(String, String)>,
+) -> (AppSettings, Option<(String, String)>) {
+    if settings.tunnel.socks.auth_mode != InboundAuthMode::None
+        && !settings.tunnel.socks.username.is_empty()
+        && !settings.tunnel.socks.password.is_empty()
+    {
+        let auth = (
+            settings.tunnel.socks.username.clone(),
+            settings.tunnel.socks.password.clone(),
+        );
+        return (settings.clone(), Some(auth));
+    }
+    let (user, pass) = existing
+        .cloned()
+        .unwrap_or_else(|| ("prism".to_string(), generate_inbound_password()));
+    let mut cloned = settings.clone();
+    cloned.tunnel.socks.auth_mode = InboundAuthMode::Auto;
+    cloned.tunnel.socks.username = user.clone();
+    cloned.tunnel.socks.password = pass.clone();
+    (cloned, Some((user, pass)))
 }
 
 #[derive(Debug, Clone)]
@@ -97,11 +125,11 @@ pub struct CoreRuntime {
     pub processes: Vec<RunningProcess>,
     pub tasks: Vec<JoinHandle<()>>,
     pub logs: Arc<StdMutex<VecDeque<LogEntry>>>,
-    pub total_up: u64,
-    pub total_down: u64,
     pub api_secret: String,
     pub tun2proxy_session: Option<ActiveTun2ProxySession>,
     pub singbox_session: Option<ActiveSingBoxSelectorSession>,
+    pub core_has_fwmark: bool,
+    pub last_resolved_server_ips: Vec<String>,
 }
 
 impl Default for CoreRuntime {
@@ -111,11 +139,11 @@ impl Default for CoreRuntime {
             processes: Vec::new(),
             tasks: Vec::new(),
             logs: Arc::new(StdMutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
-            total_up: 0,
-            total_down: 0,
             api_secret: String::new(),
             tun2proxy_session: None,
             singbox_session: None,
+            core_has_fwmark: false,
+            last_resolved_server_ips: Vec::new(),
         }
     }
 }
@@ -229,6 +257,26 @@ pub fn resolve_binary_with_source_inner(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let pdir = Path::new(crate::cores::LINUX_PRIVILEGED_CORES_DIR);
+        let dir_safe = std::fs::symlink_metadata(pdir)
+            .map(|m| !m.file_type().is_symlink() && m.is_dir() && m.uid() == 0 && (m.mode() & 0o022) == 0)
+            .unwrap_or(false);
+        if dir_safe {
+            for base in backend.binary_names() {
+                let candidate = pdir.join(base);
+                let ok = std::fs::symlink_metadata(&candidate)
+                    .map(|m| !m.file_type().is_symlink() && m.is_file() && m.uid() == 0)
+                    .unwrap_or(false);
+                if ok {
+                    return Some((candidate, "bundled"));
+                }
+            }
+        }
+    }
+
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for base in backend.binary_names() {
@@ -244,21 +292,6 @@ pub fn resolve_binary_with_source_inner(
                 if cores_sub.is_file() {
                     return Some((cores_sub, "bundled"));
                 }
-            }
-        }
-    }
-
-    #[cfg(not(debug_assertions))]
-    {
-        let manifest_bins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
-        for base in backend.binary_names() {
-            let dev_bin = manifest_bins.join(exe_suffix(&format!("{}-{}", base, triple)));
-            if dev_bin.is_file() {
-                return Some((dev_bin, "bundled"));
-            }
-            let plain_bin = manifest_bins.join(exe_suffix(base));
-            if plain_bin.is_file() {
-                return Some((plain_bin, "bundled"));
             }
         }
     }
@@ -280,7 +313,9 @@ pub fn resolve_binary_with_source(
 ) -> Option<(PathBuf, &'static str)> {
     #[cfg(target_os = "windows")]
     let bundled_only = is_windows_elevated();
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    let bundled_only = unsafe { libc::geteuid() == 0 };
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let bundled_only = false;
     resolve_binary_with_source_inner(backend, data_dir, custom_paths, bundled_only)
 }
@@ -351,15 +386,7 @@ pub fn check_tun_privilege(path: Option<&Path>) -> (bool, String) {
 
 #[cfg(target_os = "windows")]
 pub fn is_windows_elevated() -> bool {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new("net")
-        .arg("session")
-        .creation_flags(0x0800_0000)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    crate::killswitch::windows::is_process_elevated()
 }
 
 #[cfg(target_os = "windows")]
@@ -449,6 +476,24 @@ fn read_os_pretty() -> String {
     }
 }
 
+/// Escape an executable path for a FreeDesktop `.desktop` `Exec=` double-quoted argument.
+pub fn escape_desktop_exec_arg(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 2);
+    out.push('"');
+    for ch in path.chars() {
+        match ch {
+            '\\' | '"' | '`' | '$' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 #[cfg(target_os = "linux")]
 pub fn sync_launch_at_startup(enabled: bool) -> Result<(), String> {
     let Some(home) = std::env::var_os("HOME") else {
@@ -459,9 +504,10 @@ pub fn sync_launch_at_startup(enabled: bool) -> Result<(), String> {
     if enabled {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exec_arg = escape_desktop_exec_arg(&exe.to_string_lossy());
         let content = format!(
-            "[Desktop Entry]\nType=Application\nName=Prism\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-            exe.display()
+            "[Desktop Entry]\nType=Application\nName=Prism\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exec_arg
         );
         std::fs::write(&file, content).map_err(|e| e.to_string())?;
     } else if file.exists() {
@@ -470,7 +516,32 @@ pub fn sync_launch_at_startup(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+pub fn sync_launch_at_startup(enabled: bool) -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|e| format!("open Run key: {}", e))?;
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe: {}", e))?;
+        let raw = exe.to_string_lossy();
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let value = crate::killswitch::quote_windows_cli_arg(clean);
+        key.set_value("Prism", &value)
+            .map_err(|e| format!("set Run\\Prism: {}", e))?;
+    } else {
+        match key.delete_value("Prism") {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("delete Run\\Prism: {}", e)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn sync_launch_at_startup(_enabled: bool) -> Result<(), String> {
     Ok(())
 }
@@ -535,6 +606,26 @@ pub fn redact_cli_args(args: &[String]) -> String {
         .join(" ")
 }
 
+pub fn linux_exe_name_matches_expected(actual_file_name: &str, expected_name: &str) -> bool {
+    let expected = expected_name.trim().to_ascii_lowercase();
+    if expected.is_empty() {
+        return false;
+    }
+    let stripped = actual_file_name
+        .trim()
+        .strip_suffix(" (deleted)")
+        .unwrap_or_else(|| actual_file_name.trim())
+        .trim()
+        .to_ascii_lowercase();
+    if stripped.is_empty() {
+        return false;
+    }
+    let known_core = ["sing-box", "xray", "tun2proxy", "tun2proxy-bin"]
+        .iter()
+        .any(|c| stripped == *c || stripped.starts_with(&format!("{}-", c)));
+    known_core && (stripped == expected || stripped.starts_with(&format!("{}-", expected)))
+}
+
 pub fn cleanup_orphaned_processes(data_dir: &Path) {
     let entries = storage::read_core_pids(data_dir);
     if entries.is_empty() {
@@ -543,16 +634,22 @@ pub fn cleanup_orphaned_processes(data_dir: &Path) {
     for (pid, expected_name) in entries {
         #[cfg(target_os = "linux")]
         {
-            let exe_link = std::fs::read_link(format!("/proc/{}/exe", pid));
-            let matches = exe_link
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-                .map(|actual| actual.contains(&expected_name.to_lowercase()))
-                .unwrap_or(false);
-            if matches {
+            if pid <= 1 || (pid as u64) > i32::MAX as u64 {
+                continue;
+            }
+            let matches_proc_exe = || -> bool {
+                std::fs::read_link(format!("/proc/{}/exe", pid))
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .map(|actual| linux_exe_name_matches_expected(&actual, &expected_name))
+                    .unwrap_or(false)
+            };
+            if matches_proc_exe() {
                 unsafe { libc::kill(pid as i32, libc::SIGTERM); }
                 std::thread::sleep(Duration::from_millis(200));
-                unsafe { libc::kill(pid as i32, libc::SIGKILL); }
+                if matches_proc_exe() {
+                    unsafe { libc::kill(pid as i32, libc::SIGKILL); }
+                }
             }
         }
         #[cfg(target_os = "windows")]
@@ -649,6 +746,44 @@ fn record_tail(tail: &Arc<StdMutex<Vec<String>>>, line: &str) {
     }
 }
 
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut kept = Vec::new();
+    let mut saw_any = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            break;
+        }
+        saw_any = true;
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let chunk = &buf[..pos];
+            if kept.len() < max_bytes {
+                let take = (max_bytes - kept.len()).min(chunk.len());
+                kept.extend_from_slice(&chunk[..take]);
+            }
+            reader.consume(pos + 1);
+            break;
+        } else {
+            let len = buf.len();
+            if kept.len() < max_bytes {
+                let take = (max_bytes - kept.len()).min(len);
+                kept.extend_from_slice(&buf[..take]);
+            }
+            reader.consume(len);
+        }
+    }
+    if !saw_any {
+        return Ok(None);
+    }
+    if kept.last() == Some(&b'\r') {
+        kept.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(&kept).into_owned()))
+}
+
 fn attach_log_readers_opt(
     proc_item: &mut RunningProcess,
     app: Option<&AppHandle>,
@@ -661,8 +796,8 @@ fn attach_log_readers_opt(
         let tail_c = tail.clone();
         let src = proc_item.name.clone();
         proc_item.reader_tasks.push(tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(line)) = read_bounded_line(&mut reader, MAX_CORE_LOG_LINE_BYTES).await {
                 let clean = strip_ansi(&line);
                 if clean.trim().is_empty() {
                     continue;
@@ -679,8 +814,8 @@ fn attach_log_readers_opt(
         let tail_c = tail;
         let src = proc_item.name.clone();
         proc_item.reader_tasks.push(tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stderr);
+            while let Ok(Some(line)) = read_bounded_line(&mut reader, MAX_CORE_LOG_LINE_BYTES).await {
                 let clean = strip_ansi(&line);
                 if clean.trim().is_empty() {
                     continue;
@@ -764,7 +899,10 @@ async fn kill_process(mut p: RunningProcess) {
         t.abort();
     }
     #[cfg(target_os = "linux")]
-    if p.pid > 0 {
+    if p.pid > 1
+        && (p.pid as u64) <= i32::MAX as u64
+        && matches!(p.child.try_wait(), Ok(None))
+    {
         unsafe { libc::kill(p.pid as i32, libc::SIGTERM); }
     }
     #[cfg(not(target_os = "linux"))]
@@ -788,8 +926,117 @@ async fn kill_spawned(procs: &mut Vec<RunningProcess>, tasks: &mut Vec<JoinHandl
     }
 }
 
+/// Resolve all existing core sidecar executable paths (for Windows WFP `ALE_APP_ID` allowlisting).
+/// Never includes `prism.exe` itself so diagnostics/subscriptions cannot bypass the tunnel.
+pub fn resolve_all_core_binary_paths(
+    data_dir: &Path,
+    custom_paths: &HashMap<CoreBackend, String>,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for backend in CoreBackend::ALL {
+        if let Some(p) = resolve_binary_path(backend, data_dir, custom_paths) {
+            if let Ok(canon) = std::fs::canonicalize(&p) {
+                if !paths.contains(&canon) {
+                    paths.push(canon);
+                }
+            } else if !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
+    paths
+}
+
+/// Resolve a domain via DoH (`https://1.1.1.1/dns-query`) through the already-running local
+/// paired SOCKS5 proxy so `tun2proxy --bypass` avoids calling blocked OS DNS under Kill Switch.
+async fn resolve_host_via_paired_proxy_doh(
+    host: &str,
+    socks_port: u16,
+    settings: &AppSettings,
+) -> Vec<String> {
+    if let Ok(ip) = host.trim().parse::<std::net::IpAddr>() {
+        return if config_gen::is_private_or_loopback_ip(host) {
+            Vec::new()
+        } else {
+            vec![ip.to_string()]
+        };
+    }
+    let proxy_url =
+        config_gen::tun2proxy::build_proxy_url(settings).replacen("socks5://", "socks5h://", 1);
+    let Ok(proxy) = reqwest::Proxy::all(&proxy_url) else {
+        return Vec::new();
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(4))
+        .build()
+    else {
+        return Vec::new();
+    };
+    let _ = socks_port;
+    let doh_endpoint = config_gen::parse_server_resolver(&settings.advanced)
+        .and_then(|s| s.domain)
+        .filter(|d| d.scheme == "https")
+        .map(|d| {
+            let port_s = d.port.map(|p| format!(":{}", p)).unwrap_or_default();
+            let path = d.path.unwrap_or_else(|| "/dns-query".into());
+            format!("https://{}{}{}", d.host, port_s, path)
+        });
+    let mut endpoints = Vec::new();
+    if let Some(custom) = doh_endpoint {
+        endpoints.push(custom);
+    }
+    endpoints.push("https://1.1.1.1/dns-query".to_string());
+    let mut out = BTreeSet::new();
+    for endpoint in endpoints {
+        for qtype in ["A", "AAAA"] {
+            let Ok(url) = url::Url::parse_with_params(
+                &endpoint,
+                &[("name", host.trim()), ("type", qtype)],
+            ) else {
+                continue;
+            };
+            let Ok(resp) = client
+                .get(url)
+                .header("Accept", "application/dns-json")
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(body) = resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            if let Some(answers) = body.get("Answer").and_then(|v| v.as_array()) {
+                for ans in answers {
+                    let kind = ans.get("type").and_then(|t| t.as_u64()).unwrap_or(0);
+                    if !matches!(kind, 1 | 28) {
+                        continue;
+                    }
+                    if let Some(data) = ans.get("data").and_then(|d| d.as_str()) {
+                        let s = data.trim();
+                        if s.parse::<std::net::IpAddr>().is_ok()
+                            && !config_gen::is_private_or_loopback_ip(s)
+                        {
+                            out.insert(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out.into_iter().collect()
+}
+
 pub fn singbox_settings_fingerprint(settings: &AppSettings, routing: Option<&RoutingProfile>) -> String {
     let active_routing = if settings.routing_enabled { routing } else { None };
+    let adv = &settings.advanced;
     serde_json::json!({
         "mode": settings.transport_mode,
         "routing_enabled": settings.routing_enabled,
@@ -797,7 +1044,19 @@ pub fn singbox_settings_fingerprint(settings: &AppSettings, routing: Option<&Rou
         "routing": active_routing,
         "per_app": settings.per_app,
         "tunnel": settings.tunnel,
-        "advanced": settings.advanced,
+        "advanced": {
+            "use_local_dns": adv.use_local_dns,
+            "enable_server_resolving": adv.enable_server_resolving,
+            "server_resolving_dns_ip": adv.server_resolving_dns_ip,
+            "server_resolving_dns_domain": adv.server_resolving_dns_domain,
+            "packet_sniffing": adv.packet_sniffing,
+            "bypass_local_addresses": adv.bypass_local_addresses,
+            "excluded_routes": adv.excluded_routes,
+            "tun_enabled": adv.tun_enabled,
+            "tun_stack": adv.tun_stack,
+            "tun_config_preset": adv.tun_config_preset,
+            "enable_dns_for_tun": adv.enable_dns_for_tun,
+        },
         "log_level": settings.log_level,
         "mixed_port": settings.mixed_port,
         "clash_api_port": settings.clash_api_port,
@@ -904,7 +1163,7 @@ pub async fn hot_switch_singbox_via_clash_api(
     Ok(())
 }
 
-async fn hot_swap_paired_proxy_inner(
+pub async fn hot_swap_paired_proxy_inner(
     app: Option<&AppHandle>,
     data_dir: &Path,
     server: &ServerNode,
@@ -916,23 +1175,21 @@ async fn hot_swap_paired_proxy_inner(
     let Some(sess) = runtime.tun2proxy_session.clone() else {
         return Ok(false);
     };
-    let proxy_url = config_gen::tun2proxy::build_proxy_url(settings);
-    let socks_port = if settings.tunnel.socks.port >= 1024 {
-        settings.tunnel.socks.port
-    } else {
-        settings.mixed_port
-    };
-    let listen_addr = if settings.tunnel.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-    let needs_tun = settings.transport_mode.has_tun() && settings.advanced.tun_enabled;
+    let (eff_settings, _eff_auth) =
+        apply_tun2proxy_session_auth(settings, sess.socks_auth.as_ref());
+    let proxy_url = config_gen::tun2proxy::build_proxy_url(&eff_settings);
+    let socks_port = eff_settings.effective_socks_port();
+    let listen_addr = eff_settings.effective_listen_addr();
+    let needs_tun = eff_settings.transport_mode.has_tun() && eff_settings.advanced.tun_enabled;
 
     if !needs_tun
-        || settings.core_backend != CoreBackend::Tun2Proxy
+        || eff_settings.core_backend != CoreBackend::Tun2Proxy
         || runtime.connection.effective_backend != CoreBackend::Tun2Proxy
         || sess.proxy_url != proxy_url
         || sess.socks_port != socks_port
         || sess.listen_addr != listen_addr
-        || sess.preferred_ip_type != settings.tunnel.preferred_ip_type
-        || sess.excluded_routes != settings.advanced.excluded_routes
+        || sess.preferred_ip_type != eff_settings.tunnel.preferred_ip_type
+        || sess.excluded_routes != eff_settings.advanced.excluded_routes
     {
         return Ok(false);
     }
@@ -950,10 +1207,26 @@ async fn hot_swap_paired_proxy_inner(
     }
 
     // Ensure the target server's IP(s) are already in tun2proxy's `--bypass` routes to avoid loops.
+    let kill_switch_active = settings.tunnel.kill_switch.mode != KillSwitchMode::Off;
     if !skip_bypass_check {
         let include_ipv6 = true;
-        let mut target_ips = resolve_one_host_ips(&server.address, server.port, include_ipv6).await;
-        if target_ips.is_empty() {
+        let mut target_ips = if kill_switch_active {
+            let cached = storage::load_killswitch_state(data_dir)
+                .server_ip_cache
+                .get(&server.id)
+                .cloned()
+                .unwrap_or_default();
+            if !cached.is_empty() {
+                cached
+            } else if config_gen::is_ip(&server.address) {
+                vec![server.address.trim().to_string()]
+            } else {
+                resolve_host_via_paired_proxy_doh(&server.address, socks_port, &eff_settings).await
+            }
+        } else {
+            resolve_one_host_ips(&server.address, server.port, include_ipv6).await
+        };
+        if target_ips.is_empty() && !kill_switch_active {
             let fallback = config_gen::resolve_host_ip(&server.address, server.port);
             if !fallback.is_empty() && !config_gen::is_private_or_loopback_ip(&fallback) {
                 target_ips.push(fallback);
@@ -985,18 +1258,50 @@ async fn hot_swap_paired_proxy_inner(
         None => (false, false),
     };
     let active_routing = if settings.routing_enabled { routing } else { None };
-    let preview = config_gen::tun2proxy::generate_with_bypasses(
+    let proxy_backend = config_gen::tun2proxy::paired_proxy_backend(server);
+    let proxy_bin = resolve_binary_path(proxy_backend, data_dir, &settings.custom_core_paths)
+        .ok_or_else(|| missing_binary_message(proxy_backend))?;
+
+    let linux_fwmark = {
+        #[cfg(target_os = "linux")]
+        {
+            if check_tun_privilege(Some(&proxy_bin)).0 {
+                Some(crate::killswitch::PRISM_FWMARK)
+            } else {
+                None
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    };
+    let gen_opts = config_gen::CoreGenOptions {
+        kill_switch_active,
+        linux_fwmark,
+        bootstrap_dns_ips: if kill_switch_active {
+            crate::killswitch::detect_host_upstream_dns()
+        } else {
+            Vec::new()
+        },
+        cached_server_ips: storage::load_killswitch_state(data_dir)
+            .server_ip_cache
+            .get(&server.id)
+            .cloned()
+            .unwrap_or_default(),
+        for_tun2proxy_paired: true,
+    };
+
+    let preview = config_gen::tun2proxy::generate_with_bypasses_and_opts(
         server,
-        settings,
+        &eff_settings,
         active_routing,
         &runtime.api_secret,
         has_geoip,
         has_geosite,
         &[],
+        &gen_opts,
     )?;
-    let proxy_backend = config_gen::tun2proxy::paired_proxy_backend(server);
-    let proxy_bin = resolve_binary_path(proxy_backend, data_dir, &settings.custom_core_paths)
-        .ok_or_else(|| missing_binary_message(proxy_backend))?;
 
     let runtime_dir = data_dir.join("runtime");
     storage::ensure_private_dir(&runtime_dir).map_err(|e| format!("create runtime dir: {}", e))?;
@@ -1067,6 +1372,7 @@ async fn hot_swap_paired_proxy_inner(
     }
 
     runtime.processes.push(proxy_proc);
+    runtime.core_has_fwmark = linux_fwmark.is_some();
     let pid_entries: Vec<(u32, String)> = runtime.processes.iter().map(|p| (p.pid, p.name.clone())).collect();
     let _ = storage::write_core_pids(data_dir, &pid_entries);
 
@@ -1179,25 +1485,114 @@ pub async fn try_hot_switch_server(
     Ok(false)
 }
 
-/// Start connection with effective backend auto-routing, privilege & port pre-flight,
-/// immediate stdout+stderr streaming, and strict paired-core ordering.
-/// Returns `(needs_tun_privilege, effective_backend, auto_fallback_reason)` on error if needed.
-pub async fn start_connection(
+pub struct StartedConnection {
+    pub effective: CoreBackend,
+    pub fallback_reason: Option<String>,
+    pub processes: Vec<RunningProcess>,
+    pub api_secret: String,
+    pub use_clash_api: bool,
+    pub clash_port: u16,
+    pub needs_tun: bool,
+    pub tun2proxy_session: Option<ActiveTun2ProxySession>,
+    pub singbox_session: Option<ActiveSingBoxSelectorSession>,
+    pub core_has_fwmark: bool,
+    pub last_resolved_server_ips: Vec<String>,
+    pub connection: ConnectionInfo,
+}
+
+pub async fn abort_started_connection(mut started: StartedConnection) {
+    let mut empty_tasks = Vec::new();
+    kill_spawned(&mut started.processes, &mut empty_tasks).await;
+}
+
+pub async fn commit_started_connection(
+    app: &AppHandle,
+    data_dir: &Path,
+    started: StartedConnection,
+    runtime: &mut CoreRuntime,
+) {
+    let pid_entries: Vec<(u32, String)> = started
+        .processes
+        .iter()
+        .map(|p| (p.pid, p.name.clone()))
+        .collect();
+    let _ = storage::write_core_pids(data_dir, &pid_entries);
+
+    runtime.api_secret = started.api_secret.clone();
+
+    let mut bg_tasks: Vec<JoinHandle<()>> = Vec::new();
+    if started.use_clash_api {
+        bg_tasks.push(spawn_clash_traffic_poller(
+            app.clone(),
+            started.clash_port,
+            started.api_secret,
+        ));
+    } else if started.needs_tun {
+        #[cfg(target_os = "linux")]
+        bg_tasks.push(spawn_proc_net_poller(
+            app.clone(),
+            TUN_INTERFACE_NAME.to_string(),
+        ));
+        #[cfg(target_os = "windows")]
+        bg_tasks.push(spawn_windows_tun_poller(
+            app.clone(),
+            TUN_INTERFACE_NAME.to_string(),
+        ));
+    }
+    bg_tasks.push(spawn_exit_monitor(app.clone()));
+
+    let server_name = started.connection.server_name.clone().unwrap_or_default();
+    let server_tag = started.connection.server_tag.clone().unwrap_or_default();
+    let mode_label = started.connection.mode.label();
+    let eff_label = started.effective.label();
+
+    runtime.processes = started.processes;
+    runtime.tasks = bg_tasks;
+    runtime.tun2proxy_session = started.tun2proxy_session;
+    runtime.singbox_session = started.singbox_session;
+    runtime.core_has_fwmark = started.core_has_fwmark;
+    runtime.last_resolved_server_ips = started.last_resolved_server_ips;
+    runtime.connection = started.connection;
+
+    push_log(
+        app,
+        &runtime.logs,
+        "info",
+        "prism",
+        format!(
+            "Connected to {} ({}) via {} · {}",
+            server_name, server_tag, eff_label, mode_label
+        ),
+    );
+}
+
+/// Lock-free, cancellable core preparation and spawn phase.
+/// Callers MUST stop prior processes while holding `st.runtime`, drop `st.runtime`, call this,
+/// and then commit via `commit_started_connection` (or discard via `abort_started_connection`).
+#[allow(clippy::too_many_arguments)]
+pub async fn prepare_and_spawn_connection(
     app: &AppHandle,
     data_dir: &Path,
     server: &ServerNode,
     all_servers: &[ServerNode],
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
-    runtime: &mut CoreRuntime,
-) -> Result<(CoreBackend, Option<String>), (String, bool, CoreBackend, Option<String>)> {
-    stop_processes_only(app, data_dir, runtime).await;
-
+    logs: &Arc<StdMutex<VecDeque<LogEntry>>>,
+    kill_switch_active: bool,
+    cached_server_ips: &[String],
+    cancel_gen: &AtomicU64,
+    expected_gen: u64,
+    cancel_notify: &Notify,
+) -> Result<StartedConnection, (String, bool, CoreBackend, Option<String>)> {
     let (effective, fallback_reason) = config_gen::resolve_effective_backend(server, settings);
     let err_pack = |msg: String, priv_err: bool| (msg, priv_err, effective, fallback_reason.clone());
+    let is_canceled = || cancel_gen.load(Ordering::SeqCst) != expected_gen;
 
+    if is_canceled() {
+        return Err(err_pack("Connection attempt canceled".into(), false));
+    }
     if let Some(reason) = &fallback_reason {
-        push_log(app, &runtime.logs, "info", "prism", reason.clone());
+        push_log(app, logs, "info", "prism", reason.clone());
     }
 
     let xray_bin = resolve_binary_path(CoreBackend::Xray, data_dir, &settings.custom_core_paths);
@@ -1209,19 +1604,81 @@ pub async fn start_connection(
     let active_routing = if settings.routing_enabled { routing } else { None };
     let needs_tun = settings.transport_mode.has_tun() && settings.advanced.tun_enabled;
 
+    let socket_core_backend = match effective {
+        CoreBackend::Tun2Proxy => config_gen::tun2proxy::paired_proxy_backend(server),
+        other => other,
+    };
+    let socket_core_bin =
+        resolve_binary_path(socket_core_backend, data_dir, &settings.custom_core_paths);
+    let linux_fwmark: Option<u32> = {
+        #[cfg(target_os = "linux")]
+        {
+            let has_cap = socket_core_bin
+                .as_deref()
+                .map(|p| check_tun_privilege(Some(p)).0)
+                .unwrap_or(false);
+            if has_cap {
+                Some(crate::killswitch::PRISM_FWMARK)
+            } else if kill_switch_active {
+                let msg = format!(
+                    "Kill Switch requires CAP_NET_ADMIN on `{}` to apply fwmark (SO_MARK). Run One-Time Setup in Settings -> Cores & Updates.",
+                    socket_core_backend.label()
+                );
+                return Err(err_pack(msg, true));
+            } else {
+                None
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = &socket_core_bin;
+            None
+        }
+    };
+    let bootstrap_dns_ips = if kill_switch_active {
+        crate::killswitch::detect_host_upstream_dns()
+    } else {
+        Vec::new()
+    };
+    let gen_opts = config_gen::CoreGenOptions {
+        kill_switch_active,
+        linux_fwmark,
+        bootstrap_dns_ips,
+        cached_server_ips: cached_server_ips.to_vec(),
+        for_tun2proxy_paired: false,
+    };
+
     let api_secret = uuid::Uuid::new_v4().simple().to_string();
     let mut singbox_node_tags: HashMap<String, String> = HashMap::new();
     let mut tun2proxy_bypass_ips: Vec<String> = Vec::new();
 
+    let (t2p_settings_owned, t2p_socks_auth) = if effective == CoreBackend::Tun2Proxy && needs_tun {
+        let (s, a) = apply_tun2proxy_session_auth(settings, None);
+        (Some(s), a)
+    } else {
+        (None, None)
+    };
+    let t2p_settings = t2p_settings_owned.as_ref().unwrap_or(settings);
     let preview = match effective {
         CoreBackend::SingBox => {
-            let (mut p, tags) = config_gen::singbox::generate_with_pool(
-                server,
-                all_servers,
-                settings,
-                active_routing,
-                &api_secret,
-            )
+            let s_c = server.clone();
+            let all_c = all_servers.to_vec();
+            let st_c = settings.clone();
+            let rt_c = active_routing.cloned();
+            let sec_c = api_secret.clone();
+            let opts_c = gen_opts.clone();
+            let (mut p, tags) = tokio::task::spawn_blocking(move || {
+                config_gen::singbox::generate_with_pool_and_opts(
+                    &s_c,
+                    &all_c,
+                    &st_c,
+                    rt_c.as_ref(),
+                    &sec_c,
+                    &opts_c,
+                )
+            })
+            .await
+            .map_err(|e| err_pack(e.to_string(), false))?
             .map_err(|e| err_pack(e, false))?;
             p.backend = settings.core_backend;
             p.effective_backend = effective;
@@ -1230,54 +1687,76 @@ pub async fn start_connection(
             p
         }
         CoreBackend::Tun2Proxy if needs_tun => {
-            tun2proxy_bypass_ips = resolve_server_ips_for_bypass(
-                server,
-                all_servers,
-                true,
-            )
-            .await;
-            let mut p = config_gen::tun2proxy::generate_with_bypasses(
-                server,
-                settings,
-                active_routing,
-                &api_secret,
-                has_geoip,
-                has_geosite,
-                &tun2proxy_bypass_ips,
-            )
+            if kill_switch_active {
+                tun2proxy_bypass_ips = cached_server_ips.to_vec();
+            } else {
+                tun2proxy_bypass_ips =
+                    resolve_server_ips_for_bypass(server, all_servers, true).await;
+            }
+            if is_canceled() {
+                return Err(err_pack("Connection attempt canceled".into(), false));
+            }
+            let s_c = server.clone();
+            let st_c = t2p_settings.clone();
+            let rt_c = active_routing.cloned();
+            let sec_c = api_secret.clone();
+            let bp_c = tun2proxy_bypass_ips.clone();
+            let opts_c = gen_opts.clone();
+            let mut p = tokio::task::spawn_blocking(move || {
+                config_gen::tun2proxy::generate_with_bypasses_and_opts(
+                    &s_c,
+                    &st_c,
+                    rt_c.as_ref(),
+                    &sec_c,
+                    has_geoip,
+                    has_geosite,
+                    &bp_c,
+                    &opts_c,
+                )
+            })
+            .await
+            .map_err(|e| err_pack(e.to_string(), false))?
             .map_err(|e| err_pack(e, false))?;
             p.backend = settings.core_backend;
             p.effective_backend = effective;
             p.auto_fallback_reason = fallback_reason.clone();
             p
         }
-        _ => config_gen::generate_config(
-            server,
-            settings,
-            routing,
-            &api_secret,
-            asset_dir.as_deref(),
-        )
-        .map_err(|e| err_pack(e, false))?,
+        _ => {
+            let s_c = server.clone();
+            let st_c = settings.clone();
+            let rt_c = routing.cloned();
+            let sec_c = api_secret.clone();
+            let ad_c = asset_dir.clone();
+            let opts_c = gen_opts.clone();
+            tokio::task::spawn_blocking(move || {
+                config_gen::generate_config_with_options(
+                    &s_c,
+                    &st_c,
+                    rt_c.as_ref(),
+                    &sec_c,
+                    ad_c.as_deref(),
+                    &opts_c,
+                )
+            })
+            .await
+            .map_err(|e| err_pack(e.to_string(), false))?
+            .map_err(|e| err_pack(e, false))?
+        }
     };
 
-    for w in &preview.warnings {
-        push_log(app, &runtime.logs, "warn", "prism", w.clone());
+    if is_canceled() {
+        return Err(err_pack("Connection attempt canceled".into(), false));
     }
 
-    let socks_port = if settings.tunnel.socks.port >= 1024 {
-        settings.tunnel.socks.port
-    } else {
-        settings.mixed_port
-    };
-    let http_port = if settings.tunnel.http.port >= 1024 {
-        settings.tunnel.http.port
-    } else {
-        settings.http_port
-    };
-    let listen_addr = if settings.tunnel.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
+    for w in &preview.warnings {
+        push_log(app, logs, "warn", "prism", w.clone());
+    }
 
-    // Pre-flight port checks so conflicts produce a crisp error instead of silent exit 23.
+    let socks_port = settings.effective_socks_port();
+    let http_port = settings.effective_http_port();
+    let listen_addr = settings.effective_listen_addr();
+
     if settings.transport_mode.has_proxy() || effective == CoreBackend::Tun2Proxy {
         check_port_available(listen_addr, socks_port, "SOCKS5 / Mixed")
             .map_err(|e| err_pack(e, false))?;
@@ -1298,6 +1777,8 @@ pub async fn start_connection(
     let mut spawned: Vec<RunningProcess> = Vec::new();
     let mut bg_tasks: Vec<JoinHandle<()>> = Vec::new();
     let mut use_clash_api = false;
+    let mut singbox_session: Option<ActiveSingBoxSelectorSession> = None;
+    let mut tun2proxy_session: Option<ActiveTun2ProxySession> = None;
     let clash_port = settings.clash_api_port;
 
     let xray_envs = |dir: &Option<PathBuf>| -> Vec<(&'static str, String)> {
@@ -1326,32 +1807,43 @@ pub async fn start_connection(
                 "-c".into(),
                 cfg_path.to_string_lossy().to_string(),
             ];
-            push_log(app, &runtime.logs, "info", "prism", format!("Starting sing-box: {}", bin.display()));
+            push_log(app, logs, "info", "prism", format!("Starting sing-box: {}", bin.display()));
             let mut proc_item = spawn_child(&bin, &args, &runtime_dir, ProcessRole::Primary, "sing-box", &[])
                 .map_err(|e| err_pack(e, false))?;
             let tail = Arc::new(StdMutex::new(Vec::new()));
-            attach_log_readers(&mut proc_item, app, &runtime.logs, tail.clone());
+            attach_log_readers(&mut proc_item, app, logs, tail.clone());
 
             let wait_res = if settings.transport_mode.has_proxy() {
-                wait_for_port_or_exit(&mut proc_item, socks_port, Duration::from_secs(5), &tail).await
+                tokio::select! {
+                    r = wait_for_port_or_exit(&mut proc_item, socks_port, Duration::from_secs(5), &tail) => r,
+                    _ = cancel_notify.notified(), if !is_canceled() => Err("Connection attempt canceled".into()),
+                }
             } else {
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                match proc_item.child.try_wait() {
-                    Ok(Some(st)) => {
-                        tokio::time::sleep(Duration::from_millis(80)).await;
-                        Err(format_exit_error(&proc_item.name, &st.to_string(), &tail))
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(400)) => {
+                        match proc_item.child.try_wait() {
+                            Ok(Some(st)) => {
+                                tokio::time::sleep(Duration::from_millis(80)).await;
+                                Err(format_exit_error(&proc_item.name, &st.to_string(), &tail))
+                            }
+                            _ => Ok(()),
+                        }
                     }
-                    _ => Ok(()),
+                    _ = cancel_notify.notified(), if !is_canceled() => Err("Connection attempt canceled".into()),
                 }
             };
             spawned.push(proc_item);
+            if is_canceled() {
+                kill_spawned(&mut spawned, &mut bg_tasks).await;
+                return Err(err_pack("Connection attempt canceled".into(), false));
+            }
             if let Err(e) = wait_res {
                 kill_spawned(&mut spawned, &mut bg_tasks).await;
                 return Err(err_pack(e, false));
             }
             use_clash_api = true;
             if !singbox_node_tags.is_empty() {
-                runtime.singbox_session = Some(ActiveSingBoxSelectorSession {
+                singbox_session = Some(ActiveSingBoxSelectorSession {
                     clash_port,
                     api_secret: api_secret.clone(),
                     node_tags: singbox_node_tags,
@@ -1373,26 +1865,37 @@ pub async fn start_connection(
             storage::write_private_file(&cfg_path, preview.primary_config.as_bytes())
                 .map_err(|e| err_pack(format!("write xray.json: {}", e), false))?;
             let args = vec!["run".into(), "-c".into(), cfg_path.to_string_lossy().to_string()];
-            push_log(app, &runtime.logs, "info", "prism", format!("Starting xray: {}", bin.display()));
+            push_log(app, logs, "info", "prism", format!("Starting xray: {}", bin.display()));
             let envs = xray_envs(&asset_dir);
             let mut proc_item = spawn_child(&bin, &args, &runtime_dir, ProcessRole::Primary, "xray", &envs)
                 .map_err(|e| err_pack(e, false))?;
             let tail = Arc::new(StdMutex::new(Vec::new()));
-            attach_log_readers(&mut proc_item, app, &runtime.logs, tail.clone());
+            attach_log_readers(&mut proc_item, app, logs, tail.clone());
 
             let wait_res = if settings.transport_mode.has_proxy() {
-                wait_for_port_or_exit(&mut proc_item, socks_port, Duration::from_secs(5), &tail).await
+                tokio::select! {
+                    r = wait_for_port_or_exit(&mut proc_item, socks_port, Duration::from_secs(5), &tail) => r,
+                    _ = cancel_notify.notified(), if !is_canceled() => Err("Connection attempt canceled".into()),
+                }
             } else {
-                tokio::time::sleep(Duration::from_millis(450)).await;
-                match proc_item.child.try_wait() {
-                    Ok(Some(st)) => {
-                        tokio::time::sleep(Duration::from_millis(80)).await;
-                        Err(format_exit_error(&proc_item.name, &st.to_string(), &tail))
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(450)) => {
+                        match proc_item.child.try_wait() {
+                            Ok(Some(st)) => {
+                                tokio::time::sleep(Duration::from_millis(80)).await;
+                                Err(format_exit_error(&proc_item.name, &st.to_string(), &tail))
+                            }
+                            _ => Ok(()),
+                        }
                     }
-                    _ => Ok(()),
+                    _ = cancel_notify.notified(), if !is_canceled() => Err("Connection attempt canceled".into()),
                 }
             };
             spawned.push(proc_item);
+            if is_canceled() {
+                kill_spawned(&mut spawned, &mut bg_tasks).await;
+                return Err(err_pack("Connection attempt canceled".into(), false));
+            }
             if let Err(e) = wait_res {
                 kill_spawned(&mut spawned, &mut bg_tasks).await;
                 return Err(err_pack(e, false));
@@ -1434,7 +1937,7 @@ pub async fn start_connection(
             };
             push_log(
                 app,
-                &runtime.logs,
+                logs,
                 "info",
                 "prism",
                 format!("Starting paired {} proxy: {}", proxy_backend.label(), proxy_bin.display()),
@@ -1449,36 +1952,91 @@ pub async fn start_connection(
             )
             .map_err(|e| err_pack(e, false))?;
             let proxy_tail = Arc::new(StdMutex::new(Vec::new()));
-            attach_log_readers(&mut proxy_proc, app, &runtime.logs, proxy_tail.clone());
+            attach_log_readers(&mut proxy_proc, app, logs, proxy_tail.clone());
 
-            // Strictly wait for paired proxy liveness + TCP port bind before starting tun2proxy!
-            let ready = wait_for_port_or_exit(&mut proxy_proc, socks_port, Duration::from_secs(5), &proxy_tail).await;
+            let ready = tokio::select! {
+                r = wait_for_port_or_exit(&mut proxy_proc, socks_port, Duration::from_secs(5), &proxy_tail) => r,
+                _ = cancel_notify.notified(), if !is_canceled() => Err("Connection attempt canceled".into()),
+            };
             spawned.push(proxy_proc);
+            if is_canceled() {
+                kill_spawned(&mut spawned, &mut bg_tasks).await;
+                return Err(err_pack("Connection attempt canceled".into(), false));
+            }
             if let Err(e) = ready {
                 kill_spawned(&mut spawned, &mut bg_tasks).await;
                 return Err(err_pack(e, false));
             }
-            // In tun2proxy TUN mode on Linux, always poll `prism0` so traffic stats continue uninterrupted
-            // across hot-swaps between sing-box and xray paired proxies.
             if !needs_tun && proxy_backend == CoreBackend::SingBox {
                 use_clash_api = true;
             }
 
             if let Some(t2p_path) = t2p_bin {
+                let mut final_cli_args = preview.cli_args.clone();
+                if kill_switch_active && !config_gen::is_ip(&server.address) {
+                    let resolved_via_proxy = tokio::select! {
+                        r = resolve_host_via_paired_proxy_doh(&server.address, socks_port, t2p_settings) => r,
+                        _ = cancel_notify.notified(), if !is_canceled() => {
+                            kill_spawned(&mut spawned, &mut bg_tasks).await;
+                            return Err(err_pack("Connection attempt canceled".into(), false));
+                        }
+                    };
+                    if is_canceled() {
+                        kill_spawned(&mut spawned, &mut bg_tasks).await;
+                        return Err(err_pack("Connection attempt canceled".into(), false));
+                    }
+                    let mut effective_bypasses: Vec<String> = Vec::new();
+                    for ip in resolved_via_proxy.iter().chain(cached_server_ips.iter()) {
+                        if config_gen::is_ip(ip)
+                            && !config_gen::is_private_or_loopback_ip(ip)
+                            && !effective_bypasses.iter().any(|x| x == ip)
+                        {
+                            effective_bypasses.push(ip.clone());
+                        }
+                    }
+                    for srv in all_servers {
+                        let a = srv.address.trim();
+                        if !a.is_empty()
+                            && config_gen::is_ip(a)
+                            && !config_gen::is_private_or_loopback_ip(a)
+                            && !effective_bypasses.iter().any(|x| x == a)
+                        {
+                            effective_bypasses.push(a.to_string());
+                        }
+                    }
+                    if let Ok(rebuilt) = config_gen::tun2proxy::generate_with_bypasses_and_opts(
+                        server,
+                        t2p_settings,
+                        active_routing,
+                        &api_secret,
+                        has_geoip,
+                        has_geosite,
+                        &effective_bypasses,
+                        &gen_opts,
+                    ) {
+                        final_cli_args = rebuilt.cli_args;
+                        tun2proxy_bypass_ips = if !resolved_via_proxy.is_empty() {
+                            resolved_via_proxy
+                        } else {
+                            effective_bypasses
+                        };
+                    }
+                }
+
                 push_log(
                     app,
-                    &runtime.logs,
+                    logs,
                     "info",
                     "prism",
                     format!(
                         "Starting tun2proxy: {} {}",
                         t2p_path.display(),
-                        redact_cli_args(&preview.cli_args)
+                        redact_cli_args(&final_cli_args)
                     ),
                 );
                 let mut t2p_proc = match spawn_child(
                     &t2p_path,
-                    &preview.cli_args,
+                    &final_cli_args,
                     &runtime_dir,
                     ProcessRole::TunWrapper,
                     "tun2proxy",
@@ -1491,8 +2049,15 @@ pub async fn start_connection(
                     }
                 };
                 let t2p_tail = Arc::new(StdMutex::new(Vec::new()));
-                attach_log_readers(&mut t2p_proc, app, &runtime.logs, t2p_tail.clone());
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                attach_log_readers(&mut t2p_proc, app, logs, t2p_tail.clone());
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(350)) => {}
+                    _ = cancel_notify.notified(), if !is_canceled() => {
+                        spawned.push(t2p_proc);
+                        kill_spawned(&mut spawned, &mut bg_tasks).await;
+                        return Err(err_pack("Connection attempt canceled".into(), false));
+                    }
+                }
                 if let Ok(Some(st)) = t2p_proc.child.try_wait() {
                     tokio::time::sleep(Duration::from_millis(80)).await;
                     let msg = format_exit_error(&t2p_proc.name, &st.to_string(), &t2p_tail);
@@ -1502,38 +2067,42 @@ pub async fn start_connection(
                 }
                 spawned.push(t2p_proc);
 
-                let mut bypass_set: HashSet<String> = tun2proxy_bypass_ips.into_iter().collect();
-                bypass_set.insert(config_gen::resolve_host_ip(&server.address, server.port));
-                runtime.tun2proxy_session = Some(ActiveTun2ProxySession {
-                    proxy_url: config_gen::tun2proxy::build_proxy_url(settings),
+                let mut bypass_set: HashSet<String> = tun2proxy_bypass_ips.iter().cloned().collect();
+                for cached in cached_server_ips {
+                    if config_gen::is_ip(cached) {
+                        bypass_set.insert(cached.clone());
+                    }
+                }
+                if !kill_switch_active {
+                    let fb = config_gen::resolve_host_ip(&server.address, server.port);
+                    if config_gen::is_ip(&fb) {
+                        bypass_set.insert(fb);
+                    }
+                }
+                tun2proxy_session = Some(ActiveTun2ProxySession {
+                    proxy_url: config_gen::tun2proxy::build_proxy_url(t2p_settings),
                     socks_port,
                     listen_addr: listen_addr.to_string(),
-                    preferred_ip_type: settings.tunnel.preferred_ip_type.clone(),
-                    excluded_routes: settings.advanced.excluded_routes.clone(),
+                    socks_auth: t2p_socks_auth.clone(),
+                    preferred_ip_type: t2p_settings.tunnel.preferred_ip_type.clone(),
+                    excluded_routes: t2p_settings.advanced.excluded_routes.clone(),
                     bypass_ips: bypass_set,
                 });
             }
         }
     }
 
-    let pid_entries: Vec<(u32, String)> = spawned.iter().map(|p| (p.pid, p.name.clone())).collect();
-    let _ = storage::write_core_pids(data_dir, &pid_entries);
-
-    runtime.total_up = 0;
-    runtime.total_down = 0;
-    runtime.api_secret = api_secret.clone();
-
-    if use_clash_api {
-        bg_tasks.push(spawn_clash_traffic_poller(app.clone(), clash_port, api_secret));
-    } else if needs_tun {
-        #[cfg(target_os = "linux")]
-        bg_tasks.push(spawn_proc_net_poller(app.clone(), TUN_INTERFACE_NAME.to_string()));
+    if is_canceled() {
+        kill_spawned(&mut spawned, &mut bg_tasks).await;
+        return Err(err_pack("Connection attempt canceled".into(), false));
     }
-    bg_tasks.push(spawn_exit_monitor(app.clone()));
 
-    runtime.processes = spawned;
-    runtime.tasks = bg_tasks;
-    runtime.connection = ConnectionInfo {
+    let last_resolved_server_ips = tun2proxy_bypass_ips
+        .into_iter()
+        .filter(|ip| config_gen::is_ip(ip) && !config_gen::is_private_or_loopback_ip(ip))
+        .take(8)
+        .collect();
+    let connection = ConnectionInfo {
         status: ConnectionStatus::Connected,
         server_id: Some(server.id.clone()),
         server_name: Some(server.name.clone()),
@@ -1548,20 +2117,20 @@ pub async fn start_connection(
         connected_at: Some(now_ms()),
     };
 
-    push_log(
-        app,
-        &runtime.logs,
-        "info",
-        "prism",
-        format!(
-            "Connected to {} ({}) via {} · {}",
-            server.name,
-            server.protocol_tag(),
-            effective.label(),
-            settings.transport_mode.label()
-        ),
-    );
-    Ok((effective, fallback_reason))
+    Ok(StartedConnection {
+        effective,
+        fallback_reason,
+        processes: spawned,
+        api_secret,
+        use_clash_api,
+        clash_port,
+        needs_tun,
+        tun2proxy_session,
+        singbox_session,
+        core_has_fwmark: linux_fwmark.is_some(),
+        last_resolved_server_ips,
+        connection,
+    })
 }
 
 pub async fn stop_connection(app: &AppHandle, data_dir: &Path, runtime: &mut CoreRuntime) {
@@ -1570,8 +2139,6 @@ pub async fn stop_connection(app: &AppHandle, data_dir: &Path, runtime: &mut Cor
     runtime.connection.error = None;
     runtime.connection.needs_tun_privilege = false;
     runtime.connection.connected_at = None;
-    runtime.total_up = 0;
-    runtime.total_down = 0;
     let _ = app.emit(
         "traffic-tick",
         TrafficTick { up_bps: 0, down_bps: 0, total_up: 0, total_down: 0, timestamp_ms: now_ms() },
@@ -1584,11 +2151,12 @@ async fn stop_processes_opt(app: Option<&AppHandle>, data_dir: &Path, runtime: &
     }
     runtime.tun2proxy_session = None;
     runtime.singbox_session = None;
+    runtime.core_has_fwmark = false;
     kill_spawned(&mut runtime.processes, &mut runtime.tasks).await;
     storage::clear_core_pids(data_dir);
 }
 
-async fn stop_processes_only(app: &AppHandle, data_dir: &Path, runtime: &mut CoreRuntime) {
+pub async fn stop_processes_only(app: &AppHandle, data_dir: &Path, runtime: &mut CoreRuntime) {
     stop_processes_opt(Some(app), data_dir, runtime).await;
 }
 
@@ -1658,6 +2226,10 @@ fn spawn_clash_traffic_poller(app: AppHandle, port: u16, secret: String) -> Join
             while let Some(chunk) = stream.next().await {
                 let Ok(bytes) = chunk else { break };
                 buf.push_str(&String::from_utf8_lossy(&bytes));
+                if buf.len() > 64 * 1024 && !buf.contains('\n') {
+                    buf.clear();
+                    break;
+                }
                 while let Some(idx) = buf.find('\n') {
                     let line = buf[..idx].trim().to_string();
                     buf.drain(..=idx);
@@ -1722,6 +2294,63 @@ fn read_proc_net_dev(iface: &str) -> Option<(u64, u64)> {
         }
     }
     None
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_tun_bytes(iface: &str) -> Option<(u64, u64)> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        ConvertInterfaceAliasToLuid, GetIfEntry2, MIB_IF_ROW2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+
+    let alias_w: Vec<u16> = OsStr::new(iface)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut luid: NET_LUID_LH = unsafe { std::mem::zeroed() };
+    let err = unsafe { ConvertInterfaceAliasToLuid(alias_w.as_ptr(), &mut luid) };
+    if err != ERROR_SUCCESS {
+        return None;
+    }
+    let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
+    row.InterfaceLuid = luid;
+    let err2 = unsafe { GetIfEntry2(&mut row) };
+    if err2 != ERROR_SUCCESS {
+        return None;
+    }
+    Some((row.InOctets, row.OutOctets))
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_windows_tun_poller(app: AppHandle, iface: String) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut prev: Option<(u64, u64)> = None;
+        let mut base: Option<(u64, u64)> = None;
+        loop {
+            if let Some((rx, tx)) = read_windows_tun_bytes(&iface) {
+                let (b_rx, b_tx) = *base.get_or_insert((rx, tx));
+                if let Some((p_rx, p_tx)) = prev {
+                    let down_bps = rx.saturating_sub(p_rx);
+                    let up_bps = tx.saturating_sub(p_tx);
+                    let _ = app.emit(
+                        "traffic-tick",
+                        TrafficTick {
+                            up_bps,
+                            down_bps,
+                            total_up: tx.saturating_sub(b_tx),
+                            total_down: rx.saturating_sub(b_rx),
+                            timestamp_ms: now_ms(),
+                        },
+                    );
+                }
+                prev = Some((rx, tx));
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1953,6 +2582,7 @@ mod tests {
         bypass_ips.insert("198.51.100.21".into());
         bypass_ips.insert("198.51.100.22".into());
 
+        let (t2p_settings, t2p_auth) = apply_tun2proxy_session_auth(&settings, None);
         let mut rt = CoreRuntime {
             connection: ConnectionInfo {
                 status: ConnectionStatus::Connected,
@@ -1971,18 +2601,19 @@ mod tests {
             processes: vec![proxy_proc, wrapper_proc],
             tasks: Vec::new(),
             logs,
-            total_up: 0,
-            total_down: 0,
             api_secret: "sec".into(),
             tun2proxy_session: Some(ActiveTun2ProxySession {
-                proxy_url: config_gen::tun2proxy::build_proxy_url(&settings),
+                proxy_url: config_gen::tun2proxy::build_proxy_url(&t2p_settings),
                 socks_port,
                 listen_addr: "127.0.0.1".into(),
+                socks_auth: t2p_auth,
                 preferred_ip_type: settings.tunnel.preferred_ip_type.clone(),
                 excluded_routes: settings.advanced.excluded_routes.clone(),
                 bypass_ips,
             }),
             singbox_session: None,
+            core_has_fwmark: false,
+            last_resolved_server_ips: Vec::new(),
         };
 
         let swapped = hot_swap_paired_proxy_inner(None, &dir, &s2, &settings, None, &mut rt, true)
@@ -2103,5 +2734,25 @@ mod tests {
         assert!(ips.contains(&"198.51.100.10".to_string()));
         assert!(ips.contains(&"203.0.113.20".to_string()));
         assert_eq!(ips.len(), 2);
+    }
+
+    #[test]
+    fn linux_exe_name_matches_expected_enforces_allowlist() {
+        assert!(linux_exe_name_matches_expected("xray", "xray"));
+        assert!(linux_exe_name_matches_expected("xray-x86_64-unknown-linux-gnu", "xray"));
+        assert!(linux_exe_name_matches_expected("sing-box (deleted)", "sing-box"));
+        assert!(linux_exe_name_matches_expected("tun2proxy-bin", "tun2proxy"));
+        assert!(!linux_exe_name_matches_expected("xray", ""));
+        assert!(!linux_exe_name_matches_expected("firefox", "xray"));
+        assert!(!linux_exe_name_matches_expected("my-xray-wrapper", "xray"));
+        assert!(!linux_exe_name_matches_expected("systemd", "sing-box"));
+    }
+
+    #[test]
+    fn escapes_linux_desktop_exec_arg() {
+        assert_eq!(
+            escape_desktop_exec_arg("/opt/My \"App\"/$100%`test`\\bin"),
+            "\"/opt/My \\\"App\\\"/\\$100%%\\`test\\`\\\\bin\""
+        );
     }
 }

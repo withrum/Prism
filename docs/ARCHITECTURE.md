@@ -28,14 +28,15 @@ real server links/subscriptions, generates real configs and supervises third‑p
 | Module | Responsibility |
 |---|---|
 | `models` | Serde data model (servers, subscriptions, routing profile, settings, telemetry, snapshot). |
-| `storage` | Mutex-serialized atomic `state.json` persistence (`ensure_private_dir` `0o700`, unique `state.json.<pid>.<seq>.tmp` written with `0o600`, `flush` + `sync_all`, `rename`), legacy theme migration, `ui_scale` clamp (`85..=150`), `core.pid` (`0o600`) helpers. |
+| `storage` | Mutex-serialized atomic `state.json` persistence (`ensure_private_dir` `0o700`, unique `state.json.<pid>.<seq>.tmp` written with `0o600`, `flush` + `sync_all`, `rename`), legacy theme migration, `ui_scale` clamp (`85..=150`), `core.pid` (`0o600`) and `killswitch.json` (`0o600`) helpers. |
 | `parser/{vless,hysteria2,trojan,wireguard}` | URI / INI parsers → `ServerNode`. `parser::parse_text_payload` handles Base64, URI lists, INI, `#` directives, `happ://routing` lines. |
 | `subscription` | Real HTTP fetcher (reqwest/rustls), HWID device headers (`x-hwid`, `x-device-os`, `x-ver-os`, `x-device-model`), sanitized `[sub:http]` errors, header + body-directive extraction, embedded routing. |
 | `hwid` | Deterministic salted SHA-256 HWID generation (`prism-hwid-v1:<raw>`, 32 lowercase hex chars), OS machine ID reader (Linux `/etc/machine-id`, Windows `winreg` `MachineGuid`, persisted UUID v4 fallback), ASCII-sanitized device metadata headers. |
 | `pinger` | Real concurrent latency probe (`TCP`, `ICMP`, `via Proxy GET`, `via Proxy HEAD`) with honest `ping_method` reporting and visible TCP fallback when no tunnel is active. |
 | `diagnostics` | On-demand Service & Leak Check: external IPv4/IPv6 + geo lookup with fallbacks, DNS leak probe (`bash.ws`), parallel availability checks for popular services and custom domains, reusing `pinger` HTTP/SOCKS5 relay or TUN/direct transport. |
 | `routing` | Happ routing JSON parsing/validation with flexible serde deserializers (`RouteOrder` array or `"block-proxy-direct"` string, delimited lists, bool strings, nulls), installed-app discovery. |
-| `config_gen/{singbox,xray,tun2proxy}` | Pure config/CLI generators plus `resolve_effective_backend` (auto-routes `XHTTP` away from `sing-box` to `xray`) and `find_xray_asset_dir` (`geoip.dat`/`geosite.dat` discovery). |
+| `config_gen/{singbox,xray,tun2proxy}` | Pure config/CLI generators plus `resolve_effective_backend` (auto-routes `XHTTP` away from `sing-box` to `xray`), `find_xray_asset_dir` (`geoip.dat`/`geosite.dat` discovery), and `CoreGenOptions` (`linux_fwmark` + bootstrap DNS hygiene when Kill Switch is active). |
+| `killswitch/{mod,policy,linux,windows,unsupported}` | System-wide Kill Switch (`Off` / `Session` / `AlwaysOn`): isolated Linux `nftables` table (`inet prism_killswitch`, `fwmark 0x50520001`, optional systemd reboot persistence) and Windows WFP backend (`FWPM_SESSION_FLAG_DYNAMIC` / persistent provider+sublayer+filters, `cfg(target_os = "windows")`), Failsafe state persistence (`killswitch.json`), and headless `--disable-killswitch` recovery. |
 | `core_manager` | Binary discovery (custom + downloaded + dev/prod sidecars + PATH; bundled-only when Windows elevated), exact-path Linux `CAP_NET_ADMIN` pre-flight check, TCP port conflict check, ordered paired startup (`xray` TCP-ready before `tun2proxy`), CLI password redaction, ANSI stripping, immediate `stdout`+`stderr` capture, bidirectional cleanup, orphan cleanup (`tasklist` image check on Windows), traffic polling, HWID/About info. |
 | `cores` | Optional in-app GitHub release downloader/updater (HTTPS-only, 120 MB archive / 150 MB extracted limits, SHA-256 verification via GitHub `digest` or sidecar `.dgst`/checksum files, `.tar.gz`/`.zip` extraction, `geoip.dat`/`geosite.dat` extraction, `chmod 0700`, progress events) + Linux `pkexec setcap` helper refusing `custom` paths and symlinks. |
 | `scheduler` | Subscription auto-update loop (Off / 15 min … 24 h). |
@@ -51,7 +52,7 @@ real server links/subscriptions, generates real configs and supervises third‑p
 `delete_routing_profile`, `select_routing_profile`, `validate_routing_json`, `discover_installed_apps`,
 `preview_core_config`, `detect_cores`, `download_core`, `grant_tun_privilege`, `setup_linux_privileges`, `remove_linux_polkit_rule`, `get_about_info`,
 `regenerate_hwid`, `reset_hwid`, `reset_user_data`, `reset_settings`, `reset_tun_config`, `restart_background_service`,
-`regenerate_inbound_credentials`, `get_core_logs`, `clear_core_logs`, `run_network_diagnostics`, `check_service_availability`, `quit_app`.
+`regenerate_inbound_credentials`, `get_core_logs`, `clear_core_logs`, `run_network_diagnostics`, `check_service_availability`, `set_kill_switch_settings`, `disable_kill_switch`, `relaunch_as_admin`, `quit_app`.
 
 ### Events (Rust → UI)
 | Event | Payload |
@@ -83,7 +84,7 @@ Binaries and `.dat` assets are excluded from Git (`.gitignore`: `src-tauri/binar
 ### Core Schema & Asset Notes
 * **`sing-box 1.14`:** Always emits `route.default_domain_resolver: "local"`, neutral `{"tag":"local","type":"local"}` (legacy `223.5.5.5` default ignored), and `dns.servers[].type: "hosts"` instead of removed `"predefined"`. No `ENABLE_DEPRECATED_*` environment overrides are used.
 * **`VLESS XHTTP` auto-routing:** `resolve_effective_backend()` never spawns upstream `sing-box` on `XHTTP` nodes; it transparently routes to `xray` and reports `effective_backend` + `auto_fallback_reason` in both `ConnectionInfo` and `GeneratedConfigPreview`.
-* **`xray 26.11`:** Uses `streamSettings.finalmask.tcp` for fragmentation. `find_xray_asset_dir()` searches `<app_data>/cores`, `<xray_bin parent>`, `<exe_dir>/binaries`, `<exe_dir>`, Linux package dirs (`/opt/prism/binaries`, `/usr/lib/Prism/binaries`, `/usr/lib64/Prism/binaries`, `/usr/share/prism/binaries`), and `<CARGO_MANIFEST_DIR>/binaries`, passing `XRAY_LOCATION_ASSET` when found. If `geoip.dat`/`geosite.dat` are absent, `xray.rs` expands `geoip:private` to literal private CIDRs and omits non-private `geoip:*`/`geosite:*` tags with a warning rather than crashing with exit code `23`.
+* **`xray 26.11`:** Uses `streamSettings.finalmask.tcp` for fragmentation. `find_xray_asset_dir()` searches `<app_data>/cores`, `<xray_bin parent>`, `<exe_dir>/binaries`, `<exe_dir>`, Linux package dirs (`/opt/prism/binaries`, `/usr/lib/Prism/binaries`, `/usr/lib64/Prism/binaries`, `/usr/share/prism/binaries`), and `<CARGO_MANIFEST_DIR>/binaries` (debug builds only), passing `XRAY_LOCATION_ASSET` when found. If `geoip.dat`/`geosite.dat` are absent, `xray.rs` expands `geoip:private` to literal private CIDRs and omits non-private `geoip:*`/`geosite:*` tags with a warning rather than crashing with exit code `23`.
 * **`tun2proxy 0.8`:** Always passes `--verbosity`, `--exit-on-fatal-error`, `--ipv6-enabled` (so host IPv6 routes are always captured into TUN instead of leaking via the physical interface), validated IP/CIDR `--bypass` entries, and percent-encoded SOCKS5 auth credentials (masked as `***` in logs and privacy-mode previews).
 * **Supply-chain integrity (`cores.rs`, `scripts/fetch-cores.*`):** Downloads enforce HTTPS-only redirects, a 120 MB archive limit, a 150 MB per-file extraction limit (blocking zip-bombs), and SHA-256 verification via GitHub Releases API `digest` or sidecar `.dgst`/checksum files. `fetch-cores.sh` and `fetch-cores.ps1` verify SHA-256 for every core archive plus the pinned official checksum for `wintun-0.14.1.zip` (`07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51`).
 
@@ -91,10 +92,10 @@ Binaries and `.dat` assets are excluded from Git (`.gitignore`: `src-tauri/binar
    1. Custom path override from settings → `"custom"`
    2. `<app_data>/cores/<bin>[.exe]` (in-app updated binary) → `"downloaded"`
    3. **Debug builds (`cfg(debug_assertions)`):** `<CARGO_MANIFEST_DIR>/binaries/<bin>-<target_triple>[.exe]` FIRST so `setcap` extended attributes persist across `cargo build` / `tauri dev` rebuilds instead of getting wiped in `target/debug/` → `"bundled"`
-   4. `<exe_dir>/<bin>[.exe]` / `<exe_dir>/<bin>-<target_triple>[.exe]` / `<exe_dir>/cores/<bin>[.exe]` (production bundle & dev fallback) → `"bundled"`
-   5. **Release builds (`cfg(not(debug_assertions))`):** `<CARGO_MANIFEST_DIR>/binaries/` fallback if missing next to exe → `"bundled"`
+   4. **Linux promoted cores:** `/usr/local/libexec/prism-cores/<bin>` (root-owned dir & file, non-symlink, `0750`) → `"bundled"`
+   5. `<exe_dir>/<bin>[.exe]` / `<exe_dir>/<bin>-<target_triple>[.exe]` / `<exe_dir>/cores/<bin>[.exe]` (production bundle & dev fallback) → `"bundled"`
    6. `$PATH` (`which`) → `"system"`
-   The in-app downloader (`cores.rs`) in *Settings → Cores* installs/updates into `<app_data>/cores/` (`0o700` dir, `0o700` binary permissions on Unix) without replacing read-only bundle files. When running elevated on Windows (Administrator), `resolve_binary_with_source` restricts resolution strictly to `bundled` sidecars next to `current_exe()`, ignoring `%APPDATA%` `downloaded`, `custom`, and `$PATH` entries to prevent UAC/LPE hijacking.
+   The in-app downloader (`cores.rs`) in *Settings → Cores* installs/updates into `<app_data>/cores/` (`0o700` dir, `0o700` binary permissions on Unix) without replacing read-only bundle files. When running elevated (Windows Administrator or Linux `euid == 0`), `resolve_binary_with_source` restricts resolution strictly to `bundled` sidecars (and root-owned `/usr/local/libexec/prism-cores` on Linux), ignoring `downloaded`, `custom`, and `$PATH` entries to prevent LPE hijacking.
 2. **Orphan cleanup**: PIDs of children are written to `<app_data>/core.pid` (`pid:exe_name` lines, `0o600`). On
    startup `cleanup_orphaned_processes` kills those PIDs only if `/proc/<pid>/exe` (Linux) or `tasklist /FI "PID eq <pid>" /FO CSV /NH` image name (Windows)
    still matches the expected core binary, then deletes the file.
@@ -120,7 +121,7 @@ TUN creation needs `CAP_NET_ADMIN`.
 
 ### Linux
 * **Two separate privilege mechanisms:**
-  1. Minimal `cap_net_admin+ep` via `setcap` for creating `prism0` and editing netlink routes (`cap_net_bind_service` and `cap_net_raw` are omitted because all Prism inbounds use ports `>= 1024`). Automatic `pkexec setcap` strictly **refuses** `source == "custom"` overrides and symbolic links, and canonicalizes every target path via `fs::canonicalize` before invoking `setcap`.
+  1. Minimal `cap_net_admin+ep` via `setcap` for creating `prism0` and editing netlink routes (`cap_net_bind_service` and `cap_net_raw` are omitted because all Prism inbounds use ports `>= 1024`). Automatic `pkexec` setup strictly **refuses** `source == "custom"` and `source == "system"` overrides, symbolic links, and non-ELF files, canonicalizes every target path, verifies SHA-256 inside the root script (preventing TOCTOU), uses `mktemp` for all staged helper/policy/rule/meta files inside root-owned `0755` parent directories (preserving distro permissions on `/etc/polkit-1/rules.d`), applies `chmod 0750` + target user group ownership, and promotes non-root-owned downloaded binaries into root-owned `/usr/local/libexec/prism-cores/`.
   2. `systemd-resolved` D-Bus polkit authorization for **both** TUN engines:
      - **Xray TUN** (`proxy/tun/tun_system_dns.go`) calls `resolvectl dns`, `resolvectl domain`, `resolvectl default-route`, and `resolvectl revert`.
      - **`sing-box 1.14` TUN** (`sing-tun` `NativeTun.setSearchDomainForSystemdResolved`) calls `resolvectl dnsovertls <iface> no` whenever `auto_route: true` and `strict_route: true` (to prevent `systemd-resolved` from bypassing `hijack-dns` on port 853). Selecting the `Minimal` TUN preset sets `strict_route: false`, skipping that call. Prism's own code and generated configs **never** toggle system DNS-over-TLS (`org.freedesktop.resolve1.set-dns-over-tls`), and neither `xray` nor `tun2proxy` emits `dnsovertls`.
@@ -128,15 +129,17 @@ TUN creation needs `CAP_NET_ADMIN`.
   *(Note: `tun2proxy` uses `rtnetlink` + `tproxy_config::linux::setup_resolv_conf`, not `resolvectl`.)*
 * **One-Time Batched Setup (`cores.rs`):** *Settings → Cores & Updates* provides a single **Run One-Time Setup** button (`setup_linux_privileges`) serialized behind `PKEXEC_LOCK`. It checks `getcap` on every binary first (skipping cores that already have `CAP_NET_ADMIN` and skipping `pkexec` altogether if everything is ready), refuses `custom` paths and symlinks, then runs **one** `pkexec sh -c` script that:
   - Applies `setcap 'cap_net_admin+ep'` to missing canonicalized core binaries (in dev mode pointing directly at `src-tauri/binaries/*` so caps survive rebuilds).
-  - Atomically installs a narrowly scoped polkit rule (v2) at `/etc/polkit-1/rules.d/49-prism-vpn.rules` granting **only** these 6 `org.freedesktop.resolve1.*` actions to `subject.local && subject.active && subject.user === "<current_user>"`:
+  - Atomically installs a narrowly scoped polkit rule (v3) at `/etc/polkit-1/rules.d/49-prism-vpn.rules` granting **only** these 6 `org.freedesktop.resolve1.*` actions plus `dev.prism.vpn.killswitch` to `subject.local && subject.active && subject.user === "<current_user>"`:
     - `org.freedesktop.resolve1.set-dns-servers`
     - `org.freedesktop.resolve1.set-domains`
     - `org.freedesktop.resolve1.set-default-route`
     - `org.freedesktop.resolve1.set-dns-over-tls`
     - `org.freedesktop.resolve1.revert`
     - `org.freedesktop.resolve1.flush-caches`
-    plus a world-readable marker `/etc/polkit-1/prism-vpn.meta` (`version=2`, `0644` inside `0755` `/etc/polkit-1/`) since `rules.d/` is `0750` on Arch/Fedora.
-  - Cross-checks both `set-dns-servers` and `set-dns-over-tls` non-interactively via `pkcheck` (without `--allow-user-interaction`). A **Remove DNS Rule** button (`remove_linux_polkit_rule`) reverts the rule cleanly.
+    - `dev.prism.vpn.killswitch` (backed by `/usr/share/polkit-1/actions/dev.prism.vpn.killswitch.policy` and locked-down root helper `/usr/local/libexec/prism-killswitch-helper`)
+    plus a world-readable marker `/etc/polkit-1/prism-vpn.meta` (`version=3`, `0644` inside `0755` `/etc/polkit-1/`) since `rules.d/` is `0750` on Arch/Fedora.
+  - Cross-checks both `set-dns-servers` and `set-dns-over-tls` (and `dev.prism.vpn.killswitch`) non-interactively via `pkcheck` (fail-closed on any non-zero exit or error other than `NotFound`). A **Remove DNS Rule** button (`remove_linux_polkit_rule`) cleans up any active Kill Switch rules/unit, marks in-memory/disk Kill Switch state disarmed, and reverts the rule cleanly.
+  - Core downloads (`cores.rs`) serialize behind `CORE_DOWNLOAD_LOCK`, use unique temp filenames, require a verified SHA-256 checksum **before** downloading the archive (fail-closed; bare single-hash fallback only for per-asset checksum files), and use thread-safe `getpwuid_r` for user/home lookup. Geo asset downloads (`download_geo_asset`) serialize behind `GEO_DOWNLOAD_LOCK`, enforce trusted host allowlists for subscription routing profiles, verify `.sha256sum` sidecars (fail-closed for GitHub hosts), and commit atomically via `write_private_file` + `rename`.
 * `xray.rs` also sets `tun-in.settings.autoSystemDnsToGateway` from `advanced.enable_dns_for_tun`, so turning off "Enable DNS for TUN" stops Xray from invoking `resolvectl` altogether.
 * `grant_tun_capability` also checks `getcap` before and after acquiring `PKEXEC_LOCK` so `pkexec` is never invoked twice or concurrently.
 * `Proxy Only` mode never needs privileges.
@@ -144,14 +147,35 @@ TUN creation needs `CAP_NET_ADMIN`.
 
 ### Windows
 * `wintun.dll` must sit next to `sing-box.exe`/`xray.exe`/`tun2proxy.exe` (Prism checks presence).
-* TUN modes require an elevated process (UAC). Prism detects elevation via `net session` exit code; if not elevated
-  it reports the requirement in the UI. A privileged helper service is a Phase 2 item.
+* TUN and Kill Switch modes require an elevated process (UAC). Prism detects elevation via `OpenProcessToken`/`TokenElevation` and exposes `relaunch_as_admin` (`ShellExecuteW("runas")`). A privileged helper service is a Phase 2 item.
 * `Proxy Only` runs unprivileged.
 
-## 6. Persistence
-`<app_data_dir>/state.json` (servers, subscriptions, routing profiles, settings). Prism enforces private permissions on Unix (`0o700` on `<app_data_dir>`, `runtime/`, and `cores/`; `0o600` on `state.json`, `core.pid`, `device-id`, and generated runtime core configs, tightening existing files on load). Mutex-serialized (`STATE_WRITE_LOCK`) atomic write: `ensure_private_dir`, write to unique `state.json.<pid>.<seq>.tmp` (`0o600`), `flush` + `sync_all`, `rename`. The frontend applies `UI Scale`, theme, mode, accent, and language optimistically and debounces `update_settings` IPC writes (`250ms`) with coalescing; identical active error toasts deduplicate with a count badge. Runtime state (connection, traffic, logs) is memory only.
+## 6. Kill Switch & Failsafe Recovery
+* **Modes (`KillSwitchMode`):** `Off`, `Session` (armed from Connect until manual Disconnect; stays armed after an unexpected core exit/crash until manually disabled or reconnected), and `AlwaysOn` (Strict — blocks non-tunnel traffic even when disconnected or after client exit).
+* **Linux (`src-tauri/src/killswitch/linux.rs` + `policy.rs`):**
+  - Uses an isolated `nftables` table (`inet prism_killswitch`) — never `flush ruleset` and never `ct state established,related accept` in `output`.
+  - Allows loopback (`lo`), traffic via `prism0`, DHCP (UDP 67/68 & 546/547), core egress marked with `PRISM_FWMARK = 0x5052_0001` (`1347551233`), and optional LAN (RFC1918 + `169.254.0.0/16`) / IPv6 link-local (`fe80::/10`) + NDP. Non-tunnel DNS and local name resolution (TCP/UDP `53, 853, 137, 138, 5353, 5355`) are dropped strictly **before** LAN/link-local allow rules to prevent leaks (including `systemd-resolved` `127.0.0.53`, mDNS, LLMNR, and NetBIOS). When `allow_lan` is enabled, inter-bridge container/VM forwarding (`docker*`, `br-*`, `virbr*`, `podman*`, `cni-*`) is allowed.
+  - Optional `persist_on_reboot` (enabled by default for `AlwaysOn`) writes `/etc/prism/killswitch.nft`, `/etc/prism/killswitch.active`, and installs `/etc/systemd/system/prism-killswitch.service` via `/usr/local/libexec/prism-killswitch-helper` (using `mktemp` for all temp files). Non-persistent `Session` (and non-reboot `AlwaysOn`) modes write their active marker to tmpfs `/run/prism/killswitch.active` so reboots never leave stale markers behind.
+  - `core_gen` stamps `routing_mark` / `route.default_mark` (`sing-box`, skipping `selector`), `sockopt.mark` (`xray`, skipping `blackhole`/`dns`/`loopback`), and bootstrap DNS detours (avoiding `type: "local"` / `+local://` / OS DNS lookups while armed).
+* **Windows (`src-tauri/src/killswitch/windows.rs`, `#![cfg(target_os = "windows")]`):**
+  - Built directly on Windows Filtering Platform (`windows-sys 0.61`), never `netsh`.
+  - `Session` mode uses `FWPM_SESSION_FLAG_DYNAMIC` with an isolated provider/sublayer GUID pair (`...8003`/`...8004`); `AlwaysOn` uses `FWPM_PROVIDER_FLAG_PERSISTENT`, `FWPM_SUBLAYER_FLAG_PERSISTENT`, and `FWPM_FILTER_FLAG_PERSISTENT` with a separate GUID pair (`...8001`/`...8002`) so deleting persistent objects never removes active dynamic session filters.
+  - Weight hierarchy: loopback (`15`) → `prism0` interface LUID (`14`) → core `ALE_APP_ID` (`13`, sidecars only — never `prism.exe`) → DHCP/NDP (`12`, ICMPv6 restricted to NDP types `133..=136`) → DNS/name-resolution block TCP/UDP `53, 853, 137, 138, 5353, 5355` (`10`) → optional LAN/IPv6 link-local (`8`) → catch-all block (`1`).
+  - Checks `FwpmFilterDeleteById0` return codes (ignoring only `FWP_E_FILTER_NOT_FOUND`), aligns `GetAdaptersAddresses` buffers to `u64` while filtering `IfOperStatusUp` and skipping virtual/TUN/link-local/site-local DNS, uses Win32 `CommandLineToArgvW` quoting for elevated CLI recovery, and uses native `IcmpCreateFile`/`IcmpSendEcho` & `Icmp6CreateFile`/`Icmp6SendEcho2` for ICMP probes and `GetIfEntry2` (`MIB_IF_ROW2`) for TUN traffic telemetry.
+  - Uses `OpenProcessToken` / `TokenElevation` for elevation checks and `ShellExecuteW("runas")` for `relaunch_as_admin`.
+* **Hot Switching, Persistence & CLI Recovery:**
+  - Hot server switching leaves firewall rules armed and preserves `prism0` / `fwmark`.
+  - Armed state and cached server IPs persist atomically in `<app_data_dir>/killswitch.json` (`0o600`). On startup with an active block, the UI shows `<KillSwitchBanner />` with **Connect VPN** and **Disable Kill Switch**.
+  - Headless recovery flag: `prism --disable-killswitch` (alias `--reset-killswitch`) clears firewall rules, disables and deletes `prism-killswitch.service` and `/etc/prism/killswitch.{nft,active}` + `/run/prism/killswitch.active` on Linux, and clears persisted armed state without launching the UI.
 
-## 7. Window & Theme System
+## 7. Persistence
+`<app_data_dir>/state.json` (servers, subscriptions, routing profiles, settings). Prism enforces private permissions on Unix (`0o700` on `<app_data_dir>`, `runtime/`, and `cores/`; `0o600` on `state.json`, `core.pid`, `device-id`, `killswitch.json`, and generated runtime core configs, tightening existing files on load) and rejects symlinks and foreign-owned paths (`O_NOFOLLOW`, `symlink_metadata`, `uid == geteuid()`). Mutex-serialized (`STATE_WRITE_LOCK`) atomic write via `tokio::task::spawn_blocking`: `ensure_private_dir`, write to unique `state.json.<pid>.<seq>.tmp` (`0o600`), `flush` + `sync_all`, atomic `rename`.
+* `AppState` caches `linux_privileges` and `device_identity` (refreshed via `spawn_blocking` on explicit mutations) so `build_snapshot` stays non-blocking.
+* Xray JSON nodes store raw config only in `raw_json` (clearing duplicate `raw_uri` on import/load); `build_snapshot` projects `raw_json` to `Some("{}")`, and the UI fetches full payloads on demand via `get_server_raw_config`.
+* Ephemeral 122-bit (`32` hex char) inbound passwords are used for auto-generated LAN auth, `tun2proxy` loopback SOCKS5 auth, and the local HTTP-to-SOCKS5 relay (`407` on auth failure, `RelayHandle` aborts tasks on drop).
+* Core stdout/stderr log lines and Clash API traffic stream buffers are capped at `64 KB`. The frontend applies `UI Scale`, theme, mode, accent, and language optimistically and debounces `update_settings` IPC writes (`250ms`) with coalescing; identical active error toasts deduplicate with a count badge. Runtime state (connection, traffic, logs) is memory only.
+
+## 8. Window & Theme System
 See `DESIGN.md`. Frameless transparent window (`decorations: false`, `transparent: true`, `shadow: false`) with an explicit `RGBA(0, 0, 0, 0)` WebView background on Windows 10/11 (WebView2) and Linux (compositor transparency) so custom CSS `border-radius` corners never show rectangular DWM Mica/Acrylic artifacts; no `window-vibrancy` DWM backdrop is applied. Linux also supports a solid fallback. Two active theme families ship across Dark & Light modes:
 `material3` (Material 3 Expressive, default, solid tonal layering + dynamic seed palette + parametric morphable SVG shapes)
 and `liquid-fluid` (GPU-only drifting aurora backdrop behind high-contrast translucent surfaces). Legacy `"dark"` and

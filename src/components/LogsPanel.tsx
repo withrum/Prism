@@ -1,17 +1,55 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { ArrowDownToLine, Copy, Eye, EyeOff, Info, RefreshCw, Search, Trash2 } from "lucide-react";
-import { useI18n } from "../i18n";
-import { formatTime } from "../lib/format";
+import { useI18n, type AppLang } from "../i18n";
+import { copyTextSafe } from "../lib/clipboard";
+import { formatBackendMessage } from "../lib/errors";
+import {
+  formatConfigPreviewText,
+  formatTime,
+  redactProxyUrlsAndSecrets,
+  sanitizeDisplayText,
+} from "../lib/format";
 import { useMotionTokens } from "../lib/motion";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
-import type { GeneratedConfigPreview } from "../types/prism";
+import type { GeneratedConfigPreview, IndexedLogEntry } from "../types/prism";
 import { PrismSelect } from "./ui/PrismSelect";
 
 const LEVELS = ["all", "info", "warn", "error", "debug"] as const;
 const CORE_LOG_LEVELS = ["none", "error", "warn", "info", "debug"] as const;
+
+const LogLine = memo(function LogLine({
+  entry,
+  lang,
+}: {
+  entry: IndexedLogEntry;
+  lang: AppLang;
+}) {
+  return (
+    <div className="flex gap-2 leading-relaxed">
+      <span className="shrink-0 tabular-nums text-ink-3">{formatTime(entry.timestamp_ms, lang)}</span>
+      <span
+        className="shrink-0 uppercase"
+        style={{
+          color:
+            entry.level === "error"
+              ? "var(--sem-red-fg)"
+              : entry.level === "warn"
+                ? "var(--sem-orange-fg)"
+                : entry.level === "debug"
+                  ? "var(--text-tertiary)"
+                  : "var(--accent-2)",
+        }}
+      >
+        [{entry.source}]
+      </span>
+      <span className="break-words text-ink [overflow-wrap:anywhere]">
+        {sanitizeDisplayText(entry.message)}
+      </span>
+    </div>
+  );
+});
 
 export function LogsPanel() {
   const logs = usePrismStore((s) => s.logs);
@@ -30,24 +68,39 @@ export function LogsPanel() {
   const [cfgError, setCfgError] = useState<string | null>(null);
 
   const logScrollRef = useRef<HTMLDivElement | null>(null);
+  const reqIdRef = useRef(0);
 
   const privacy = snapshot?.settings.privacy_mode ?? false;
   const masked = privacy && !revealed;
 
-  const loadConfig = async () => {
+  useEffect(() => {
+    setRevealed(false);
+    if (privacy) {
+      setConfig(null);
+    }
+  }, [privacy]);
+
+  const loadConfig = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     try {
       const p = await api.previewCoreConfig(null);
+      if (reqId !== reqIdRef.current) return;
       setConfig(p);
       setCfgError(null);
     } catch (e) {
+      if (reqId !== reqIdRef.current) return;
       setConfig(null);
       setCfgError(String(e));
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadConfig();
+    return () => {
+      reqIdRef.current += 1;
+    };
   }, [
+    loadConfig,
     snapshot?.settings.active_server_id,
     snapshot?.settings.core_backend,
     snapshot?.settings.transport_mode,
@@ -71,7 +124,7 @@ export function LogsPanel() {
     if (!follow) return;
     const el = logScrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [filtered.length, follow]);
+  }, [filtered, follow]);
 
   const levelLabel = (lv: (typeof LEVELS)[number] | (typeof CORE_LOG_LEVELS)[number]) => {
     switch (lv) {
@@ -91,21 +144,25 @@ export function LogsPanel() {
   };
 
   const copyLogs = async () => {
+    if (masked || filtered.length === 0) return;
     const text = filtered
-      .map((l) => `[${formatTime(l.timestamp_ms, lang)}] [${l.source}] [${l.level}] ${l.message}`)
+      .map(
+        (l) =>
+          `[${formatTime(l.timestamp_ms, lang)}] [${l.source}] [${l.level}] ${sanitizeDisplayText(l.message)}`,
+      )
       .join("\n");
-    await writeText(text);
-    pushToast("success", t.logs.logsCopied);
+    const res = await copyTextSafe(text);
+    if (res.ok) pushToast("success", t.logs.logsCopied);
+    else pushToast("error", t.errors.clipboardWriteFailed);
   };
 
   const copyConfig = async () => {
-    if (!config) return;
-    const text = config.primary_config.replace(
-      /([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/gi,
-      "$1***$3",
-    );
-    await writeText(text);
-    pushToast("success", t.logs.configCopied);
+    if (!config || masked) return;
+    const combined = formatConfigPreviewText(config, t.logs.pairedConfig);
+    const text = redactProxyUrlsAndSecrets(combined, privacy);
+    const res = await copyTextSafe(text);
+    if (res.ok) pushToast("success", t.logs.configCopied);
+    else pushToast("error", t.errors.clipboardWriteFailed);
   };
 
   return (
@@ -137,10 +194,11 @@ export function LogsPanel() {
             )}
             <button
               type="button"
-              onClick={copyLogs}
-              title={t.logs.copy}
+              onClick={() => void copyLogs()}
+              disabled={masked || filtered.length === 0}
+              title={masked ? t.logs.privacyHiddenHint : t.logs.copy}
               aria-label={t.logs.copy}
-              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
+              className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-40"
             >
               <Copy className="h-3.5 w-3.5" />
             </button>
@@ -211,34 +269,15 @@ export function LogsPanel() {
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-row">
           <div
             ref={logScrollRef}
-            className={`content-pane selectable flex h-full flex-col gap-1 overflow-y-auto p-3.5 font-mono text-[0.6875rem] transition-[filter] duration-150 ${
-              masked ? "select-none blur-sm" : ""
+            aria-hidden={masked}
+            className={`content-pane flex h-full flex-col gap-1 overflow-y-auto p-3.5 font-mono text-[0.6875rem] transition-[filter] duration-150 ${
+              masked ? "pointer-events-none select-none blur-sm" : "selectable"
             }`}
           >
             {filtered.length === 0 ? (
               <span className="text-ink-3">{logs.length === 0 ? t.logs.empty : t.logs.noMatches}</span>
             ) : (
-              filtered.map((l, i) => (
-                <div key={`${l.timestamp_ms}-${i}`} className="flex gap-2 leading-relaxed">
-                  <span className="shrink-0 tabular-nums text-ink-3">{formatTime(l.timestamp_ms, lang)}</span>
-                  <span
-                    className="shrink-0 uppercase"
-                    style={{
-                      color:
-                        l.level === "error"
-                          ? "var(--sem-red-fg)"
-                          : l.level === "warn"
-                            ? "var(--sem-orange-fg)"
-                            : l.level === "debug"
-                              ? "var(--text-tertiary)"
-                              : "var(--accent-2)",
-                    }}
-                  >
-                    [{l.source}]
-                  </span>
-                  <span className="break-words text-ink [overflow-wrap:anywhere]">{l.message}</span>
-                </div>
-              ))
+              filtered.map((l) => <LogLine key={l.seq} entry={l} lang={lang} />)
             )}
           </div>
           {masked && (
@@ -264,7 +303,7 @@ export function LogsPanel() {
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              onClick={loadConfig}
+              onClick={() => void loadConfig()}
               title={t.logs.refresh}
               aria-label={t.logs.refresh}
               className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink"
@@ -273,9 +312,9 @@ export function LogsPanel() {
             </button>
             <button
               type="button"
-              onClick={copyConfig}
-              disabled={!config}
-              title={t.logs.copy}
+              onClick={() => void copyConfig()}
+              disabled={!config || masked}
+              title={masked ? t.logs.privacyHiddenHint : t.logs.copy}
               aria-label={t.logs.copy}
               className="hit-target flex items-center justify-center rounded-full text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-40"
             >
@@ -287,7 +326,7 @@ export function LogsPanel() {
         {config?.auto_fallback_reason && (
           <div className="badge-info flex shrink-0 items-start gap-2 rounded-field px-3 py-2 text-[0.6875rem]">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span className="break-words">{config.auto_fallback_reason}</span>
+            <span className="break-words">{formatBackendMessage(config.auto_fallback_reason, t)}</span>
           </div>
         )}
 
@@ -303,16 +342,15 @@ export function LogsPanel() {
 
         <div className="relative min-h-0 flex-1 overflow-hidden rounded-row">
           <pre
-            className={`content-pane selectable h-full overflow-auto p-3.5 font-mono text-[0.6875rem] leading-relaxed transition-[filter] duration-150 ${
-              masked ? "select-none blur-sm" : ""
+            aria-hidden={masked}
+            className={`content-pane h-full overflow-auto p-3.5 font-mono text-[0.6875rem] leading-relaxed transition-[filter] duration-150 ${
+              masked ? "pointer-events-none select-none blur-sm" : "selectable"
             }`}
           >
             {cfgError
               ? cfgError
               : config
-                ? config.secondary_config
-                  ? `# ${config.primary_name}\n${config.primary_config}\n\n# ${t.logs.pairedConfig} ${config.secondary_name}\n${config.secondary_config}`
-                  : config.primary_config
+                ? formatConfigPreviewText(config, t.logs.pairedConfig)
                 : t.configModal.generating}
           </pre>
           {masked && (

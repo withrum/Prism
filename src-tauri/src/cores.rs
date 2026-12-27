@@ -15,11 +15,15 @@ use tauri::{AppHandle, Emitter};
 
 /// Serializes all `pkexec` invocations so polkit password dialogs never stack concurrently.
 static PKEXEC_LOCK: Mutex<()> = Mutex::new(());
+/// Serializes core downloads so concurrent requests do not clobber the same destination file.
+static CORE_DOWNLOAD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CORE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub const MAX_CORE_ARCHIVE_BYTES: u64 = 120 * 1024 * 1024;
 pub const MAX_EXTRACTED_FILE_BYTES: u64 = 150 * 1024 * 1024;
 pub const MAX_CHECKSUM_FILE_BYTES: u64 = 256 * 1024;
 pub const TUN_CAPABILITIES: &str = "cap_net_admin+ep";
+pub const LINUX_PRIVILEGED_CORES_DIR: &str = "/usr/local/libexec/prism-cores";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseAsset {
@@ -41,26 +45,39 @@ pub fn parse_github_digest(digest: &str) -> Option<String> {
     }
 }
 
+/// Returns `(asset, is_per_asset_file)` where `is_per_asset_file` is `true` only when the
+/// checksum filename explicitly targets `asset_name`.
 pub fn find_checksum_asset<'a>(
     asset_name: &str,
     assets: &'a [ReleaseAsset],
-) -> Option<&'a ReleaseAsset> {
+) -> Option<(&'a ReleaseAsset, bool)> {
     let target = asset_name.to_ascii_lowercase();
     for suffix in [".dgst", ".sha256", ".sha256sum"] {
         let exact = format!("{}{}", target, suffix);
         if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase() == exact) {
-            return Some(a);
+            return Some((a, true));
         }
     }
-    assets.iter().find(|a| {
-        let low = a.name.to_ascii_lowercase();
-        (low.contains("checksums") && low.ends_with(".txt"))
-            || low.contains("sha256sum")
-            || low.ends_with(".sha256")
-    })
+    assets
+        .iter()
+        .find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            (low.contains("checksums") && low.ends_with(".txt"))
+                || low.contains("sha256sum")
+                || low.ends_with(".sha256")
+        })
+        .map(|a| (a, false))
 }
 
 pub fn parse_sha256_from_checksum_text(text: &str, asset_name: &str) -> Option<String> {
+    parse_sha256_from_checksum_text_scoped(text, asset_name, true)
+}
+
+pub fn parse_sha256_from_checksum_text_scoped(
+    text: &str,
+    asset_name: &str,
+    allow_bare_single_hash: bool,
+) -> Option<String> {
     let target = Path::new(asset_name)
         .file_name()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
@@ -69,18 +86,20 @@ pub fn parse_sha256_from_checksum_text(text: &str, asset_name: &str) -> Option<S
     let is_hex64 = |s: &str| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit());
 
     // 1. Xray `.dgst` format: `SHA2-256= <hex>` or `SHA256= <hex>`
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(rest) = lower
-            .strip_prefix("sha2-256=")
-            .or_else(|| lower.strip_prefix("sha256="))
-            .or_else(|| lower.strip_prefix("sha2-256 ="))
-            .or_else(|| lower.strip_prefix("sha256 ="))
-        {
-            let h = rest.trim();
-            if is_hex64(h) {
-                return Some(h.to_ascii_lowercase());
+    if allow_bare_single_hash {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if let Some(rest) = lower
+                .strip_prefix("sha2-256=")
+                .or_else(|| lower.strip_prefix("sha256="))
+                .or_else(|| lower.strip_prefix("sha2-256 ="))
+                .or_else(|| lower.strip_prefix("sha256 ="))
+            {
+                let h = rest.trim();
+                if is_hex64(h) {
+                    return Some(h.to_ascii_lowercase());
+                }
             }
         }
     }
@@ -111,8 +130,8 @@ pub fn parse_sha256_from_checksum_text(text: &str, asset_name: &str) -> Option<S
         }
     }
 
-    // 3. Bare single-hash `.sha256` file
-    if single_hash_candidates.len() == 1 {
+    // 3. Bare single-hash `.sha256` file (only allowed when checksum file is scoped to this asset)
+    if allow_bare_single_hash && single_hash_candidates.len() == 1 {
         return single_hash_candidates.pop();
     }
     None
@@ -164,7 +183,7 @@ fn copy_bounded<R: Read, W: Write>(
 pub const POLKIT_RULE_PATH: &str = "/etc/polkit-1/rules.d/49-prism-vpn.rules";
 /// World-readable marker inside `/etc/polkit-1/` (0755), since `rules.d/` is 0750 on Arch/Fedora.
 pub const POLKIT_META_PATH: &str = "/etc/polkit-1/prism-vpn.meta";
-pub const POLKIT_RULE_VERSION: &str = "2";
+pub const POLKIT_RULE_VERSION: &str = "3";
 pub const RESOLVE1_ALLOWED_ACTIONS: &[&str] = &[
     "org.freedesktop.resolve1.set-dns-servers",
     "org.freedesktop.resolve1.set-domains",
@@ -173,6 +192,12 @@ pub const RESOLVE1_ALLOWED_ACTIONS: &[&str] = &[
     "org.freedesktop.resolve1.revert",
     "org.freedesktop.resolve1.flush-caches",
 ];
+
+pub fn lock_pkexec() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    PKEXEC_LOCK
+        .lock()
+        .map_err(|_| "pkexec lock poisoned".to_string())
+}
 
 fn emit_progress(
     app: &AppHandle,
@@ -268,6 +293,7 @@ pub async fn download_and_install_core(
     backend: CoreBackend,
     custom_paths: &std::collections::HashMap<CoreBackend, String>,
 ) -> Result<CoreBinaryInfo, String> {
+    let _dl_guard = CORE_DOWNLOAD_LOCK.lock().await;
     let client = reqwest::Client::builder()
         .user_agent(concat!("Prism-Core-Updater/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(12))
@@ -327,7 +353,7 @@ pub async fn download_and_install_core(
 
     let mut expected_sha256 = selected.sha256.clone();
     if expected_sha256.is_none() {
-        if let Some(cs_asset) = find_checksum_asset(&asset_name, &assets) {
+        if let Some((cs_asset, is_per_asset)) = find_checksum_asset(&asset_name, &assets) {
             if cs_asset.download_url.to_ascii_lowercase().starts_with("https://") {
                 if let Ok(cs_resp) = client
                     .get(&cs_asset.download_url)
@@ -336,19 +362,33 @@ pub async fn download_and_install_core(
                     .await
                 {
                     if cs_resp.status().is_success() {
-                        if let Ok(cs_bytes) =
-                            read_stream_bounded(cs_resp, MAX_CHECKSUM_FILE_BYTES, "checksum file")
-                                .await
+                        if let Ok(cs_bytes) = crate::subscription::read_bounded_bytes(
+                            cs_resp,
+                            MAX_CHECKSUM_FILE_BYTES as usize,
+                            "checksum file",
+                        )
+                        .await
                         {
                             let cs_text = String::from_utf8_lossy(&cs_bytes);
-                            expected_sha256 =
-                                parse_sha256_from_checksum_text(&cs_text, &asset_name);
+                            expected_sha256 = parse_sha256_from_checksum_text_scoped(
+                                &cs_text,
+                                &asset_name,
+                                is_per_asset,
+                            );
                         }
                     }
                 }
             }
         }
     }
+    let Some(expected_sha256) = expected_sha256 else {
+        let msg = format!(
+            "Refusing to install {}: no verified SHA-256 checksum available for this release",
+            asset_name
+        );
+        emit_progress(app, backend, "error", 0, None, tag.clone(), &msg);
+        return Err(msg);
+    };
 
     emit_progress(
         app,
@@ -420,12 +460,10 @@ pub async fn download_and_install_core(
         }
     }
 
-    if let Some(ref exp) = expected_sha256 {
-        if let Err(e) = verify_sha256(&bytes, exp) {
-            let msg = format!("Integrity check failed for {}: {}", asset_name, e);
-            emit_progress(app, backend, "error", downloaded, total, tag.clone(), &msg);
-            return Err(msg);
-        }
+    if let Err(e) = verify_sha256(&bytes, &expected_sha256) {
+        let msg = format!("Integrity check failed for {}: {}", asset_name, e);
+        emit_progress(app, backend, "error", downloaded, total, tag.clone(), &msg);
+        return Err(msg);
     }
 
     emit_progress(
@@ -493,35 +531,6 @@ pub async fn download_and_install_core(
     Ok(info)
 }
 
-async fn read_stream_bounded(
-    resp: reqwest::Response,
-    max_bytes: u64,
-    label: &str,
-) -> Result<Vec<u8>, String> {
-    let content_len = resp.content_length();
-    if let Some(len) = content_len {
-        if len > max_bytes {
-            return Err(format!(
-                "{} exceeds maximum allowed size ({} > {} bytes)",
-                label, len, max_bytes
-            ));
-        }
-    }
-    let mut stream = resp.bytes_stream();
-    let mut buf = Vec::with_capacity(content_len.unwrap_or(0).min(max_bytes) as usize);
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Stream read failed for {}: {}", label, e))?;
-        if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
-            return Err(format!(
-                "{} exceeded maximum allowed size ({} bytes)",
-                label, max_bytes
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
-}
-
 async fn fetch_release_assets(
     client: &reqwest::Client,
     repo: &str,
@@ -586,7 +595,12 @@ async fn fetch_release_assets(
         .send()
         .await
         .map_err(|e| format!("Failed to fetch release assets: {}", e))?;
-    let html_bytes = read_stream_bounded(html_resp, 4 * 1024 * 1024, "release HTML").await?;
+    let html_bytes = crate::subscription::read_bounded_bytes(
+        html_resp,
+        4 * 1024 * 1024,
+        "release HTML",
+    )
+    .await?;
     let html = String::from_utf8_lossy(&html_bytes).into_owned();
     let mut assets = Vec::new();
     let marker = "href=\"/";
@@ -619,7 +633,20 @@ fn extract_binary(
     dest_path: &Path,
 ) -> Result<(), String> {
     let low = asset_name.to_lowercase();
-    let tmp_path: PathBuf = dest_path.with_extension("tmp-install");
+    let seq = CORE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_name = format!(
+        "{}.{}.{}.tmp-install",
+        dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("core"),
+        std::process::id(),
+        seq
+    );
+    let tmp_path: PathBuf = dest_path
+        .parent()
+        .map(|p| p.join(&tmp_name))
+        .unwrap_or_else(|| PathBuf::from(&tmp_name));
 
     let extract_res = (|| -> Result<(), String> {
         if low.ends_with(".tar.gz") || low.ends_with(".tgz") {
@@ -690,10 +717,6 @@ fn extract_binary(
         return Err(e);
     }
 
-    #[cfg(target_os = "windows")]
-    if dest_path.exists() {
-        let _ = fs::remove_file(dest_path);
-    }
     fs::rename(&tmp_path, dest_path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         format!("install binary: {}", e)
@@ -721,7 +744,8 @@ fn extract_optional_zip_assets(data: &[u8], names: &[&str], dest_dir: &Path) -> 
                 ));
             }
             let dest = dest_dir.join(target);
-            let tmp = dest_dir.join(format!("{}.tmp", target));
+            let seq = CORE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = dest_dir.join(format!("{}.{}.{}.tmp", target, std::process::id(), seq));
             let res = (|| -> Result<(), String> {
                 let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
                 copy_bounded(file, &mut out, MAX_EXTRACTED_FILE_BYTES, target)?;
@@ -731,10 +755,6 @@ fn extract_optional_zip_assets(data: &[u8], names: &[&str], dest_dir: &Path) -> 
             if let Err(e) = res {
                 let _ = fs::remove_file(&tmp);
                 return Err(e);
-            }
-            #[cfg(target_os = "windows")]
-            if dest.exists() {
-                let _ = fs::remove_file(&dest);
             }
             fs::rename(&tmp, &dest).map_err(|e| {
                 let _ = fs::remove_file(&tmp);
@@ -760,16 +780,36 @@ pub fn validate_linux_username(name: &str) -> Result<&str, String> {
 
 #[cfg(target_os = "linux")]
 pub fn current_linux_username() -> Result<String, String> {
-    let raw = unsafe {
-        let uid = libc::geteuid();
-        let pw = libc::getpwuid(uid);
-        if !pw.is_null() && !(*pw).pw_name.is_null() {
-            std::ffi::CStr::from_ptr((*pw).pw_name)
-                .to_string_lossy()
-                .to_string()
-        } else {
-            String::new()
+    let mut buf_size: usize = 1024;
+    let raw = loop {
+        let mut pwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut buf = vec![0u8; buf_size];
+        let mut result: *mut libc::passwd = std::ptr::null_mut();
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::geteuid(),
+                pwd.as_mut_ptr(),
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut result,
+            )
+        };
+        if rc == 0 {
+            if !result.is_null() {
+                let name_ptr = unsafe { (*result).pw_name };
+                if !name_ptr.is_null() {
+                    break unsafe { std::ffi::CStr::from_ptr(name_ptr) }
+                        .to_string_lossy()
+                        .into_owned();
+                }
+            }
+            break String::new();
         }
+        if rc == libc::ERANGE && buf_size < 65536 {
+            buf_size = (buf_size * 2).min(65536);
+            continue;
+        }
+        break String::new();
     };
     let candidate = if !raw.is_empty() {
         raw
@@ -786,7 +826,9 @@ pub fn current_linux_username() -> Result<String, String> {
 
 pub fn build_polkit_rule_content(username: &str) -> Result<String, String> {
     let user = validate_linux_username(username)?;
-    let actions = RESOLVE1_ALLOWED_ACTIONS
+    let mut all_actions: Vec<&str> = RESOLVE1_ALLOWED_ACTIONS.to_vec();
+    all_actions.push(crate::killswitch::policy::LINUX_POLKIT_KS_ACTION);
+    let actions = all_actions
         .iter()
         .map(|a| format!("        \"{}\"", a))
         .collect::<Vec<_>>()
@@ -794,7 +836,8 @@ pub fn build_polkit_rule_content(username: &str) -> Result<String, String> {
     Ok(format!(
         "// Managed by Prism VPN (version {ver}).\n\
          // Grants the active local desktop user passwordless access strictly to\n\
-         // systemd-resolved link DNS actions needed by Xray TUN (`resolvectl`) and sing-box TUN (`dnsovertls`).\n\
+         // systemd-resolved link DNS actions needed by Xray TUN (`resolvectl`) and sing-box TUN (`dnsovertls`),\n\
+         // plus the locked-down Prism Kill Switch nftables helper.\n\
          polkit.addRule(function(action, subject) {{\n\
              var allowed = [\n\
          {actions}\n\
@@ -831,8 +874,100 @@ pub fn validate_cap_target_path(path: &Path) -> Result<PathBuf, String> {
             path.display()
         ));
     }
+    #[cfg(target_os = "linux")]
+    {
+        let mut f = File::open(path)
+            .map_err(|e| format!("Failed to open core binary ({}): {}", path.display(), e))?;
+        let mut magic = [0u8; 4];
+        f.read_exact(&mut magic).map_err(|_| {
+            format!(
+                "Refusing to apply capabilities to non-ELF or truncated file: {}",
+                path.display()
+            )
+        })?;
+        if &magic != b"\x7fELF" {
+            return Err(format!(
+                "Refusing to apply capabilities to non-ELF file: {}",
+                path.display()
+            ));
+        }
+    }
     fs::canonicalize(path)
         .map_err(|e| format!("Failed to resolve canonical path for {}: {}", path.display(), e))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut f = File::open(path)
+        .map_err(|e| format!("Failed to open {} for SHA-256: {}", path.display(), e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading {} for SHA-256: {}", path.display(), e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{:02x}", b));
+    }
+    Ok(hex)
+}
+
+fn is_safe_promoted_core_filename(name: &str) -> bool {
+    if name.is_empty()
+        || name.contains("..")
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return false;
+    }
+    let low = name.to_ascii_lowercase();
+    ["sing-box", "xray", "tun2proxy", "tun2proxy-bin"]
+        .iter()
+        .any(|c| low == *c || low.starts_with(&format!("{}-", c)))
+}
+
+fn is_root_owned_safe_binary(canon: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(file_meta) = fs::symlink_metadata(canon) else {
+            return false;
+        };
+        let Some(parent) = canon.parent() else {
+            return false;
+        };
+        let Ok(parent_meta) = fs::symlink_metadata(parent) else {
+            return false;
+        };
+        file_meta.uid() == 0
+            && parent_meta.uid() == 0
+            && (parent_meta.mode() & 0o022) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = canon;
+        false
+    }
+}
+
+fn is_dev_manifest_binary(canon: &Path) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        let manifest_bins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
+        canon.starts_with(&manifest_bins)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = canon;
+        false
+    }
 }
 
 pub fn build_batch_setup_script(
@@ -840,33 +975,176 @@ pub fn build_batch_setup_script(
     install_polkit: bool,
     username: &str,
 ) -> Result<String, String> {
+    let user = validate_linux_username(username)?;
     let mut lines: Vec<String> = vec!["set -e".into()];
+    if !bins_needing_caps.is_empty() {
+        lines.push(format!("USER_GROUP=$(id -gn {})", shell_quote(user)));
+    }
+    let mut created_promoted_dir = false;
     for bin in bins_needing_caps {
         let canon = validate_cap_target_path(bin)?;
+        let expected_sha = sha256_file(&canon)?;
         let p = canon.to_string_lossy();
-        lines.push(format!("setcap '{}' {}", TUN_CAPABILITIES, shell_quote(&p)));
+        let quoted_src = shell_quote(&p);
+        let quoted_sha = shell_quote(&expected_sha);
+
+        if is_root_owned_safe_binary(&canon) {
+            lines.push(format!("[ ! -L {quoted_src} ] && [ -f {quoted_src} ]"));
+            lines.push(format!(
+                "ACTUAL_SHA=$(sha256sum {quoted_src} | awk '{{print $1}}')"
+            ));
+            lines.push(format!(
+                "[ \"$ACTUAL_SHA\" = {quoted_sha} ] || {{ echo 'SHA-256 mismatch; aborting setcap' >&2; exit 1; }}"
+            ));
+            lines.push(format!("chgrp \"$USER_GROUP\" {quoted_src}"));
+            lines.push(format!("chmod 0750 {quoted_src}"));
+            lines.push(format!("setcap '{}' {quoted_src}", TUN_CAPABILITIES));
+        } else if is_dev_manifest_binary(&canon) {
+            lines.push(format!("[ ! -L {quoted_src} ] && [ -f {quoted_src} ]"));
+            lines.push(format!(
+                "ACTUAL_SHA=$(sha256sum {quoted_src} | awk '{{print $1}}')"
+            ));
+            lines.push(format!(
+                "[ \"$ACTUAL_SHA\" = {quoted_sha} ] || {{ echo 'SHA-256 mismatch; aborting setcap' >&2; exit 1; }}"
+            ));
+            lines.push(format!("chmod 0750 {quoted_src}"));
+            lines.push(format!("setcap '{}' {quoted_src}", TUN_CAPABILITIES));
+        } else {
+            let file_name = canon
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("Invalid core filename: {}", canon.display()))?;
+            if !is_safe_promoted_core_filename(file_name) {
+                return Err(format!(
+                    "Refusing to promote unrecognized binary name: {}",
+                    file_name
+                ));
+            }
+            if !created_promoted_dir {
+                let pdir = shell_quote(LINUX_PRIVILEGED_CORES_DIR);
+                lines.push(format!(
+                    "mkdir -p {pdir} && chown root:root {pdir} && chmod 755 {pdir}"
+                ));
+                created_promoted_dir = true;
+            }
+            let dst = format!("{}/{}", LINUX_PRIVILEGED_CORES_DIR, file_name);
+            let quoted_dst = shell_quote(&dst);
+            let tmp_pattern = format!("{}/.{}.tmp.XXXXXX", LINUX_PRIVILEGED_CORES_DIR, file_name);
+            let quoted_tmp_pattern = shell_quote(&tmp_pattern);
+            lines.push(format!("[ ! -L {quoted_src} ] && [ -f {quoted_src} ]"));
+            lines.push(format!("TMP_DST=$(mktemp {quoted_tmp_pattern})"));
+            lines.push(format!("cp -f {quoted_src} \"$TMP_DST\""));
+            lines.push("ACTUAL_SHA=$(sha256sum \"$TMP_DST\" | awk '{print $1}')".into());
+            lines.push(format!(
+                "[ \"$ACTUAL_SHA\" = {quoted_sha} ] || {{ rm -f \"$TMP_DST\"; echo 'SHA-256 mismatch; aborting setcap' >&2; exit 1; }}"
+            ));
+            lines.push("chown root:\"$USER_GROUP\" \"$TMP_DST\"".into());
+            lines.push("chmod 0750 \"$TMP_DST\"".into());
+            lines.push(format!("setcap '{}' \"$TMP_DST\"", TUN_CAPABILITIES));
+            lines.push(format!("mv -f \"$TMP_DST\" {quoted_dst}"));
+        }
     }
     if install_polkit {
-        let rule = build_polkit_rule_content(username)?;
-        let user = validate_linux_username(username)?;
-        let rule_tmp = "/etc/polkit-1/rules.d/.49-prism-vpn.rules.tmp";
-        let meta_tmp = "/etc/polkit-1/.prism-vpn.meta.tmp";
-        lines.push("mkdir -p /etc/polkit-1/rules.d".into());
-        lines.push(format!("cat <<'PRISM_POLKIT_EOF' > {}", rule_tmp));
+        let rule = build_polkit_rule_content(user)?;
+        let helper_script = crate::killswitch::policy::build_linux_helper_script();
+        let policy_xml = crate::killswitch::policy::build_polkit_ks_policy_xml();
+        let helper_path = crate::killswitch::policy::LINUX_HELPER_PATH;
+        let policy_path = crate::killswitch::policy::LINUX_POLKIT_POLICY_PATH;
+
+        lines.push("mkdir -p /usr/local/libexec && chown root:root /usr/local/libexec && chmod 755 /usr/local/libexec".into());
+        lines.push("HELPER_TMP=$(mktemp /usr/local/libexec/.prism-killswitch-helper.XXXXXX)".into());
+        lines.push("cat <<'PRISM_HELPER_EOF' > \"$HELPER_TMP\"".into());
+        lines.push(helper_script.trim_end().to_string());
+        lines.push("PRISM_HELPER_EOF".into());
+        lines.push("chown root:root \"$HELPER_TMP\"".into());
+        lines.push("chmod 755 \"$HELPER_TMP\"".into());
+        lines.push(format!("mv -f \"$HELPER_TMP\" {}", helper_path));
+
+        lines.push("mkdir -p /usr/share/polkit-1/actions && chown root:root /usr/share/polkit-1/actions && chmod 755 /usr/share/polkit-1/actions".into());
+        lines.push("POLICY_TMP=$(mktemp /usr/share/polkit-1/actions/.dev.prism.vpn.killswitch.policy.XXXXXX)".into());
+        lines.push("cat <<'PRISM_POLICY_EOF' > \"$POLICY_TMP\"".into());
+        lines.push(policy_xml.trim_end().to_string());
+        lines.push("PRISM_POLICY_EOF".into());
+        lines.push("chown root:root \"$POLICY_TMP\"".into());
+        lines.push("chmod 644 \"$POLICY_TMP\"".into());
+        lines.push(format!("mv -f \"$POLICY_TMP\" {}", policy_path));
+
+        // Preserve distro-specific permissions on /etc/polkit-1/rules.d (0750 on Arch/Fedora).
+        lines.push("mkdir -p /etc/polkit-1/rules.d && chown root:root /etc/polkit-1 && chmod 755 /etc/polkit-1".into());
+        lines.push("RULE_TMP=$(mktemp /etc/polkit-1/rules.d/.49-prism-vpn.rules.XXXXXX)".into());
+        lines.push("cat <<'PRISM_POLKIT_EOF' > \"$RULE_TMP\"".into());
         lines.push(rule.trim_end().to_string());
         lines.push("PRISM_POLKIT_EOF".into());
-        lines.push(format!("chown root:root {}", rule_tmp));
-        lines.push(format!("chmod 644 {}", rule_tmp));
-        lines.push(format!("mv -f {} {}", rule_tmp, POLKIT_RULE_PATH));
-        lines.push(format!("cat <<'PRISM_META_EOF' > {}", meta_tmp));
+        lines.push("chown root:root \"$RULE_TMP\"".into());
+        lines.push("chmod 644 \"$RULE_TMP\"".into());
+        lines.push(format!("mv -f \"$RULE_TMP\" {}", POLKIT_RULE_PATH));
+
+        lines.push("META_TMP=$(mktemp /etc/polkit-1/.prism-vpn.meta.XXXXXX)".into());
+        lines.push("cat <<'PRISM_META_EOF' > \"$META_TMP\"".into());
         lines.push(format!("version={}", POLKIT_RULE_VERSION));
         lines.push(format!("user={}", user));
+        lines.push("helper=1".into());
         lines.push("PRISM_META_EOF".into());
-        lines.push(format!("chown root:root {}", meta_tmp));
-        lines.push(format!("chmod 644 {}", meta_tmp));
-        lines.push(format!("mv -f {} {}", meta_tmp, POLKIT_META_PATH));
+        lines.push("chown root:root \"$META_TMP\"".into());
+        lines.push("chmod 644 \"$META_TMP\"".into());
+        lines.push(format!("mv -f \"$META_TMP\" {}", POLKIT_META_PATH));
     }
     Ok(lines.join("\n"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn check_killswitch_polkit_rule_installed() -> bool {
+    if unsafe { libc::geteuid() == 0 } {
+        return true;
+    }
+    let Ok(username) = current_linux_username() else {
+        return false;
+    };
+    if !Path::new(crate::killswitch::policy::LINUX_HELPER_PATH).is_file()
+        || !Path::new(crate::killswitch::policy::LINUX_POLKIT_POLICY_PATH).is_file()
+    {
+        return false;
+    }
+    let rule_ok = fs::read_to_string(POLKIT_RULE_PATH)
+        .map(|s| {
+            s.contains(crate::killswitch::policy::LINUX_POLKIT_KS_ACTION)
+                && s.contains(&format!("\"{}\"", username))
+        })
+        .unwrap_or(false);
+    let meta_ok = fs::read_to_string(POLKIT_META_PATH)
+        .map(|s| {
+            let expected_ver = format!("version={}", POLKIT_RULE_VERSION);
+            let expected_user = format!("user={}", username);
+            s.lines().any(|l| l.trim() == expected_ver)
+                && s.lines().any(|l| l.trim() == expected_user)
+                && s.lines().any(|l| l.trim() == "helper=1")
+        })
+        .unwrap_or(false);
+    if !(rule_ok || meta_ok) {
+        return false;
+    }
+    let pid = std::process::id().to_string();
+    match std::process::Command::new("pkcheck")
+        .args([
+            "--action-id",
+            crate::killswitch::policy::LINUX_POLKIT_KS_ACTION,
+            "--process",
+            &pid,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        Ok(st) if st.success() => true,
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn check_killswitch_polkit_rule_installed() -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
@@ -886,8 +1164,10 @@ pub fn check_dns_polkit_rule_installed() -> bool {
         .unwrap_or(false);
     let meta_ok = fs::read_to_string(POLKIT_META_PATH)
         .map(|s| {
-            s.contains(&format!("version={}", POLKIT_RULE_VERSION))
-                && s.contains(&format!("user={}", username))
+            let expected_ver = format!("version={}", POLKIT_RULE_VERSION);
+            let expected_user = format!("user={}", username);
+            s.lines().any(|l| l.trim() == expected_ver)
+                && s.lines().any(|l| l.trim() == expected_user)
         })
         .unwrap_or(false);
     if !(rule_ok || meta_ok) {
@@ -900,15 +1180,16 @@ pub fn check_dns_polkit_rule_installed() -> bool {
         "org.freedesktop.resolve1.set-dns-servers",
         "org.freedesktop.resolve1.set-dns-over-tls",
     ] {
-        if matches!(
-            std::process::Command::new("pkcheck")
-                .args(["--action-id", action_id, "--process", &pid])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status(),
-            Ok(st) if matches!(st.code(), Some(1) | Some(2))
-        ) {
-            return false;
+        match std::process::Command::new("pkcheck")
+            .args(["--action-id", action_id, "--process", &pid])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            Ok(st) if st.success() => {}
+            Ok(_) => return false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
         }
     }
     true
@@ -924,6 +1205,8 @@ pub fn detect_linux_privilege_status(cores: &[CoreBinaryInfo]) -> LinuxPrivilege
     {
         let is_root = unsafe { libc::geteuid() == 0 };
         let polkit_rule_installed = check_dns_polkit_rule_installed();
+        let killswitch_helper_installed = check_killswitch_polkit_rule_installed();
+        let nft_available = crate::killswitch::is_nft_available();
         let cores_missing_caps: Vec<CoreBackend> = cores
             .iter()
             .filter(|c| c.available && !c.has_tun_privilege)
@@ -931,16 +1214,18 @@ pub fn detect_linux_privilege_status(cores: &[CoreBinaryInfo]) -> LinuxPrivilege
             .collect();
         let all_cores_have_caps = is_root || cores_missing_caps.is_empty();
         let summary = if is_root {
-            "Running as root — TUN and DNS privileges are active.".into()
-        } else if all_cores_have_caps && polkit_rule_installed {
-            "All bundled cores have CAP_NET_ADMIN and DNS polkit rule is installed.".into()
+            "Running as root — TUN, DNS, and Kill Switch privileges are active.".into()
+        } else if all_cores_have_caps && polkit_rule_installed && killswitch_helper_installed {
+            "All bundled cores have CAP_NET_ADMIN; DNS polkit rule and Kill Switch helper are ready.".into()
         } else if !all_cores_have_caps && !polkit_rule_installed {
             format!(
-                "One-time setup needed: {} core(s) missing CAP_NET_ADMIN and DNS polkit rule not installed.",
+                "One-time setup needed: {} core(s) missing CAP_NET_ADMIN, DNS polkit rule and Kill Switch helper not installed.",
                 cores_missing_caps.len()
             )
         } else if !all_cores_have_caps {
             format!("{} core(s) missing CAP_NET_ADMIN.", cores_missing_caps.len())
+        } else if !killswitch_helper_installed {
+            "One-time setup update needed to install the passwordless Kill Switch helper (v3).".into()
         } else {
             "All cores have CAP_NET_ADMIN; install the one-time DNS polkit rule to silence Xray TUN prompts.".into()
         };
@@ -949,6 +1234,8 @@ pub fn detect_linux_privilege_status(cores: &[CoreBinaryInfo]) -> LinuxPrivilege
             is_root,
             polkit_rule_installed,
             polkit_rule_path: POLKIT_RULE_PATH.to_string(),
+            killswitch_helper_installed,
+            nft_available,
             all_cores_have_caps,
             cores_missing_caps,
             summary,
@@ -962,6 +1249,8 @@ pub fn detect_linux_privilege_status(cores: &[CoreBinaryInfo]) -> LinuxPrivilege
             is_root: false,
             polkit_rule_installed: false,
             polkit_rule_path: String::new(),
+            killswitch_helper_installed: false,
+            nft_available: false,
             all_cores_have_caps: true,
             cores_missing_caps: Vec::new(),
             summary: String::new(),
@@ -979,18 +1268,18 @@ pub fn grant_tun_capability(path: &Path) -> Result<String, String> {
     if core_manager::check_tun_privilege(Some(&canon)).0 {
         return Ok(format!("CAP_NET_ADMIN is already granted to {}", canon.display()));
     }
+    let username = current_linux_username()?;
+    let script = build_batch_setup_script(&[canon.clone()], false, &username)?;
     let status = std::process::Command::new("pkexec")
-        .args(["setcap", TUN_CAPABILITIES, &canon.to_string_lossy()])
+        .args(["sh", "-c", &script])
         .status()
         .map_err(|e| format!("pkexec failed: {} (run setcap manually in terminal)", e))?;
     if status.success() {
         Ok(format!("Granted CAP_NET_ADMIN to {}", canon.display()))
     } else {
         Err(format!(
-            "pkexec canceled or failed ({}). Run manually: sudo setcap {} \"{}\"",
-            status,
-            TUN_CAPABILITIES,
-            canon.display()
+            "pkexec canceled or failed ({}). No changes were left partially applied.",
+            status
         ))
     }
 }
@@ -1014,9 +1303,10 @@ pub fn install_linux_privileges_once(
         .filter(|p| !core_manager::check_tun_privilege(Some(p.as_path())).0)
         .cloned()
         .collect();
-    let need_polkit = install_polkit && !check_dns_polkit_rule_installed();
+    let need_polkit =
+        install_polkit && (!check_dns_polkit_rule_installed() || !check_killswitch_polkit_rule_installed());
     if missing_bins.is_empty() && !need_polkit {
-        return Ok("Linux TUN & DNS privileges are already configured (no password prompt needed).".into());
+        return Ok("Linux TUN, DNS & Kill Switch privileges are already configured (no password prompt needed).".into());
     }
     let username = current_linux_username()?;
     let script = build_batch_setup_script(&missing_bins, need_polkit, &username)?;
@@ -1049,19 +1339,30 @@ pub fn install_linux_privileges_once(
 #[cfg(target_os = "linux")]
 pub fn remove_linux_polkit_rule() -> Result<String, String> {
     let _guard = PKEXEC_LOCK.lock().map_err(|_| "pkexec lock poisoned".to_string())?;
-    if !check_dns_polkit_rule_installed()
-        && !Path::new(POLKIT_RULE_PATH).exists()
-        && !Path::new(POLKIT_META_PATH).exists()
-    {
-        return Ok("DNS polkit rule is not installed.".into());
+    let ks_cleanup = crate::killswitch::policy::build_linux_fallback_disable_script();
+    let any_exists = check_dns_polkit_rule_installed()
+        || check_killswitch_polkit_rule_installed()
+        || Path::new(POLKIT_RULE_PATH).exists()
+        || Path::new(POLKIT_META_PATH).exists()
+        || Path::new(crate::killswitch::policy::LINUX_HELPER_PATH).exists()
+        || Path::new(crate::killswitch::policy::LINUX_POLKIT_POLICY_PATH).exists();
+    if !any_exists {
+        return Ok("DNS & Kill Switch polkit rules are not installed.".into());
     }
-    let script = format!("rm -f {} {}", shell_quote(POLKIT_RULE_PATH), shell_quote(POLKIT_META_PATH));
+    // Always disable any active Kill Switch first so removing the helper cannot strand the user.
+    let script = format!(
+        "{ks_cleanup}; rm -f {} {} {} {}",
+        shell_quote(POLKIT_RULE_PATH),
+        shell_quote(POLKIT_META_PATH),
+        shell_quote(crate::killswitch::policy::LINUX_POLKIT_POLICY_PATH),
+        shell_quote(crate::killswitch::policy::LINUX_HELPER_PATH)
+    );
     let status = std::process::Command::new("pkexec")
         .args(["sh", "-c", &script])
         .status()
         .map_err(|e| format!("pkexec failed: {}", e))?;
     if status.success() {
-        Ok("Removed Prism DNS polkit rule.".into())
+        Ok("Removed Prism DNS & Kill Switch polkit rules.".into())
     } else {
         Err(format!("pkexec canceled or failed ({}).", status))
     }
@@ -1133,6 +1434,7 @@ mod tests {
             assert!(rule.contains(action), "missing action {}", action);
         }
         assert!(rule.contains("org.freedesktop.resolve1.set-dns-over-tls"));
+        assert!(rule.contains(crate::killswitch::policy::LINUX_POLKIT_KS_ACTION));
         assert!(rule.contains("subject.local"));
         assert!(rule.contains("subject.active"));
         assert!(rule.contains("subject.user === \"withrum\""));
@@ -1147,10 +1449,17 @@ mod tests {
             .join("my'apps");
         fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("xray");
-        fs::write(&bin, b"fake").unwrap();
+        fs::write(&bin, b"\x7fELFfake-binary").unwrap();
 
         let script = build_batch_setup_script(&[bin], true, "withrum").unwrap();
         assert!(script.starts_with("set -e\n"));
+        assert!(script.contains("sha256sum"), "missing TOCTOU sha256 check: {}", script);
+        assert!(script.contains("chmod 0750"), "missing 0750 mode: {}", script);
+        assert!(
+            script.contains(LINUX_PRIVILEGED_CORES_DIR),
+            "non-root binary must be promoted into privileged dir: {}",
+            script
+        );
         assert!(
             script.contains("setcap 'cap_net_admin+ep' ") && script.contains("my'\\''apps/xray'"),
             "unexpected script: {}",
@@ -1158,7 +1467,10 @@ mod tests {
         );
         assert!(script.contains(POLKIT_RULE_PATH));
         assert!(script.contains(POLKIT_META_PATH));
-        assert!(script.contains("version=2"));
+        assert!(script.contains(crate::killswitch::policy::LINUX_HELPER_PATH));
+        assert!(script.contains(crate::killswitch::policy::LINUX_POLKIT_POLICY_PATH));
+        assert!(script.contains("version=3"));
+        assert!(script.contains("helper=1"));
         assert!(script.contains("user=withrum"));
 
         let _ = fs::remove_dir_all(dir.parent().unwrap());
@@ -1166,16 +1478,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn batch_setup_script_rejects_symlinks() {
+    fn batch_setup_script_rejects_symlinks_and_non_elf() {
         let dir = std::env::temp_dir().join(format!("prism-symlink-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let real = dir.join("real-xray");
+        let non_elf = dir.join("xray");
         let link = dir.join("link-xray");
-        fs::write(&real, b"bin").unwrap();
+        fs::write(&real, b"\x7fELFbin").unwrap();
+        fs::write(&non_elf, b"#!/bin/sh\necho pwn\n").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
         assert!(validate_cap_target_path(&link).is_err());
         assert!(build_batch_setup_script(&[link], false, "withrum").is_err());
+        assert!(validate_cap_target_path(&non_elf).is_err());
         assert!(validate_cap_target_path(&real).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1199,6 +1514,8 @@ mod tests {
         assert!(parse_sha256_from_checksum_text(&sums, "missing.tar.gz").is_none());
 
         assert_eq!(parse_sha256_from_checksum_text(h, "any.zip").as_deref(), Some(h));
+        assert!(parse_sha256_from_checksum_text_scoped(h, "any.zip", false).is_none());
+        assert!(parse_sha256_from_checksum_text_scoped(&dgst, "Xray-linux-64.zip", false).is_none());
     }
 
     #[test]

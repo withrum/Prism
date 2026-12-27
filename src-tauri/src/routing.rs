@@ -13,6 +13,125 @@ pub fn parse_happ_routing_json(json: &str) -> Result<RoutingProfile, String> {
     Ok(p)
 }
 
+pub fn validate_domain_regex(pattern: &str) -> Result<(), String> {
+    if pattern.is_empty() {
+        return Err("Domain regex must not be empty".into());
+    }
+    if pattern.len() > 512 {
+        return Err("Domain regex exceeds maximum length (512 chars)".into());
+    }
+    if pattern.chars().any(|c| c.is_control()) {
+        return Err("Domain regex must not contain control characters".into());
+    }
+    let mut escaped = false;
+    let mut in_class = false;
+    let mut class_just_opened = false;
+    let mut class_has_char = false;
+    let mut paren_depth: usize = 0;
+    let mut in_brace = false;
+    let mut atom_allowed_quantifier = false;
+
+    for ch in pattern.chars() {
+        if escaped {
+            escaped = false;
+            if in_class {
+                class_just_opened = false;
+                class_has_char = true;
+            } else {
+                atom_allowed_quantifier = true;
+            }
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if in_class {
+            if class_just_opened && ch == '^' {
+                class_just_opened = false;
+                continue;
+            }
+            if ch == ']' {
+                if !class_has_char {
+                    return Err("Domain regex contains empty character class `[]`".into());
+                }
+                in_class = false;
+                atom_allowed_quantifier = true;
+            } else {
+                class_just_opened = false;
+                class_has_char = true;
+            }
+            continue;
+        }
+        match ch {
+            '[' => {
+                in_class = true;
+                class_just_opened = true;
+                class_has_char = false;
+                atom_allowed_quantifier = false;
+            }
+            ']' => {
+                return Err("Domain regex has unmatched `]`".into());
+            }
+            '(' => {
+                paren_depth += 1;
+                atom_allowed_quantifier = false;
+            }
+            ')' => {
+                if paren_depth == 0 {
+                    return Err("Domain regex has unmatched `)`".into());
+                }
+                paren_depth -= 1;
+                atom_allowed_quantifier = true;
+            }
+            '{' => {
+                if in_brace {
+                    return Err("Domain regex has nested `{`".into());
+                }
+                if !atom_allowed_quantifier {
+                    return Err("Domain regex has invalid leading quantifier `{`".into());
+                }
+                in_brace = true;
+            }
+            '}' => {
+                if !in_brace {
+                    return Err("Domain regex has unmatched `}`".into());
+                }
+                in_brace = false;
+                atom_allowed_quantifier = false;
+            }
+            '*' | '+' | '?' => {
+                if !atom_allowed_quantifier {
+                    return Err(format!(
+                        "Domain regex has invalid leading quantifier `{}`",
+                        ch
+                    ));
+                }
+                atom_allowed_quantifier = false;
+            }
+            '|' => {
+                atom_allowed_quantifier = false;
+            }
+            _ => {
+                atom_allowed_quantifier = !in_brace;
+            }
+        }
+    }
+    if escaped {
+        return Err("Domain regex ends with dangling escape `\\`".into());
+    }
+    if in_class {
+        return Err("Domain regex has unclosed `[`".into());
+    }
+    if paren_depth != 0 {
+        return Err("Domain regex has unclosed `(`".into());
+    }
+    if in_brace {
+        return Err("Domain regex has unclosed `{`".into());
+    }
+    Ok(())
+}
+
 fn validate(p: &mut RoutingProfile) -> Result<(), String> {
     if p.name.trim().is_empty() {
         p.name = "Imported routing".into();
@@ -33,6 +152,18 @@ fn validate(p: &mut RoutingProfile) -> Result<(), String> {
     }
     if p.domain_strategy.is_empty() {
         p.domain_strategy = "IPIfNonMatch".into();
+    }
+    for (field, list) in [
+        ("BlockSites", &p.block_sites),
+        ("ProxySites", &p.proxy_sites),
+        ("DirectSites", &p.direct_sites),
+    ] {
+        for raw in list {
+            if let Some(pat) = raw.trim().strip_prefix("regexp:") {
+                validate_domain_regex(pat.trim())
+                    .map_err(|e| format!("Invalid regex in {}: {}", field, e))?;
+            }
+        }
     }
     Ok(())
 }
@@ -249,5 +380,21 @@ mod tests {
         assert!(parse_desktop_entry("[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\n").is_none());
         let e = parse_desktop_entry("[Desktop Entry]\nName=App\nExec=env FOO=1 myapp --x\n").unwrap();
         assert_eq!(e.process, "myapp");
+    }
+
+    #[test]
+    fn validates_domain_regex_patterns() {
+        assert!(validate_domain_regex(r"^([a-z0-9-]+\.)*example\.com$").is_ok());
+        assert!(validate_domain_regex("").is_err());
+        assert!(validate_domain_regex(&"a".repeat(513)).is_err());
+        assert!(validate_domain_regex("foo\0bar").is_err());
+        assert!(validate_domain_regex("(unclosed").is_err());
+        assert!(validate_domain_regex("[abc").is_err());
+        assert!(validate_domain_regex("[]").is_err());
+        assert!(validate_domain_regex("foo\\").is_err());
+        assert!(validate_domain_regex("*bad").is_err());
+        assert!(validate_domain_regex("a{1,2").is_err());
+        assert!(parse_happ_routing_json(r#"{"BlockSites":["regexp:(bad"]}"#).is_err());
+        assert!(parse_happ_routing_json(r#"{"BlockSites":["regexp:^ads\\.example\\.com$"]}"#).is_ok());
     }
 }

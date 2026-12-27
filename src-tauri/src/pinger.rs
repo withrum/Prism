@@ -44,35 +44,149 @@ pub async fn probe_icmp(host: &str) -> Result<u32, String> {
     if !crate::parser::is_valid_host(trimmed) {
         return Err("Invalid host for ICMP ping".into());
     }
-    let host = trimmed.to_string();
-    tokio::task::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        let out = std::process::Command::new("ping")
-            .args(["-n", "1", "-w", "3000", &host])
-            .output()
-            .map_err(|e| format!("ICMP failed: {}", e))?;
-        #[cfg(not(target_os = "windows"))]
-        let out = std::process::Command::new("ping")
-            .args(["-c", "1", "-W", "3", "--", &host])
-            .output()
-            .map_err(|e| format!("ICMP failed: {}", e))?;
+    #[cfg(target_os = "windows")]
+    {
+        let addrs: Vec<_> = tokio::time::timeout(PING_TIMEOUT, lookup_host((trimmed, 0)))
+            .await
+            .map_err(|_| "DNS timeout".to_string())?
+            .map_err(|e| format!("DNS: {}", e))?
+            .collect();
+        let target_ip = addrs
+            .iter()
+            .find(|a| a.is_ipv4())
+            .or_else(|| addrs.first())
+            .map(|a| a.ip())
+            .ok_or_else(|| "DNS: no address".to_string())?;
+        return tokio::task::spawn_blocking(move || probe_icmp_windows_native(target_ip, 3000))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let host = trimmed.to_string();
+        tokio::task::spawn_blocking(move || {
+            let out = std::process::Command::new("ping")
+                .args(["-c", "1", "-W", "3", "--", &host])
+                .output()
+                .map_err(|e| format!("ICMP failed: {}", e))?;
 
-        let text = String::from_utf8_lossy(&out.stdout);
-        parse_icmp_ms(&text).ok_or_else(|| {
-            if out.status.success() { "ICMP ok (no RTT parsed)".into() } else { "ICMP timeout".into() }
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_icmp_ms(&text).ok_or_else(|| {
+                if out.status.success() {
+                    "ICMP ok (no RTT parsed)".into()
+                } else {
+                    "ICMP timeout".into()
+                }
+            })
         })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn probe_icmp_windows_native(target: std::net::IpAddr, timeout_ms: u32) -> Result<u32, String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        Icmp6CreateFile, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+        ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY, IP_SUCCESS,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET6, SOCKADDR_IN6};
+
+    struct IcmpHandle(HANDLE);
+    impl Drop for IcmpHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    let _ = IcmpCloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let payload = b"prism-icmp-ping!";
+    match target {
+        std::net::IpAddr::V4(v4) => {
+            let raw_handle = unsafe { IcmpCreateFile() };
+            if raw_handle.is_null() || raw_handle == INVALID_HANDLE_VALUE {
+                return Err("IcmpCreateFile failed".into());
+            }
+            let handle = IcmpHandle(raw_handle);
+            let dst_addr = u32::from_ne_bytes(v4.octets());
+            let reply_len = std::mem::size_of::<ICMP_ECHO_REPLY>() + payload.len() + 64;
+            let mut reply_buf = vec![0u8; reply_len];
+            let count = unsafe {
+                IcmpSendEcho(
+                    handle.0,
+                    dst_addr,
+                    payload.as_ptr() as *const core::ffi::c_void,
+                    payload.len() as u16,
+                    null(),
+                    reply_buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    reply_buf.len() as u32,
+                    timeout_ms,
+                )
+            };
+            if count == 0 {
+                return Err("ICMP timeout".into());
+            }
+            let reply = unsafe { &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY) };
+            if reply.Status != IP_SUCCESS {
+                return Err(format!("ICMP error status {}", reply.Status));
+            }
+            Ok(reply.RoundTripTime.max(1))
+        }
+        std::net::IpAddr::V6(v6) => {
+            let raw_handle = unsafe { Icmp6CreateFile() };
+            if raw_handle.is_null() || raw_handle == INVALID_HANDLE_VALUE {
+                return Err("Icmp6CreateFile failed".into());
+            }
+            let handle = IcmpHandle(raw_handle);
+            let mut src: SOCKADDR_IN6 = unsafe { std::mem::zeroed() };
+            src.sin6_family = AF_INET6;
+            let mut dst: SOCKADDR_IN6 = unsafe { std::mem::zeroed() };
+            dst.sin6_family = AF_INET6;
+            dst.sin6_addr.u.Byte = v6.octets();
+            let reply_len = std::mem::size_of::<ICMPV6_ECHO_REPLY_LH>() + payload.len() + 64;
+            let mut reply_buf = vec![0u8; reply_len];
+            let count = unsafe {
+                Icmp6SendEcho2(
+                    handle.0,
+                    null_mut(),
+                    None,
+                    null(),
+                    &src,
+                    &dst,
+                    payload.as_ptr() as *const core::ffi::c_void,
+                    payload.len() as u16,
+                    null(),
+                    reply_buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    reply_buf.len() as u32,
+                    timeout_ms,
+                )
+            };
+            if count == 0 {
+                return Err("ICMP timeout".into());
+            }
+            let reply = unsafe { &*(reply_buf.as_ptr() as *const ICMPV6_ECHO_REPLY_LH) };
+            if reply.Status != IP_SUCCESS {
+                return Err(format!("ICMPv6 error status {}", reply.Status));
+            }
+            Ok(reply.RoundTripTime.max(1))
+        }
+    }
 }
 
 fn parse_icmp_ms(output: &str) -> Option<u32> {
-    for marker in ["time=", "time<"] {
-        if let Some(pos) = output.find(marker) {
-            let rest = &output[pos + marker.len()..];
+    let lower = output.to_lowercase();
+    for marker in ["time=", "time<", "время=", "время<", "temps=", "zeit="] {
+        if let Some(pos) = lower.find(marker) {
+            let rest = &lower[pos + marker.len()..];
             let num: String = rest
                 .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+                .map(|c| if c == ',' { '.' } else { c })
                 .collect();
             if let Ok(v) = num.parse::<f64>() {
                 return Some(v.round().max(1.0) as u32);
@@ -209,10 +323,30 @@ fn split_connect_host_port(target: &str) -> Option<(String, u16)> {
     }
 }
 
+pub(crate) struct RelayHandle(tokio::task::JoinHandle<()>);
+
+impl Drop for RelayHandle {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 async fn handle_http_to_socks5_conn(
     mut client: TcpStream,
     socks_port: u16,
     auth: Option<(String, String)>,
+    expected_proxy_auth: String,
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut buf = Vec::with_capacity(4096);
@@ -238,6 +372,23 @@ async fn handle_http_to_socks5_conn(
     let Some(req_line) = lines.next() else {
         return;
     };
+    let header_lines: Vec<&str> = lines.collect();
+    let authorized = header_lines.iter().any(|line| {
+        if let Some((name, val)) = line.split_once(':') {
+            name.trim().eq_ignore_ascii_case("proxy-authorization")
+                && constant_time_eq(val.trim().as_bytes(), expected_proxy_auth.as_bytes())
+        } else {
+            false
+        }
+    });
+    if !authorized {
+        let _ = client
+            .write_all(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"prism\"\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        return;
+    }
     let mut parts = req_line.split_whitespace();
     let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
         return;
@@ -286,7 +437,7 @@ async fn handle_http_to_socks5_conn(
             path.push_str(q);
         }
         let mut out = format!("{} {} {}\r\n", method, path, version);
-        for line in lines {
+        for line in header_lines {
             if line.is_empty() {
                 continue;
             }
@@ -311,7 +462,8 @@ async fn handle_http_to_socks5_conn(
 pub(crate) async fn spawn_http_to_socks5_relay(
     socks_port: u16,
     auth: Option<(String, String)>,
-) -> Result<(u16, tokio::task::JoinHandle<()>), String> {
+) -> Result<(u16, String, RelayHandle), String> {
+    use base64::Engine;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("SOCKS5 relay bind: {}", e))?;
@@ -319,18 +471,26 @@ pub(crate) async fn spawn_http_to_socks5_relay(
         .local_addr()
         .map_err(|e| format!("SOCKS5 relay addr: {}", e))?
         .port();
+    let relay_token = uuid::Uuid::new_v4().simple().to_string();
+    let expected_proxy_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("prism:{}", relay_token))
+    );
     let handle = tokio::spawn(async move {
+        let mut tasks = tokio::task::JoinSet::new();
         loop {
             let Ok((sock, _)) = listener.accept().await else {
                 break;
             };
+            while tasks.try_join_next().is_some() {}
             let auth_c = auth.clone();
-            tokio::spawn(async move {
-                handle_http_to_socks5_conn(sock, socks_port, auth_c).await;
+            let expected_c = expected_proxy_auth.clone();
+            tasks.spawn(async move {
+                handle_http_to_socks5_conn(sock, socks_port, auth_c, expected_c).await;
             });
         }
     });
-    Ok((relay_port, handle))
+    Ok((relay_port, relay_token, RelayHandle(handle)))
 }
 
 pub async fn probe_via_proxy(
@@ -339,7 +499,7 @@ pub async fn probe_via_proxy(
     method: PingType,
     mode: ProxyPingMode,
 ) -> Result<u32, String> {
-    let mut relay_handle: Option<tokio::task::JoinHandle<()>> = None;
+    let mut _relay_handle: Option<RelayHandle> = None;
     let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(5));
     builder = match target {
         ProxyPingTarget::Http { port, auth } => {
@@ -351,28 +511,17 @@ pub async fn probe_via_proxy(
             builder.proxy(proxy)
         }
         ProxyPingTarget::Socks { port, auth } => {
-            let (relay_port, handle) = spawn_http_to_socks5_relay(*port, auth.clone()).await?;
-            relay_handle = Some(handle);
+            let (relay_port, relay_token, handle) =
+                spawn_http_to_socks5_relay(*port, auth.clone()).await?;
+            _relay_handle = Some(handle);
             let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{}", relay_port))
-                .map_err(|e| {
-                    if let Some(h) = relay_handle.take() {
-                        h.abort();
-                    }
-                    e.to_string()
-                })?;
+                .map_err(|e| e.to_string())?
+                .basic_auth("prism", &relay_token);
             builder.proxy(proxy)
         }
         ProxyPingTarget::DirectTun => builder.no_proxy(),
     };
-    let client = match builder.build() {
-        Ok(c) => c,
-        Err(e) => {
-            if let Some(h) = relay_handle.take() {
-                h.abort();
-            }
-            return Err(e.to_string());
-        }
-    };
+    let client = builder.build().map_err(|e| e.to_string())?;
 
     let result = async {
         let send_once = || async {
@@ -395,9 +544,6 @@ pub async fn probe_via_proxy(
     }
     .await;
 
-    if let Some(h) = relay_handle {
-        h.abort();
-    }
     result
 }
 
@@ -796,5 +942,29 @@ mod tests {
         assert!(probe_icmp("--help").await.is_err());
         assert!(probe_icmp("-I eth0").await.is_err());
         assert!(probe_icmp("").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn relay_rejects_missing_or_wrong_proxy_auth_with_407() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (relay_port, _token, _handle) = spawn_http_to_socks5_relay(1, None).await.unwrap();
+        for hdr in ["", "Proxy-Authorization: Basic d3Jvbmc6d3Jvbmc=\r\n"] {
+            let mut stream = TcpStream::connect(("127.0.0.1", relay_port)).await.unwrap();
+            let req = format!("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n{}\r\n", hdr);
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = [0u8; 256];
+            let n = stream.read(&mut buf).await.unwrap();
+            let resp = String::from_utf8_lossy(&buf[..n]);
+            assert!(resp.starts_with("HTTP/1.1 407 "), "expected 407, got: {}", resp);
+        }
+    }
+
+    #[test]
+    fn parses_localized_icmp_rtt() {
+        assert_eq!(parse_icmp_ms("64 bytes from 1.1.1.1: time=14.2 ms"), Some(14));
+        assert_eq!(parse_icmp_ms("Ответ от 1.1.1.1: время=23мс TTL=57"), Some(23));
+        assert_eq!(parse_icmp_ms("Ответ от 1.1.1.1: время<1мс TTL=57"), Some(1));
+        assert_eq!(parse_icmp_ms("réponse de 1.1.1.1: temps=19,6 ms"), Some(20));
+        assert_eq!(parse_icmp_ms("Antwort von 1.1.1.1: Zeit=8ms"), Some(8));
     }
 }

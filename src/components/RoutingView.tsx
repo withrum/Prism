@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
@@ -22,16 +21,33 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { formatRelativeTime, maskSensitive } from "../lib/format";
+import { copyTextSafe, readTextSafe } from "../lib/clipboard";
+import { formatRelativeTime, maskSensitive, sanitizeDisplayText } from "../lib/format";
 import { useMotionTokens } from "../lib/motion";
 import { api } from "../lib/tauri";
+import { getUserAgentPresetOptions, normalizeUserAgentPreset } from "../lib/userAgent";
+import {
+  isValidHostDomain,
+  isValidHttpUrl,
+  isValidIp,
+  isValidIpOrCidrOrGeoip,
+  isValidRegex,
+  sanitizeSingleLineHeader,
+} from "../lib/validation";
 import { usePrismStore } from "../store/usePrismStore";
-import type { InstalledApp, PerAppMode, RoutingProfile, Subscription } from "../types/prism";
+import type {
+  InstalledApp,
+  PerAppMode,
+  RoutingProfile,
+  Subscription,
+  UserAgentPreset,
+} from "../types/prism";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { ExpressiveLoader } from "./ui/ExpressiveShape";
 import { FloatingMenu } from "./ui/FloatingMenu";
 import { ModalDialog } from "./ui/ModalDialog";
 import { PrismSelect } from "./ui/PrismSelect";
+import { PrismSwitchRow } from "./ui/PrismSwitch";
 
 const DEFAULT_GEOIP_URL =
   "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat";
@@ -94,8 +110,15 @@ function orderKeyFromArray(arr: string[]): string {
   return clean.slice(0, 3).join("-");
 }
 
-function formatOrderLabel(key: string): string {
-  const map: Record<string, string> = { block: "Block", proxy: "Proxy", direct: "Direct" };
+function formatOrderLabel(
+  key: string,
+  labels: { block: string; proxy: string; direct: string },
+): string {
+  const map: Record<string, string> = {
+    block: labels.block,
+    proxy: labels.proxy,
+    direct: labels.direct,
+  };
   return key
     .split("-")
     .map((p) => map[p] ?? p)
@@ -128,6 +151,7 @@ const IP_PRESETS: Record<BucketKey, string[]> = {
 export function RoutingView() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
+  const selectRoutingProfile = usePrismStore((s) => s.selectRoutingProfile);
   const pushToast = usePrismStore((s) => s.pushToast);
   const { t, lang } = useI18n();
   const tokens = useMotionTokens();
@@ -142,6 +166,7 @@ export function RoutingView() {
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [downloadingGeo, setDownloadingGeo] = useState<"geoip" | "geosite" | null>(null);
+  const [uaDraft, setUaDraft] = useState("");
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -210,19 +235,32 @@ export function RoutingView() {
     }
   }, [sourceProfile?.geoip_updated_at, sourceProfile?.geosite_updated_at]);
 
+  const currentCustomUa = settings?.tunnel.custom_user_agent ?? "";
+  useEffect(() => {
+    setUaDraft(currentCustomUa);
+  }, [currentCustomUa]);
+
   // Validate raw JSON live via Rust backend
   useEffect(() => {
-    if (!rawMode || !jsonText.trim()) return;
+    if (!rawMode) return;
+    if (!jsonText.trim()) {
+      setJsonError(t.routingTab.emptyJsonError);
+      return;
+    }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         await api.validateRoutingJson(jsonText);
-        setJsonError(null);
+        if (!cancelled) setJsonError(null);
       } catch (e) {
-        setJsonError(String(e));
+        if (!cancelled) setJsonError(String(e));
       }
     }, 300);
-    return () => clearTimeout(timer);
-  }, [rawMode, jsonText]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [rawMode, jsonText, t.routingTab.emptyJsonError]);
 
   const groupedProfiles = useMemo(() => {
     const subGroups: { sub: Subscription; items: RoutingProfile[] }[] = [];
@@ -238,14 +276,55 @@ export function RoutingView() {
 
   if (!snapshot || !settings) return null;
   const tun = settings.tunnel;
+  const uaPreset = normalizeUserAgentPreset(tun.user_agent_preset);
 
   const profileLabel = (p: RoutingProfile) =>
     p.source.type === "subscription"
       ? maskSensitive(p.Name, privacy, t.servers.hiddenSubscription)
-      : p.Name;
+      : sanitizeDisplayText(p.Name);
 
   const subLabel = (s: Subscription) =>
     maskSensitive(s.name, privacy, t.servers.hiddenSubscription);
+
+  const handleToggleRawMode = async () => {
+    if (!draft) return;
+    if (!rawMode) {
+      setJsonText(JSON.stringify(stripMetaForExport(draft), null, 2));
+      setJsonError(null);
+      setRawMode(true);
+      return;
+    }
+    if (!jsonText.trim()) {
+      setJsonError(t.routingTab.emptyJsonError);
+      pushToast("warn", t.routingTab.fixJsonBeforeVisual);
+      return;
+    }
+    try {
+      const validated = await api.validateRoutingJson(jsonText);
+      const merged: RoutingProfile = {
+        ...validated,
+        id: draft.id,
+        source: draft.source,
+        geoip_updated_at: draft.geoip_updated_at,
+        geosite_updated_at: draft.geosite_updated_at,
+      };
+      setDraft(merged);
+      setJsonText(JSON.stringify(stripMetaForExport(merged), null, 2));
+      setJsonError(null);
+      setRawMode(false);
+    } catch (e) {
+      setJsonError(String(e));
+      pushToast("warn", t.routingTab.fixJsonBeforeVisual);
+    }
+  };
+
+  const commitCustomUa = () => {
+    const clean = sanitizeSingleLineHeader(uaDraft);
+    setUaDraft(clean);
+    if (clean !== tun.custom_user_agent) {
+      void updateSettings({ tunnel: { custom_user_agent: clean } }, true);
+    }
+  };
 
   const updateDraft = (updater: (prev: RoutingProfile) => RoutingProfile) => {
     setDraft((prev) => {
@@ -329,12 +408,17 @@ export function RoutingView() {
 
   const handleImportClipboard = async () => {
     setMenuOpen(false);
+    const clipRes = await readTextSafe();
+    if (!clipRes.ok) {
+      pushToast("error", clipRes.error);
+      return;
+    }
+    const clip = clipRes.text.trim();
+    if (!clip) {
+      pushToast("warn", t.routingTab.clipboardEmpty);
+      return;
+    }
     try {
-      const clip = (await readText())?.trim() ?? "";
-      if (!clip) {
-        pushToast("warn", t.routingTab.clipboardEmpty);
-        return;
-      }
       const created = await api.importRoutingProfile(clip, null);
       setView({ kind: "profile", id: created.id });
     } catch (e) {
@@ -362,6 +446,10 @@ export function RoutingView() {
     if (!draft) return;
     const rawUrl = (kind === "geoip" ? draft.Geoipurl : draft.Geositeurl).trim();
     const targetUrl = rawUrl || (kind === "geoip" ? DEFAULT_GEOIP_URL : DEFAULT_GEOSITE_URL);
+    if (!isValidHttpUrl(targetUrl, { httpsOnly: true })) {
+      pushToast("error", t.routingTab.invalidGeoUrl);
+      return;
+    }
     setDownloadingGeo(kind);
     pushToast("info", t.routingTab.downloadingGeo);
     try {
@@ -587,7 +675,7 @@ export function RoutingView() {
                         role="menuitem"
                         onClick={() => {
                           setMenuOpen(false);
-                          void api.selectRoutingProfile(draft.id);
+                          void selectRoutingProfile(draft.id);
                         }}
                         className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                       >
@@ -600,7 +688,7 @@ export function RoutingView() {
                       role="menuitem"
                       onClick={() => {
                         setMenuOpen(false);
-                        setRawMode((v) => !v);
+                        void handleToggleRawMode();
                       }}
                       className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
@@ -612,8 +700,9 @@ export function RoutingView() {
                       role="menuitem"
                       onClick={async () => {
                         setMenuOpen(false);
-                        await writeText(encodeHappLink(draft));
-                        pushToast("success", t.routingTab.happLinkCopied);
+                        const res = await copyTextSafe(encodeHappLink(draft));
+                        if (res.ok) pushToast("success", t.routingTab.happLinkCopied);
+                        else pushToast("error", t.errors.clipboardWriteFailed);
                       }}
                       className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
@@ -625,8 +714,9 @@ export function RoutingView() {
                       role="menuitem"
                       onClick={async () => {
                         setMenuOpen(false);
-                        await writeText(JSON.stringify(stripMetaForExport(draft), null, 2));
-                        pushToast("success", t.routingTab.jsonCopied);
+                        const res = await copyTextSafe(JSON.stringify(stripMetaForExport(draft), null, 2));
+                        if (res.ok) pushToast("success", t.routingTab.jsonCopied);
+                        else pushToast("error", t.errors.clipboardWriteFailed);
                       }}
                       className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
@@ -687,33 +777,32 @@ export function RoutingView() {
                   <span className="text-[0.8125rem] font-medium text-ink">
                     {t.routingTab.userAgent}
                   </span>
-                  <PrismSelect
+                  <PrismSelect<UserAgentPreset>
                     compact
-                    value={tun.user_agent_preset}
+                    value={uaPreset}
                     ariaLabel={t.routingTab.userAgent}
                     className="w-52 max-w-full"
                     onChange={(user_agent_preset) =>
-                      updateSettings({ tunnel: { ...tun, user_agent_preset } }, true)
+                      updateSettings({ tunnel: { user_agent_preset } }, true)
                     }
-                    options={[
-                      { value: "chrome", label: "Chrome (Windows)" },
-                      { value: "safari_macos", label: "Safari (macOS)" },
-                      { value: "safari_ios", label: "Safari (iOS)" },
-                      { value: "firefox_windows", label: "Firefox (Windows)" },
-                      { value: "chrome_android", label: "Chrome (Android)" },
-                      { value: "default", label: `${t.settings.tunnel.uaDefault} (Prism)` },
-                      { value: "happ", label: "Happ" },
-                      { value: "incy", label: "INCY" },
-                      { value: "custom", label: t.settings.tunnel.uaCustom },
-                    ]}
+                    options={getUserAgentPresetOptions(t.settings.tunnel)}
                   />
                 </div>
-                {tun.user_agent_preset === "custom" && (
+                {uaPreset === "custom" && (
                   <input
-                    value={tun.custom_user_agent}
-                    onChange={(e) =>
-                      updateSettings({ tunnel: { ...tun, custom_user_agent: e.target.value } }, false)
-                    }
+                    value={uaDraft}
+                    onChange={(e) => setUaDraft(e.target.value)}
+                    onBlur={commitCustomUa}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitCustomUa();
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        setUaDraft(tun.custom_user_agent);
+                        e.currentTarget.blur();
+                      }
+                    }}
                     placeholder={t.settings.tunnel.uaPlaceholder}
                     className="content-input h-9 px-3 font-mono text-[0.75rem]"
                   />
@@ -734,7 +823,7 @@ export function RoutingView() {
                         profile={p}
                         displayName={profileLabel(p)}
                         isActive={settings.active_routing_id === p.id}
-                        onActivate={() => void api.selectRoutingProfile(p.id)}
+                        onActivate={() => void selectRoutingProfile(p.id)}
                         onOpen={() => setView({ kind: "profile", id: p.id })}
                       />
                     ))}
@@ -754,7 +843,7 @@ export function RoutingView() {
                       profile={p}
                       displayName={profileLabel(p)}
                       isActive={settings.active_routing_id === p.id}
-                      onActivate={() => void api.selectRoutingProfile(p.id)}
+                      onActivate={() => void selectRoutingProfile(p.id)}
                       onOpen={() => setView({ kind: "profile", id: p.id })}
                     />
                   ))}
@@ -793,7 +882,7 @@ export function RoutingView() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setRawMode(false)}
+                        onClick={() => void handleToggleRawMode()}
                         className="btn-secondary h-9 rounded-full px-3.5 text-[0.6875rem] font-medium"
                       >
                         {t.routingTab.visualMode}
@@ -836,7 +925,12 @@ export function RoutingView() {
                     </span>
                     <div className="flex min-w-[14rem] flex-1 items-center justify-end gap-2 sm:max-w-[24rem]">
                       <input
-                        value={draft.Name}
+                        value={
+                          privacy && draft.source.type === "subscription"
+                            ? t.servers.hiddenSubscription
+                            : draft.Name
+                        }
+                        readOnly={privacy && draft.source.type === "subscription"}
                         maxLength={127}
                         onChange={(e) => updateDraft((d) => ({ ...d, Name: e.target.value }))}
                         className="content-input h-9 flex-1 px-3 text-right text-[0.8125rem] font-medium"
@@ -855,6 +949,8 @@ export function RoutingView() {
                       placeholder={DEFAULT_GEOIP_URL}
                       updatedAt={draft.geoip_updated_at ?? null}
                       busy={downloadingGeo === "geoip"}
+                      privacy={privacy}
+                      invalidHint={t.routingTab.invalidGeoUrl}
                       neverLabel={t.servers.never}
                       lastUpdatedLabel={t.routingTab.lastUpdated}
                       downloadLabel={t.routingTab.downloadGeo}
@@ -868,6 +964,8 @@ export function RoutingView() {
                       placeholder={DEFAULT_GEOSITE_URL}
                       updatedAt={draft.geosite_updated_at ?? null}
                       busy={downloadingGeo === "geosite"}
+                      privacy={privacy}
+                      invalidHint={t.routingTab.invalidGeoUrl}
                       neverLabel={t.servers.never}
                       lastUpdatedLabel={t.routingTab.lastUpdated}
                       downloadLabel={t.routingTab.downloadGeo}
@@ -892,13 +990,13 @@ export function RoutingView() {
                           {t.routingTab.editRules}
                         </span>
                         <span className="badge-info rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
-                          Proxy: {draft.ProxySites.length + draft.ProxyIp.length}
+                          {t.routingTab.bucketProxy}: {draft.ProxySites.length + draft.ProxyIp.length}
                         </span>
                         <span className="badge-ok rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
-                          Direct: {draft.DirectSites.length + draft.DirectIp.length}
+                          {t.routingTab.bucketDirect}: {draft.DirectSites.length + draft.DirectIp.length}
                         </span>
                         <span className="badge-error rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
-                          Block: {draft.BlockSites.length + draft.BlockIp.length}
+                          {t.routingTab.bucketBlock}: {draft.BlockSites.length + draft.BlockIp.length}
                         </span>
                       </div>
                       <ChevronRight className="h-4 w-4 shrink-0 text-ink-3" />
@@ -910,7 +1008,8 @@ export function RoutingView() {
                     <h3 className="text-[0.8125rem] font-semibold text-ink-2">
                       {t.routingTab.domainSettings}
                     </h3>
-                    <RoutingSwitchRow
+                    <PrismSwitchRow
+                      className="px-1"
                       label={t.routingTab.enableFakeDns}
                       hint={t.routingTab.enableFakeDnsHint}
                       checked={isTruthyFlag(draft.EnableFakeDNS)}
@@ -1012,7 +1111,8 @@ export function RoutingView() {
                 <h3 className="text-[0.8125rem] font-semibold text-ink-2">
                   {t.routingTab.proxySettings}
                 </h3>
-                <RoutingSwitchRow
+                <PrismSwitchRow
+                  className="px-1"
                   label={t.routingTab.globalProxyLabel}
                   hint={t.routingTab.globalProxyHint}
                   checked={isTruthyFlag(draft.GlobalProxy)}
@@ -1038,7 +1138,11 @@ export function RoutingView() {
                   onChange={(key) => updateDraft((d) => ({ ...d, RouteOrder: key.split("-") }))}
                   options={ROUTE_ORDER_PRESETS.map((k) => ({
                     value: k,
-                    label: formatOrderLabel(k),
+                    label: formatOrderLabel(k, {
+                      block: t.routingTab.bucketBlock,
+                      proxy: t.routingTab.bucketProxy,
+                      direct: t.routingTab.bucketDirect,
+                    }),
                   }))}
                 />
               </section>
@@ -1169,7 +1273,7 @@ export function RoutingView() {
               </button>
               <button
                 type="button"
-                disabled={saving || (rawMode && Boolean(jsonError))}
+                disabled={saving || (rawMode && (!jsonText.trim() || Boolean(jsonError)))}
                 onClick={() => void handleSaveDraft()}
                 className="btn-tonal-primary inline-flex h-9 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
               >
@@ -1322,6 +1426,8 @@ function GeoAssetRow({
   placeholder,
   updatedAt,
   busy,
+  privacy,
+  invalidHint,
   neverLabel,
   lastUpdatedLabel,
   downloadLabel,
@@ -1334,6 +1440,8 @@ function GeoAssetRow({
   placeholder: string;
   updatedAt: number | null;
   busy: boolean;
+  privacy: boolean;
+  invalidHint: string;
   neverLabel: string;
   lastUpdatedLabel: string;
   downloadLabel: string;
@@ -1341,28 +1449,37 @@ function GeoAssetRow({
   onChange: (v: string) => void;
   onDownload: () => void;
 }) {
+  const trimmed = url.trim();
+  const isInvalid = !privacy && trimmed.length > 0 && !isValidHttpUrl(trimmed, { httpsOnly: true });
   return (
     <div className="m3-group-item flex flex-wrap items-center justify-between gap-3 px-4 py-3">
       <div className="flex min-w-[14rem] flex-1 flex-col gap-1">
         <span className="text-[0.8125rem] font-semibold text-ink">{label}</span>
         <input
-          value={url}
+          value={privacy && trimmed ? "••••••" : url}
+          readOnly={privacy}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           aria-label={label}
-          className="content-input h-8 w-full px-2.5 font-mono text-[0.6875rem] placeholder:text-ink-3"
+          aria-invalid={isInvalid}
+          className={`content-input h-8 w-full px-2.5 font-mono text-[0.6875rem] placeholder:text-ink-3 ${
+            isInvalid ? "!border-[var(--sem-red-fg)]" : ""
+          }`}
         />
+        {isInvalid && (
+          <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">{invalidHint}</span>
+        )}
         <span className="text-[0.6875rem] tabular-nums text-ink-3">
           {lastUpdatedLabel}: {formatRelativeTime(updatedAt, neverLabel, lang)}
         </span>
       </div>
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || isInvalid}
         onClick={onDownload}
         title={downloadLabel}
         aria-label={`${downloadLabel}: ${label}`}
-        className="btn-secondary hit-target flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+        className="btn-secondary hit-target flex h-10 w-10 shrink-0 items-center justify-center rounded-full disabled:opacity-50"
       >
         {busy ? <ExpressiveLoader size={16} /> : <RefreshCw className="h-4 w-4" />}
       </button>
@@ -1447,12 +1564,18 @@ function DnsHostsCard({
   const { t } = useI18n();
   const [dom, setDom] = useState("");
   const [ip, setIp] = useState("");
+  const [err, setErr] = useState<string | null>(null);
   const entries = Object.entries(hosts);
 
   const add = () => {
     const d = dom.trim();
     const a = ip.trim();
     if (!d || !a) return;
+    if (!isValidHostDomain(d) || !isValidIp(a)) {
+      setErr(t.routingTab.invalidDnsHost);
+      return;
+    }
+    setErr(null);
     onChange({ ...hosts, [d]: a });
     setDom("");
     setIp("");
@@ -1464,14 +1587,20 @@ function DnsHostsCard({
       <div className="flex flex-wrap gap-2">
         <input
           value={dom}
-          onChange={(e) => setDom(e.target.value)}
+          onChange={(e) => {
+            setDom(e.target.value);
+            if (err) setErr(null);
+          }}
           placeholder={t.routingTab.dnsHostDomainPlaceholder}
           aria-label={t.routingTab.dnsHostDomainPlaceholder}
           className="content-input h-9 min-w-[10rem] flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3"
         />
         <input
           value={ip}
-          onChange={(e) => setIp(e.target.value)}
+          onChange={(e) => {
+            setIp(e.target.value);
+            if (err) setErr(null);
+          }}
           onKeyDown={(e) => e.key === "Enter" && add()}
           placeholder={t.routingTab.dnsHostIpPlaceholder}
           aria-label={t.routingTab.dnsHostIpPlaceholder}
@@ -1487,6 +1616,7 @@ function DnsHostsCard({
           {t.addModal.add}
         </button>
       </div>
+      {err && <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">{err}</span>}
       {entries.length === 0 ? (
         <span className="text-[0.6875rem] text-ink-3">{t.routingTab.dnsHostsEmpty}</span>
       ) : (
@@ -1535,7 +1665,9 @@ function BucketRuleEditor({
   const { t } = useI18n();
   const [prefix, setPrefix] = useState("domain:");
   const [domInput, setDomInput] = useState("");
+  const [domError, setDomError] = useState<string | null>(null);
   const [ipInput, setIpInput] = useState("");
+  const [ipError, setIpError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
 
   const q = filter.trim().toLowerCase();
@@ -1555,12 +1687,24 @@ function BucketRuleEditor({
       .filter(Boolean);
     if (parts.length === 0) return;
     const next = [...domains];
+    const added: string[] = [];
     for (const part of parts) {
       const hasKnownPrefix = /^(domain:|full:|keyword:|regexp:|geosite:)/i.test(part);
       const entry = hasKnownPrefix || prefix === "plain" ? part : `${prefix}${part}`;
-      if (!next.includes(entry)) next.push(entry);
+      if (entry.toLowerCase().startsWith("regexp:")) {
+        const pattern = entry.slice("regexp:".length);
+        if (!isValidRegex(pattern)) {
+          setDomError(t.routingTab.invalidRegexRule.replace("{pattern}", pattern));
+          return;
+        }
+      }
+      if (!next.includes(entry)) {
+        next.push(entry);
+        added.push(entry);
+      }
     }
-    onDomainsChange(next);
+    setDomError(null);
+    if (added.length > 0) onDomainsChange(next);
     setDomInput("");
   };
 
@@ -1571,10 +1715,19 @@ function BucketRuleEditor({
       .filter(Boolean);
     if (parts.length === 0) return;
     const next = [...ips];
+    let changed = false;
     for (const part of parts) {
-      if (!next.includes(part)) next.push(part);
+      if (!isValidIpOrCidrOrGeoip(part)) {
+        setIpError(t.routingTab.invalidIpRule.replace("{value}", part));
+        return;
+      }
+      if (!next.includes(part)) {
+        next.push(part);
+        changed = true;
+      }
     }
-    onIpsChange(next);
+    setIpError(null);
+    if (changed) onIpsChange(next);
     setIpInput("");
   };
 
@@ -1604,7 +1757,7 @@ function BucketRuleEditor({
           <PrismSelect
             compact
             value={prefix}
-            ariaLabel="Prefix"
+            ariaLabel={t.routingTab.prefixLabel}
             className="w-36 shrink-0"
             onChange={setPrefix}
             options={[
@@ -1618,11 +1771,17 @@ function BucketRuleEditor({
           />
           <input
             value={domInput}
-            onChange={(e) => setDomInput(e.target.value)}
+            onChange={(e) => {
+              setDomInput(e.target.value);
+              if (domError) setDomError(null);
+            }}
             onKeyDown={(e) => e.key === "Enter" && addDomains()}
             placeholder={t.routingTab.domainInputPlaceholder}
             aria-label={t.routingTab.domainsTitle}
-            className="content-input h-9 min-w-[12rem] flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3"
+            aria-invalid={Boolean(domError)}
+            className={`content-input h-9 min-w-[12rem] flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3 ${
+              domError ? "!border-[var(--sem-red-fg)]" : ""
+            }`}
           />
           <button
             type="button"
@@ -1633,6 +1792,9 @@ function BucketRuleEditor({
             {t.addModal.add}
           </button>
         </div>
+        {domError && (
+          <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">{domError}</span>
+        )}
 
         {DOMAIN_PRESETS[bucket].length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1690,11 +1852,17 @@ function BucketRuleEditor({
         <div className="flex flex-wrap gap-2">
           <input
             value={ipInput}
-            onChange={(e) => setIpInput(e.target.value)}
+            onChange={(e) => {
+              setIpInput(e.target.value);
+              if (ipError) setIpError(null);
+            }}
             onKeyDown={(e) => e.key === "Enter" && addIps()}
             placeholder={t.routingTab.ipInputPlaceholder}
             aria-label={t.routingTab.ipsTitle}
-            className="content-input h-9 min-w-[12rem] flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3"
+            aria-invalid={Boolean(ipError)}
+            className={`content-input h-9 min-w-[12rem] flex-1 px-3 font-mono text-[0.75rem] placeholder:text-ink-3 ${
+              ipError ? "!border-[var(--sem-red-fg)]" : ""
+            }`}
           />
           <button
             type="button"
@@ -1705,6 +1873,9 @@ function BucketRuleEditor({
             {t.addModal.add}
           </button>
         </div>
+        {ipError && (
+          <span className="text-[0.6875rem] text-[var(--sem-red-fg)]">{ipError}</span>
+        )}
 
         {IP_PRESETS[bucket].length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1998,49 +2169,6 @@ function PerAppSection() {
         </div>
       </section>
     </>
-  );
-}
-
-function RoutingSwitchRow({
-  label,
-  hint,
-  checked,
-  onChange,
-}: {
-  label: string;
-  hint?: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className="flex min-h-11 w-full items-center justify-between gap-3 rounded-field px-1 py-1.5 text-left hover:bg-surface-hover"
-    >
-      <div className="flex min-w-0 flex-col">
-        <span className="text-[0.8125rem] font-medium text-ink">{label}</span>
-        {hint && <span className="text-[0.6875rem] text-ink-3">{hint}</span>}
-      </div>
-      <span
-        aria-hidden="true"
-        className={`flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
-          checked
-            ? "border-transparent bg-accent"
-            : "border-[var(--switch-thumb-off)] bg-[var(--switch-track-off)]"
-        }`}
-      >
-        <span
-          className={`h-4 w-4 rounded-full shadow transition-transform ${
-            checked
-              ? "translate-x-5 bg-[var(--on-accent)]"
-              : "translate-x-0.5 bg-[var(--switch-thumb-off)]"
-          }`}
-        />
-      </span>
-    </button>
   );
 }
 

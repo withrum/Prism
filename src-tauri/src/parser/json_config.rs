@@ -775,7 +775,11 @@ pub fn parse_config_object(
         protocol,
         address,
         port,
-        raw_uri: compact_json.clone(),
+        raw_uri: if is_xray_json {
+            String::new()
+        } else {
+            compact_json.clone()
+        },
         raw_json: if is_xray_json { Some(compact_json) } else { None },
         config,
         ping_ms: None,

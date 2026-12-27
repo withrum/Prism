@@ -1,54 +1,10 @@
 import type { WebRtcLeakResult } from "../types/prism";
+import { expandIpv6, isValidIpv4, isValidIpv6 } from "./validation";
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
   { urls: "stun:stun.cloudflare.com:3478" },
 ];
-
-function isValidIpv4(ip: string): boolean {
-  const parts = ip.split(".");
-  if (parts.length !== 4) return false;
-  return parts.every((p) => {
-    if (!/^\d{1,3}$/.test(p)) return false;
-    const n = Number(p);
-    return n >= 0 && n <= 255;
-  });
-}
-
-function expandIpv6(ip: string): number[] | null {
-  let working = ip.toLowerCase();
-  if (working.includes(".")) {
-    const lastColon = working.lastIndexOf(":");
-    if (lastColon === -1) return null;
-    const v4 = working.slice(lastColon + 1);
-    if (!isValidIpv4(v4)) return null;
-    const [a, b, c, d] = v4.split(".").map(Number);
-    const hi = ((a << 8) | b).toString(16);
-    const lo = ((c << 8) | d).toString(16);
-    working = `${working.slice(0, lastColon + 1)}${hi}:${lo}`;
-  }
-  const halves = working.split("::");
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(":") : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const isGroup = (g: string) => /^[0-9a-f]{1,4}$/.test(g);
-  if (!left.every(isGroup) || !right.every(isGroup)) return null;
-
-  let groups: string[];
-  if (halves.length === 2) {
-    const missing = 8 - (left.length + right.length);
-    if (missing < 1) return null;
-    groups = [...left, ...Array(missing).fill("0"), ...right];
-  } else {
-    if (left.length !== 8) return null;
-    groups = left;
-  }
-  return groups.map((g) => parseInt(g, 16));
-}
-
-function isValidIpv6(ip: string): boolean {
-  return ip.includes(":") && expandIpv6(ip) !== null;
-}
 
 function normalizeIp(ip: string): string {
   const clean = ip.trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -122,12 +78,21 @@ export async function runWebRtcLeakCheck(
   vpnExitIps: string[],
   vpnConnected: boolean,
 ): Promise<WebRtcLeakResult> {
+  if (!vpnConnected) {
+    return {
+      status: "unavailable",
+      publicIps: [],
+      localIps: [],
+      detailCode: "vpn_disconnected",
+    };
+  }
+
   if (typeof window === "undefined" || typeof RTCPeerConnection === "undefined") {
     return {
       status: "unavailable",
       publicIps: [],
       localIps: [],
-      detail: "RTCPeerConnection unavailable",
+      detailCode: "unsupported",
     };
   }
 
@@ -206,21 +171,12 @@ export async function runWebRtcLeakCheck(
     };
   }
 
-  if (!vpnConnected) {
-    return {
-      status: "unavailable",
-      publicIps,
-      localIps,
-      detail: "VPN disconnected — public candidates reflect direct network.",
-    };
-  }
-
   if (normalizedExit.size === 0) {
     return {
       status: "unavailable",
       publicIps,
       localIps,
-      detail: "VPN exit IP unavailable — cannot verify WebRTC leak.",
+      detailCode: "no_exit_ip",
     };
   }
 

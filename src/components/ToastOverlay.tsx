@@ -18,7 +18,7 @@ export function ToastOverlay() {
       role="region"
       aria-live="polite"
       aria-atomic="false"
-      aria-label="Notifications"
+      aria-label={t.common.notifications}
       className="pointer-events-none fixed bottom-4 right-4 z-[60] flex max-w-[24rem] flex-col gap-2"
     >
       <AnimatePresence>

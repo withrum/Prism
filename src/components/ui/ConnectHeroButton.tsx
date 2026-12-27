@@ -13,11 +13,13 @@ export function ConnectHeroButton({
   status,
   isBusy,
   label,
+  cancelLabel,
   onClick,
 }: {
   status: ConnectionStatus;
   isBusy: boolean;
   label: string;
+  cancelLabel?: string;
   onClick: () => void;
 }) {
   const theme = useAppTheme();
@@ -130,7 +132,7 @@ export function ConnectHeroButton({
   const showHalo = isConnected || isConnecting || theme === "liquid-fluid";
 
   return (
-    <div className="relative aspect-square w-[clamp(8.5rem,24vh,11.5rem)] shrink-0 select-none">
+    <div className="relative aspect-square w-[min(100%,clamp(8.5rem,24vh,11.5rem))] shrink-0 select-none">
       {/* Halo layer uses the exact same `d` path string and viewBox — zero ring mismatch */}
       {showHalo && (
         <motion.svg
@@ -173,15 +175,16 @@ export function ConnectHeroButton({
       <motion.button
         type="button"
         onClick={() => {
-          if (!reduced && !isConnecting) setRippleKey((k) => k + 1);
+          if (!reduced && !isBusy) setRippleKey((k) => k + 1);
           onClick();
         }}
-        disabled={isConnecting}
-        aria-label={label}
+        disabled={isBusy}
+        title={status === "connecting" && cancelLabel ? cancelLabel : undefined}
+        aria-label={status === "connecting" && cancelLabel ? `${label} — ${cancelLabel}` : label}
         onHoverStart={() => setHovered(true)}
         onHoverEnd={() => setHovered(false)}
-        whileHover={isConnecting ? undefined : { scale: 1.04, transition: tokens.spatialDefault }}
-        whileTap={isConnecting ? undefined : { scale: 0.94, transition: tokens.spatialFast }}
+        whileHover={isBusy ? undefined : { scale: 1.04, transition: tokens.spatialDefault }}
+        whileTap={isBusy ? undefined : { scale: 0.94, transition: tokens.spatialFast }}
         animate={isError && !reduced ? { x: [0, -6, 6, -4, 4, 0] } : { x: 0 }}
         transition={isError ? { duration: 0.36 } : tokens.spatialSlow}
         className="relative h-full w-full cursor-pointer bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-4 focus-visible:ring-offset-transparent disabled:cursor-wait"

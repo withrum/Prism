@@ -8,21 +8,18 @@ import { usePrismStore } from "../store/usePrismStore";
 import { DiagnosticsView } from "./DiagnosticsView";
 import { SpeedGraph } from "./SpeedGraph";
 
-export function StatisticsView() {
+function TrafficSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const current = usePrismStore((s) => s.currentTraffic);
-  const section = usePrismStore((s) => s.statisticsSection);
-  const setSection = usePrismStore((s) => s.setStatisticsSection);
-  const sidebarCollapsed = usePrismStore((s) => s.sidebarCollapsed);
   const [now, setNow] = useState(Date.now());
   const { t } = useI18n();
-  const tokens = useMotionTokens();
 
   const connectedAt = snapshot?.connection.connected_at ?? null;
   const isConnected = snapshot?.connection.status === "connected";
 
   useEffect(() => {
     if (!isConnected) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isConnected]);
@@ -36,6 +33,71 @@ export function StatisticsView() {
       : connection.mode === "proxy_only"
         ? t.servers.modeProxy
         : t.servers.modeTun;
+
+  return (
+    <>
+      <div className="shrink-0">
+        <h1 className="text-[1.125rem] font-semibold text-ink">{t.stats.title}</h1>
+        <p className="text-[0.75rem] text-ink-2">{t.stats.subtitle}</p>
+      </div>
+
+      <SpeedGraph />
+
+      <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard
+          label={t.stats.downloaded}
+          value={formatBytes(current.total_down)}
+          icon={<ArrowDown className="h-4 w-4 text-accent" />}
+          bg="var(--accent-soft)"
+        />
+        <StatCard
+          label={t.stats.uploaded}
+          value={formatBytes(current.total_up)}
+          icon={<ArrowUp className="h-4 w-4 text-accent-2" />}
+          bg="var(--accent-2-soft)"
+        />
+        <StatCard
+          label={t.stats.total}
+          value={formatBytes(current.total_down + current.total_up)}
+          icon={<Layers className="h-4 w-4 text-[var(--sem-green-fg)]" />}
+          bg="var(--sem-green-soft)"
+        />
+        <StatCard
+          label={t.stats.uptime}
+          value={isConnected ? formatUptime(connectedAt, now) : "00:00:00"}
+          icon={<Clock className="h-4 w-4 text-[var(--sem-orange-fg)]" />}
+          bg="var(--sem-orange-soft)"
+        />
+      </div>
+
+      <section className="content-card flex shrink-0 flex-col gap-3 p-5">
+        <h2 className="text-[0.8125rem] font-semibold text-ink">{t.stats.sessionDetails}</h2>
+        <div className="grid grid-cols-2 gap-3 text-[0.75rem] sm:grid-cols-4">
+          <Detail label={t.stats.statusLabel} value={t.status[connection.status]} />
+          <Detail
+            label={t.stats.serverLabel}
+            value={connection.server_name ? maskSensitive(connection.server_name, privacy) : "—"}
+          />
+          <Detail label={t.stats.coreLabel} value={connection.effective_backend} />
+          <Detail label={t.stats.modeLabel} value={modeLabel} />
+        </div>
+        {connection.server_tag && (
+          <p className="font-mono text-[0.6875rem] text-ink-3">{connection.server_tag}</p>
+        )}
+      </section>
+    </>
+  );
+}
+
+export function StatisticsView() {
+  const hasSnapshot = usePrismStore((s) => Boolean(s.snapshot));
+  const section = usePrismStore((s) => s.statisticsSection);
+  const setSection = usePrismStore((s) => s.setStatisticsSection);
+  const sidebarCollapsed = usePrismStore((s) => s.sidebarCollapsed);
+  const { t } = useI18n();
+  const tokens = useMotionTokens();
+
+  if (!hasSnapshot) return null;
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 pb-2">
@@ -75,61 +137,7 @@ export function StatisticsView() {
         transition={tokens.effectsFast}
         className="flex shrink-0 flex-col gap-4"
       >
-        {section === "diagnostics" ? (
-          <DiagnosticsView />
-        ) : (
-          <>
-            <div className="shrink-0">
-              <h1 className="text-[1.125rem] font-semibold text-ink">{t.stats.title}</h1>
-              <p className="text-[0.75rem] text-ink-2">{t.stats.subtitle}</p>
-            </div>
-
-            <SpeedGraph />
-
-            <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
-              <StatCard
-                label={t.stats.downloaded}
-                value={formatBytes(current.total_down)}
-                icon={<ArrowDown className="h-4 w-4 text-accent" />}
-                bg="var(--accent-soft)"
-              />
-              <StatCard
-                label={t.stats.uploaded}
-                value={formatBytes(current.total_up)}
-                icon={<ArrowUp className="h-4 w-4 text-accent-2" />}
-                bg="var(--accent-2-soft)"
-              />
-              <StatCard
-                label={t.stats.total}
-                value={formatBytes(current.total_down + current.total_up)}
-                icon={<Layers className="h-4 w-4 text-[var(--sem-green-fg)]" />}
-                bg="var(--sem-green-soft)"
-              />
-              <StatCard
-                label={t.stats.uptime}
-                value={isConnected ? formatUptime(connectedAt, now) : "00:00:00"}
-                icon={<Clock className="h-4 w-4 text-[var(--sem-orange-fg)]" />}
-                bg="var(--sem-orange-soft)"
-              />
-            </div>
-
-            <section className="content-card flex shrink-0 flex-col gap-3 p-5">
-              <h2 className="text-[0.8125rem] font-semibold text-ink">{t.stats.sessionDetails}</h2>
-              <div className="grid grid-cols-2 gap-3 text-[0.75rem] sm:grid-cols-4">
-                <Detail label={t.stats.statusLabel} value={t.status[connection.status]} />
-                <Detail
-                  label={t.stats.serverLabel}
-                  value={connection.server_name ? maskSensitive(connection.server_name, privacy) : "—"}
-                />
-                <Detail label={t.stats.coreLabel} value={connection.effective_backend} />
-                <Detail label={t.stats.modeLabel} value={modeLabel} />
-              </div>
-              {connection.server_tag && (
-                <p className="font-mono text-[0.6875rem] text-ink-3">{connection.server_tag}</p>
-              )}
-            </section>
-          </>
-        )}
+        {section === "diagnostics" ? <DiagnosticsView /> : <TrafficSection />}
       </motion.div>
     </div>
   );

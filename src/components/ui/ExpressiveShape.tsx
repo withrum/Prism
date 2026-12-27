@@ -239,6 +239,29 @@ export function ExpressiveShapeBadge({
 
 const LOADER_SEQUENCE: ShapeName[] = ["cookie4", "cookie9", "clover4", "circle"];
 
+let loaderStep = 0;
+let loaderTimer: ReturnType<typeof setInterval> | null = null;
+const loaderListeners = new Set<(step: number) => void>();
+
+function subscribeLoaderStep(cb: (step: number) => void): () => void {
+  loaderListeners.add(cb);
+  if (loaderTimer === null) {
+    loaderTimer = setInterval(() => {
+      loaderStep = (loaderStep + 1) % LOADER_SEQUENCE.length;
+      for (const listener of loaderListeners) {
+        listener(loaderStep);
+      }
+    }, 650);
+  }
+  return () => {
+    loaderListeners.delete(cb);
+    if (loaderListeners.size === 0 && loaderTimer !== null) {
+      clearInterval(loaderTimer);
+      loaderTimer = null;
+    }
+  };
+}
+
 export function ExpressiveLoader({
   size = 18,
   color = "currentColor",
@@ -253,14 +276,12 @@ export function ExpressiveLoader({
   const { t } = useI18n();
   const reduced = useReducedMotion();
   const tokens = useMotionTokens();
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(() => loaderStep);
 
   useEffect(() => {
     if (reduced) return;
-    const timer = setInterval(() => {
-      setStep((s) => (s + 1) % LOADER_SEQUENCE.length);
-    }, 650);
-    return () => clearInterval(timer);
+    setStep(loaderStep);
+    return subscribeLoaderStep(setStep);
   }, [reduced]);
 
   const shape = reduced ? "cookie9" : LOADER_SEQUENCE[step];
@@ -308,6 +329,7 @@ export function WavyProgress({
   color = "var(--accent)",
   trackColor = "var(--surface-active)",
   theme: themeOverride,
+  ariaLabel,
   className = "",
 }: {
   percent?: number;
@@ -315,6 +337,7 @@ export function WavyProgress({
   color?: string;
   trackColor?: string;
   theme?: AppTheme;
+  ariaLabel?: string;
   className?: string;
 }) {
   const ctxTheme = useAppTheme();
@@ -347,11 +370,17 @@ export function WavyProgress({
   if (theme === "liquid-fluid") {
     return (
       <div
+        role="progressbar"
+        aria-label={ariaLabel}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={indeterminate ? undefined : Math.round(clamped)}
         className={`relative h-1.5 w-full overflow-hidden rounded-full ${className}`}
         style={{ backgroundColor: trackColor }}
       >
         {indeterminate ? (
           <motion.div
+            aria-hidden="true"
             className="h-full w-2/5 rounded-full"
             style={{ backgroundColor: color }}
             animate={reduced ? undefined : { x: ["-100%", "260%"] }}
@@ -359,6 +388,7 @@ export function WavyProgress({
           />
         ) : (
           <div
+            aria-hidden="true"
             className="h-full rounded-full transition-all duration-300"
             style={{ width: `${clamped}%`, backgroundColor: color }}
           />
@@ -370,17 +400,22 @@ export function WavyProgress({
   return (
     <div
       ref={containerRef}
+      role="progressbar"
+      aria-label={ariaLabel}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={indeterminate ? undefined : Math.round(clamped)}
       className={`relative h-3 w-full overflow-hidden ${className}`}
-      aria-hidden="true"
     >
       {/* Subtle flat background track */}
       <div
+        aria-hidden="true"
         className="absolute left-0 right-0 top-1/2 h-[3px] -translate-y-1/2 rounded-full opacity-45"
         style={{ backgroundColor: trackColor }}
       />
       {/* Active wavy track with constant physical wavelength and non-scaling stroke */}
       {indeterminate ? (
-        <div className="absolute inset-0 overflow-hidden">
+        <div aria-hidden="true" className="absolute inset-0 overflow-hidden">
           <svg
             width={waveWidth}
             height={WAVE_HEIGHT}
@@ -401,6 +436,7 @@ export function WavyProgress({
         </div>
       ) : (
         <div
+          aria-hidden="true"
           className="absolute bottom-0 left-0 top-0 overflow-hidden transition-[width] duration-300"
           style={{ width: `${clamped}%` }}
         >

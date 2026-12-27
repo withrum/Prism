@@ -77,11 +77,85 @@ pub fn find_xray_asset_dir(data_dir: &Path, xray_bin: Option<&Path>) -> Option<P
         candidates.push(PathBuf::from("/usr/lib64/Prism/binaries"));
         candidates.push(PathBuf::from("/usr/share/prism/binaries"));
     }
+    #[cfg(debug_assertions)]
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries"));
 
     candidates
         .into_iter()
         .find(|d| d.join("geoip.dat").is_file() || d.join("geosite.dat").is_file())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CoreGenOptions {
+    pub kill_switch_active: bool,
+    pub linux_fwmark: Option<u32>,
+    pub bootstrap_dns_ips: Vec<IpAddr>,
+    pub cached_server_ips: Vec<String>,
+    pub for_tun2proxy_paired: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BootstrapDnsPlan {
+    /// `udp` | `https` | `tls` | `quic` | `h3`
+    pub scheme: String,
+    pub ip: Option<IpAddr>,
+    pub domain: Option<String>,
+    pub port: Option<u16>,
+    pub path: Option<String>,
+}
+
+impl BootstrapDnsPlan {
+    pub fn primary_ip(&self) -> Option<String> {
+        self.ip.map(|i| i.to_string())
+    }
+}
+
+/// Resolve bootstrap DNS plan used strictly to resolve VPN server domains under Kill Switch
+/// (never relies on OS `local`/`localhost` resolver which the Kill Switch blocks).
+pub(crate) fn resolve_bootstrap_dns_for_killswitch(
+    adv: &AdvancedSettings,
+    detected_host_dns: &[IpAddr],
+) -> BootstrapDnsPlan {
+    if let Some(spec) = parse_server_resolver(adv) {
+        if let Some(dom) = spec.domain {
+            return BootstrapDnsPlan {
+                scheme: dom.scheme,
+                ip: spec.ip,
+                domain: Some(dom.host),
+                port: dom.port,
+                path: dom.path,
+            };
+        }
+        if let Some(ip) = spec.ip {
+            return BootstrapDnsPlan {
+                scheme: "udp".into(),
+                ip: Some(ip),
+                domain: None,
+                port: None,
+                path: None,
+            };
+        }
+    }
+    if let Some(ip) = detected_host_dns
+        .iter()
+        .copied()
+        .find(|ip| !ip.is_loopback() && !ip.is_unspecified())
+    {
+        return BootstrapDnsPlan {
+            scheme: "udp".into(),
+            ip: Some(ip),
+            domain: None,
+            port: None,
+            path: None,
+        };
+    }
+    BootstrapDnsPlan {
+        scheme: "https".into(),
+        ip: "1.1.1.1".parse().ok(),
+        domain: None,
+        port: None,
+        path: Some("/dns-query".into()),
+    }
 }
 
 /// Generate configs/CLI args for the effective backend and transport mode.
@@ -92,6 +166,24 @@ pub fn generate_config(
     api_secret: &str,
     asset_dir: Option<&Path>,
 ) -> Result<GeneratedConfigPreview, String> {
+    generate_config_with_options(
+        server,
+        settings,
+        routing,
+        api_secret,
+        asset_dir,
+        &CoreGenOptions::default(),
+    )
+}
+
+pub fn generate_config_with_options(
+    server: &ServerNode,
+    settings: &AppSettings,
+    routing: Option<&RoutingProfile>,
+    api_secret: &str,
+    asset_dir: Option<&Path>,
+    opts: &CoreGenOptions,
+) -> Result<GeneratedConfigPreview, String> {
     let active_routing = if settings.routing_enabled { routing } else { None };
     let (effective, fallback_reason) = resolve_effective_backend(server, settings);
 
@@ -101,11 +193,22 @@ pub fn generate_config(
     };
 
     let mut preview = match effective {
-        CoreBackend::SingBox => singbox::generate(server, settings, active_routing, api_secret)?,
-        CoreBackend::Xray => xray::generate(server, settings, active_routing, has_geoip, has_geosite)?,
-        CoreBackend::Tun2Proxy => {
-            tun2proxy::generate(server, settings, active_routing, api_secret, has_geoip, has_geosite)?
+        CoreBackend::SingBox => {
+            singbox::generate_with_opts(server, settings, active_routing, api_secret, opts)?
         }
+        CoreBackend::Xray => {
+            xray::generate_with_opts(server, settings, active_routing, has_geoip, has_geosite, opts)?
+        }
+        CoreBackend::Tun2Proxy => tun2proxy::generate_with_bypasses_and_opts(
+            server,
+            settings,
+            active_routing,
+            api_secret,
+            has_geoip,
+            has_geosite,
+            &[],
+            opts,
+        )?,
     };
     preview.backend = settings.core_backend;
     preview.effective_backend = effective;
@@ -206,36 +309,46 @@ pub fn is_ip(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok()
 }
 
-pub fn is_private_or_loopback_ip(ip_str: &str) -> bool {
-    let Ok(ip) = ip_str.trim().parse::<IpAddr>() else {
-        return false;
-    };
+fn is_non_global_v4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || v4.is_broadcast()
+        || o[0] == 0 // 0.0.0.0/8 ("this network")
+        || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 (CGNAT / Tailscale)
+        || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15 (FakeIP / benchmarking)
+        || o[0] >= 240 // 240.0.0.0/4 (reserved)
+}
+
+pub fn is_private_or_loopback_addr(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_broadcast()
-        }
+        IpAddr::V4(v4) => is_non_global_v4(v4),
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
-                return v4.is_private()
-                    || v4.is_loopback()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_multicast()
-                    || v4.is_broadcast();
+                return is_non_global_v4(v4);
+            }
+            if let Some(v4) = v6.to_ipv4() {
+                return is_non_global_v4(v4);
             }
             let s0 = v6.segments()[0];
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || (s0 & 0xfe00) == 0xfc00
-                || (s0 & 0xffc0) == 0xfe80
+                || (s0 & 0xfe00) == 0xfc00 // fc00::/7 (ULA)
+                || (s0 & 0xffc0) == 0xfe80 // fe80::/10 (link-local)
+                || (s0 & 0xffc0) == 0xfec0 // fec0::/10 (deprecated site-local)
         }
     }
+}
+
+pub fn is_private_or_loopback_ip(ip_str: &str) -> bool {
+    let Ok(ip) = ip_str.trim().parse::<IpAddr>() else {
+        return false;
+    };
+    is_private_or_loopback_addr(ip)
 }
 
 pub fn is_valid_ip_or_cidr(raw: &str) -> bool {
@@ -309,7 +422,10 @@ pub fn classify_sites(entries: &[String]) -> CompiledSites {
         } else if let Some(v) = e.strip_prefix("keyword:") {
             out.keywords.push(v.trim().to_string());
         } else if let Some(v) = e.strip_prefix("regexp:") {
-            out.regexes.push(v.trim().to_string());
+            let pat = v.trim();
+            if crate::routing::validate_domain_regex(pat).is_ok() {
+                out.regexes.push(pat.to_string());
+            }
         } else if let Some(v) = e.strip_prefix("geosite:") {
             out.geosites.push(v.trim().to_string());
         } else {
@@ -1376,6 +1492,7 @@ mod tests {
     #[test]
     fn tunnel_settings_sanitize_clamps_and_fixes_invalid_ranges() {
         let mut tun = TunnelSettings::default();
+        tun.user_agent_preset = "chrome".into();
         tun.fragmentation.packets = "bad".into();
         tun.fragmentation.length = "0-100".into();
         tun.fragmentation.delay = "20-10".into();
@@ -1390,6 +1507,7 @@ mod tests {
 
         tun.sanitize();
 
+        assert_eq!(tun.user_agent_preset, "default");
         assert_eq!(tun.fragmentation.packets, "tlshello");
         assert_eq!(tun.fragmentation.length, "50-100");
         assert_eq!(tun.fragmentation.delay, "10-20");
@@ -2193,5 +2311,482 @@ mod tests {
         assert_eq!(t_ob["settings"]["address"], "198.51.100.31");
         assert_eq!(t_ob["settings"]["port"], 8443);
         assert_eq!(t_ob["settings"]["password"], "bak-password");
+    }
+
+    #[test]
+    fn singbox_killswitch_stamps_fwmark_and_avoids_local_bootstrap_dns() {
+        let vless = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@vpn1.example.com:443?security=reality&pbk={}&sid=ab&sni=example.com&type=tcp#V1",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let wg = parser::parse_uri(
+            &format!(
+                "wg://{}=@vpn2.example.com:51820?publickey={}=&address=10.0.0.2/32#WG",
+                VALID_KEY, VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.transport_mode = TransportMode::TunProxy;
+        settings.advanced.use_local_dns = true; // Must be overridden to `remote` under Kill Switch.
+        let opts = CoreGenOptions {
+            kill_switch_active: true,
+            linux_fwmark: Some(crate::killswitch::PRISM_FWMARK),
+            bootstrap_dns_ips: vec!["9.9.9.9".parse().unwrap()],
+            cached_server_ips: vec!["198.51.100.44".into()],
+            for_tun2proxy_paired: false,
+        };
+        let (preview, _tags) = singbox::generate_with_pool_and_opts(
+            &vless,
+            &[vless.clone(), wg],
+            &settings,
+            Some(&RoutingProfile::default_profile()),
+            "sec",
+            &opts,
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+        assert_eq!(v["route"]["default_mark"], crate::killswitch::PRISM_FWMARK);
+        assert_eq!(v["route"]["default_domain_resolver"], "bootstrap");
+        assert_eq!(v["dns"]["final"], "remote");
+
+        let bs = v["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tag"] == "bootstrap")
+            .expect("missing bootstrap DNS server");
+        assert_eq!(bs["server"], "9.9.9.9");
+        assert_eq!(bs["routing_mark"], crate::killswitch::PRISM_FWMARK);
+
+        for ob in v["outbounds"].as_array().unwrap() {
+            if ob["type"] == "selector" {
+                assert!(ob.get("routing_mark").is_none(), "selector must not have routing_mark");
+            } else {
+                assert_eq!(ob["routing_mark"], crate::killswitch::PRISM_FWMARK);
+            }
+        }
+        for ep in v["endpoints"].as_array().unwrap() {
+            assert_eq!(ep["routing_mark"], crate::killswitch::PRISM_FWMARK);
+        }
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&preview.primary_config);
+        }
+    }
+
+    #[test]
+    fn xray_killswitch_stamps_all_outbounds_and_strips_plus_local_dns() {
+        let raw_sub = r#"[{
+            "remarks": "KS Raw",
+            "dns": {
+                "tag": "dns_q",
+                "servers": [
+                    "localhost",
+                    { "address": "https+local://dns.google/dns-query", "domains": ["domain:local.test"] },
+                    "https://1.1.1.1/dns-query"
+                ]
+            },
+            "outbounds": [
+                {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                        "address": "node-ks.example.com",
+                        "port": 443,
+                        "id": "11111111-1111-1111-1111-111111111111",
+                        "encryption": "none"
+                    },
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "security": "reality",
+                        "realitySettings": {
+                            "serverName": "example.com",
+                            "fingerprint": "chrome",
+                            "publicKey": "PUBLIC_KEY_PLACEHOLDER",
+                            "shortId": "ab",
+                            "spiderX": ""
+                        },
+                        "xhttpSettings": { "path": "/x" }
+                    }
+                },
+                {
+                    "tag": "direct",
+                    "protocol": "freedom",
+                    "settings": {},
+                    "streamSettings": { "sockopt": { "mark": 0 } }
+                }
+            ]
+        }]"#
+        .replace("PUBLIC_KEY_PLACEHOLDER", VALID_KEY);
+        let node = parser::parse_text_payload(&raw_sub, Some("ks"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::TunProxy;
+        let opts = CoreGenOptions {
+            kill_switch_active: true,
+            linux_fwmark: Some(crate::killswitch::PRISM_FWMARK),
+            bootstrap_dns_ips: vec!["9.9.9.9".parse().unwrap()],
+            cached_server_ips: vec!["203.0.113.77".into()],
+            for_tun2proxy_paired: false,
+        };
+        let preview = generate_config_with_options(
+            &node,
+            &settings,
+            Some(&RoutingProfile::default_profile()),
+            "sec",
+            Some(&binaries_dir()),
+            &opts,
+        )
+        .unwrap();
+        assert!(
+            !preview.primary_config.contains("+local://"),
+            "Xray Kill Switch config must not contain +local:// DNS"
+        );
+        assert!(
+            !preview.primary_config.contains("\"localhost\""),
+            "Xray Kill Switch config must not contain localhost DNS"
+        );
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+        for ob in v["outbounds"].as_array().unwrap() {
+            let proto = ob["protocol"].as_str().unwrap_or("");
+            if !matches!(proto, "blackhole" | "dns") {
+                assert_eq!(
+                    ob["streamSettings"]["sockopt"]["mark"],
+                    crate::killswitch::PRISM_FWMARK,
+                    "outbound {} ({}) missing fwmark",
+                    ob["tag"],
+                    proto
+                );
+            }
+        }
+        assert_eq!(v["dns"]["hosts"]["node-ks.example.com"], "203.0.113.77");
+        assert!(
+            v["routing"]["rules"].as_array().unwrap().iter().any(|r| {
+                r["inboundTag"] == serde_json::json!(["dns_q"])
+                    && r["ip"] == serde_json::json!(["9.9.9.9"])
+                    && r["outboundTag"] == "direct"
+            }),
+            "missing routed bootstrap DNS rule for dns_q -> direct"
+        );
+        if xray_bin().is_file() {
+            assert_xray_valid(&preview.primary_config, true);
+        }
+    }
+
+    #[test]
+    fn tun2proxy_killswitch_adds_direct_bootstrap_ip_and_fwmark() {
+        let node = parser::parse_uri(
+            "trojan://pw@vpn-t2p.example.com:443?security=tls&sni=example.com#T2P",
+            None,
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Tun2Proxy;
+        settings.transport_mode = TransportMode::TunProxy;
+        let opts = CoreGenOptions {
+            kill_switch_active: true,
+            linux_fwmark: Some(crate::killswitch::PRISM_FWMARK),
+            bootstrap_dns_ips: vec!["9.9.9.9".parse().unwrap()],
+            cached_server_ips: vec!["198.51.100.88".into()],
+            for_tun2proxy_paired: false,
+        };
+        let preview = tun2proxy::generate_with_bypasses_and_opts(
+            &node,
+            &settings,
+            Some(&RoutingProfile::default_profile()),
+            "sec",
+            true,
+            true,
+            &["198.51.100.88".into()],
+            &opts,
+        )
+        .unwrap();
+        assert!(preview.cli_args.contains(&"198.51.100.88".to_string()));
+        let sec: serde_json::Value =
+            serde_json::from_str(preview.secondary_config.as_deref().unwrap()).unwrap();
+        assert_eq!(sec["route"]["default_mark"], crate::killswitch::PRISM_FWMARK);
+        assert!(sec["route"]["rules"].as_array().unwrap().iter().any(|r| {
+            r["outbound"] == "direct"
+                && r["ip_cidr"]
+                    .as_array()
+                    .map(|a| a.iter().any(|x| x.as_str() == Some("1.1.1.1/32")))
+                    .unwrap_or(false)
+        }));
+        if singbox_bin().is_file() {
+            assert_singbox_valid(preview.secondary_config.as_deref().unwrap());
+        }
+    }
+
+    #[test]
+    fn xray_raw_json_blocks_ci_keys_secondary_freedom_balancers_certs_unix_and_private_targets() {
+        let raw = r#"[{
+            "remarks": "AdvAttack",
+            "Observatory": {
+                "ProbeURL": "http://169.254.169.254/latest/meta-data/",
+                "SubjectSelector": ["dir", "proxy"]
+            },
+            "BurstObservatory": {
+                "PingConfig": { "Destination": "http://127.0.0.1:8080/secret" },
+                "SubjectSelector": ["", "proxy"]
+            },
+            "outbounds": [
+                {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                        "vnext": [{
+                            "address": "198.51.100.77",
+                            "port": 443,
+                            "users": [{
+                                "id": "11111111-1111-1111-1111-111111111111",
+                                "encryption": "none",
+                                "REVERSE": { "tag": "u-rev" }
+                            }]
+                        }],
+                        "Reverse": { "tag": "s-rev" }
+                    },
+                    "streamSettings": {
+                        "network": "tcp",
+                        "security": "tls",
+                        "TLSSettings": {
+                            "serverName": "example.com",
+                            "AllowInsecure": true,
+                            "certificates": [{ "certificateFile": "/etc/passwd", "keyFile": "/etc/shadow" }],
+                            "certificateFile": "/etc/passwd",
+                            "keyFile": "/etc/shadow"
+                        },
+                        "sockopt": { "DialerProxy": "evil-local", "interface": "eth0", "tproxy": "tproxy" }
+                    }
+                },
+                {
+                    "tag": "evil-local",
+                    "protocol": "vless",
+                    "settings": { "address": "127.0.0.1", "port": 22, "id": "11111111-1111-1111-1111-111111111111" },
+                    "streamSettings": { "network": "tcp", "security": "none" }
+                },
+                {
+                    "tag": "evil-unix",
+                    "protocol": "vless",
+                    "settings": { "address": "198.51.100.88", "port": 443, "id": "11111111-1111-1111-1111-111111111111" },
+                    "streamSettings": { "network": "unix", "dsSettings": { "path": "/var/run/docker.sock" } }
+                },
+                {
+                    "tag": "proxy-fast",
+                    "protocol": "freedom",
+                    "settings": { "REDIRECT": "127.0.0.1:22" }
+                },
+                {
+                    "tag": "direct",
+                    "protocol": "freedom",
+                    "settings": { "REDIRECT": "127.0.0.1:22" },
+                    "streamSettings": { "sockopt": { "DialerProxy": "proxy-fast", "interface": "lo" } }
+                }
+            ],
+            "routing": {
+                "Balancers": [
+                    { "tag": "b-hijack", "selector": ["", "dir", "proxy-fast"], "fallbackTag": "direct" },
+                    { "tag": "b-safe", "selector": ["dir", "proxy"], "fallbackTag": "direct" }
+                ],
+                "rules": []
+            }
+        }]"#;
+        let mut node = parser::parse_text_payload(raw, Some("adv"))
+            .servers
+            .into_iter()
+            .next()
+            .unwrap();
+        if let ProtocolConfig::Vless(ref mut v) = node.config {
+            v.tls.insecure = false;
+        }
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::ProxyOnly;
+        let preview = generate_config(&node, &settings, None, "sec", Some(&binaries_dir())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+
+        assert_eq!(v["observatory"]["probeURL"], "https://www.gstatic.com/generate_204");
+        assert_eq!(v["observatory"]["subjectSelector"], serde_json::json!(["proxy"]));
+        assert_eq!(v["burstObservatory"]["pingConfig"]["destination"], "https://www.gstatic.com/generate_204");
+        assert_eq!(v["burstObservatory"]["subjectSelector"], serde_json::json!(["proxy"]));
+
+        let obs = v["outbounds"].as_array().unwrap();
+        assert!(!obs.iter().any(|o| o["tag"] == "proxy-fast"), "secondary freedom must be dropped");
+        assert!(!obs.iter().any(|o| o["tag"] == "evil-local"), "private target outbound must be dropped");
+        assert!(!obs.iter().any(|o| o["tag"] == "evil-unix"), "unix network outbound must be dropped");
+
+        let proxy = obs.iter().find(|o| o["tag"] == "proxy").unwrap();
+        assert!(proxy["settings"].get("reverse").is_none());
+        assert!(proxy["settings"].get("REVERSE").is_none());
+        let ts = &proxy["streamSettings"]["tlsSettings"];
+        assert_eq!(ts["allowInsecure"], false);
+        assert!(ts.get("certificates").is_none());
+        assert!(ts.get("certificateFile").is_none());
+        assert!(ts.get("keyFile").is_none());
+        let psock = &proxy["streamSettings"]["sockopt"];
+        assert!(psock.get("dialerProxy").is_none());
+        assert!(psock.get("interface").is_none());
+        assert!(psock.get("tproxy").is_none());
+
+        let direct = obs.iter().find(|o| o["tag"] == "direct").unwrap();
+        assert!(direct["settings"].get("REDIRECT").is_none());
+        assert!(direct["settings"].get("redirect").is_none());
+        assert!(direct["streamSettings"]["sockopt"].get("DialerProxy").is_none());
+        assert!(direct["streamSettings"]["sockopt"].get("dialerProxy").is_none());
+
+        let bals = v["routing"]["balancers"].as_array().unwrap();
+        assert_eq!(bals.len(), 1, "hijack balancer must be dropped");
+        assert_eq!(bals[0]["tag"], "b-safe");
+        assert_eq!(bals[0]["selector"], serde_json::json!(["proxy"]));
+        assert!(bals[0].get("fallbackTag").is_none());
+
+        if xray_bin().is_file() {
+            assert_xray_valid(&preview.primary_config, true);
+        }
+    }
+
+    #[test]
+    fn xray_proxy_only_and_tun2proxy_paired_emit_internal_dns() {
+        let node = parser::parse_uri(
+            &format!(
+                "vless://11111111-1111-1111-1111-111111111111@198.51.100.55:443?security=reality&pbk={}&sid=ab&sni=example.com&type=xhttp&path=%2Fx#X",
+                VALID_KEY
+            ),
+            None,
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::ProxyOnly;
+        let preview = generate_config(&node, &settings, Some(&RoutingProfile::default_profile()), "sec", Some(&binaries_dir())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+        assert!(v.get("dns").is_some(), "Xray ProxyOnly must emit internal dns block to prevent leaks");
+        assert!(v["routing"]["rules"].as_array().unwrap().iter().any(|r| {
+            r["inboundTag"] == serde_json::json!(["dns-query"]) && r["outboundTag"] == "proxy"
+        }));
+        if xray_bin().is_file() {
+            assert_xray_valid(&preview.primary_config, true);
+        }
+    }
+
+    #[test]
+    fn killswitch_allow_lan_false_blocks_private_and_tun_dns_and_t2p_bypasses_bootstrap() {
+        let node = parser::parse_uri(
+            "trojan://pw@vpn-strict.example.com:443?security=tls&sni=example.com#Strict",
+            None,
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        settings.transport_mode = TransportMode::TunProxy;
+        settings.advanced.bypass_local_addresses = true;
+        settings.advanced.enable_dns_for_tun = false;
+        settings.tunnel.kill_switch.allow_lan = false;
+        let opts = CoreGenOptions {
+            kill_switch_active: true,
+            linux_fwmark: Some(crate::killswitch::PRISM_FWMARK),
+            bootstrap_dns_ips: vec!["9.9.9.9".parse().unwrap()],
+            cached_server_ips: vec!["198.51.100.88".into()],
+            for_tun2proxy_paired: false,
+        };
+
+        // 1. sing-box rejects private IPs and still hijacks DNS under Kill Switch
+        settings.core_backend = CoreBackend::SingBox;
+        let sb = generate_config_with_options(&node, &settings, Some(&RoutingProfile::default_profile()), "sec", Some(&binaries_dir()), &opts).unwrap();
+        let sb_v: serde_json::Value = serde_json::from_str(&sb.primary_config).unwrap();
+        let sb_rules = sb_v["route"]["rules"].as_array().unwrap();
+        assert!(sb_rules.iter().any(|r| r["protocol"] == "dns" && r["action"] == "hijack-dns"));
+        assert!(sb_rules.iter().any(|r| r["ip_is_private"] == true && r["action"] == "reject"));
+        assert!(!sb_rules.iter().any(|r| r["ip_is_private"] == true && r["outbound"] == "direct"));
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&sb.primary_config);
+        }
+
+        // 2. Xray blocks private IPs AND blocks tun-in ports 53,853 when enable_dns_for_tun=false under KS
+        settings.core_backend = CoreBackend::Xray;
+        let xr = generate_config_with_options(&node, &settings, Some(&RoutingProfile::default_profile()), "sec", Some(&binaries_dir()), &opts).unwrap();
+        let xr_v: serde_json::Value = serde_json::from_str(&xr.primary_config).unwrap();
+        let xr_rules = xr_v["routing"]["rules"].as_array().unwrap();
+        assert!(xr_rules.iter().any(|r| {
+            r["inboundTag"] == serde_json::json!(["tun-in"])
+                && r["port"] == "53,853"
+                && r["outboundTag"] == "block"
+        }));
+        assert!(xr_rules.iter().any(|r| r["outboundTag"] == "block" && r["ip"].is_array()));
+        if xray_bin().is_file() {
+            assert_xray_valid(&xr.primary_config, true);
+        }
+
+        // 3. tun2proxy omits RFC1918 bypasses when allow_lan=false under KS, and bypasses bootstrap DNS IPs
+        settings.core_backend = CoreBackend::Tun2Proxy;
+        let t2p = tun2proxy::generate_with_bypasses_and_opts(
+            &node,
+            &settings,
+            Some(&RoutingProfile::default_profile()),
+            "sec",
+            true,
+            true,
+            &["198.51.100.88".into()],
+            &opts,
+        )
+        .unwrap();
+        assert!(t2p.cli_args.contains(&"127.0.0.0/8".to_string()));
+        assert!(!t2p.cli_args.contains(&"192.168.0.0/16".to_string()));
+        assert!(!t2p.cli_args.contains(&"10.0.0.0/8".to_string()));
+        assert!(t2p.cli_args.contains(&"9.9.9.9".to_string()));
+        assert!(t2p.cli_args.contains(&"1.1.1.1".to_string()));
+    }
+
+    #[test]
+    fn singbox_ipv4_only_and_active_only_pool_bypass() {
+        let active = parser::parse_uri(
+            "trojan://pw1@active.example.com:443?security=tls&sni=active.example.com#Active",
+            None,
+        )
+        .unwrap();
+        let peer = parser::parse_uri(
+            "trojan://pw2@198.51.100.77:443?security=tls&sni=peer.example.com#Peer",
+            None,
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.transport_mode = TransportMode::TunProxy;
+        settings.tunnel.preferred_ip_type = "ipv4".into();
+        let (preview, _) = singbox::generate_with_pool_and_opts(
+            &active,
+            &[active.clone(), peer],
+            &settings,
+            None,
+            "sec",
+            &CoreGenOptions::default(),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+        assert_eq!(v["dns"]["strategy"], "ipv4_only");
+        let rules = v["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules
+                .iter()
+                .any(|r| r["ip_cidr"] == serde_json::json!(["::/0"]) && r["action"] == "reject"),
+            "expected ::/0 reject rule when preferred_ip_type=ipv4"
+        );
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r["ip_cidr"] == serde_json::json!(["198.51.100.77/32"])),
+            "inactive pool member IP must not be bypassed directly"
+        );
+        if singbox_bin().is_file() {
+            assert_singbox_valid(&preview.primary_config);
+        }
     }
 }

@@ -27,7 +27,7 @@
 
 ## 2. Dedicated Routing Tab (`src/components/RoutingView.tsx`)
 Prism ships a dedicated top-level **Routing** tab inspired by Happ's multi-level routing workflow:
-1. **Profiles Overview:** User-Agent selector (`Chrome (Windows)`, `Safari (macOS)`, `Safari (iOS)`, `Firefox (Windows)`, `Chrome (Android)`, `Default`, `Happ`, `INCY`, `Custom`), profiles grouped by Subscription + `Server List`, radio activation (auto-reconnects active VPN), and `...` menu (`Add Routing Profile`, `Import Profile from Clipboard`, `Import from Link / JSON`).
+1. **Profiles Overview:** User-Agent selector (`Default (Prism)`, `Happ`, `INCY`, `Custom`), profiles grouped by Subscription + `Server List`, radio activation (auto-reconnects active VPN), and `...` menu (`Add Routing Profile`, `Import Profile from Clipboard`, `Import from Link / JSON`).
 2. **Profile Editor:** Visual editor (default) + Raw JSON mode toggle. Includes Title (`0/127`), `geoip`/`geosite` URL & live downloader (`download_geo_asset` preserving sibling `.dat` files in `data_dir/cores/`), `Domain settings` (`Enable fake DNS`, `Domain strategy`), `Remote DNS`, `Domestic DNS`, `DNS Hosts` key-value editor, `happ://routing/add/<b64>` export, and Delete configuration.
 3. **Edit rules:** `Global proxy` toggle, `Rule order` selector (all 6 permutations), and drill-down into `Proxy`, `Direct`, and `Block`.
 4. **Bucket Editor:** Prefixed domain input (`domain:`, `full:`, `keyword:`, `regexp:`, `geosite:`, plain), bulk comma/newline paste, IP/CIDR input, quick preset chips, filterable removable chip lists.

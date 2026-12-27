@@ -1,3 +1,5 @@
+export type LooseString<T extends string> = T | (string & {});
+
 export type ProtocolKind = "vless" | "hysteria2" | "trojan" | "wireguard" | "amneziawg";
 export type TransportMode = "tun_proxy" | "proxy_only" | "tun_only";
 export type CoreBackend = "sing-box" | "xray" | "tun2proxy";
@@ -9,6 +11,25 @@ export type InboundAuthMode = "auto" | "none" | "custom";
 export type PingType = "proxy_get" | "proxy_head" | "tcp" | "icmp";
 export type ProxyPingMode = "default" | "double" | "keepalive";
 export type PingDisplayMode = "time" | "icon";
+export type KillSwitchMode = "off" | "session" | "always_on";
+
+export interface KillSwitchSettings {
+  mode: KillSwitchMode;
+  allow_lan: boolean;
+  allow_ipv6_link_local: boolean;
+  persist_on_reboot: boolean;
+}
+
+export interface KillSwitchStatus {
+  mode: KillSwitchMode;
+  armed: boolean;
+  armed_mode: KillSwitchMode | null;
+  blocking_traffic: boolean;
+  recovered_from_crash: boolean;
+  has_privilege: boolean;
+  backend_name: string;
+  error: string | null;
+}
 
 export interface TlsConfig {
   security: string;
@@ -31,6 +52,21 @@ export interface TransportConfig {
   extra: string | null;
   early_data: number | null;
   header_type: string | null;
+}
+
+export interface AmneziaWgParams {
+  jc: number | null;
+  jmin: number | null;
+  jmax: number | null;
+  s1: number | null;
+  s2: number | null;
+  s3: number | null;
+  s4: number | null;
+  h1: string | null;
+  h2: string | null;
+  h3: string | null;
+  h4: string | null;
+  extra: Record<string, string>;
 }
 
 export type ProtocolConfig =
@@ -60,7 +96,7 @@ export type ProtocolConfig =
       dns: string[];
       allowed_ips: string[];
       keepalive: number | null;
-      awg: Record<string, unknown> | null;
+      awg: AmneziaWgParams | null;
     };
 
 export interface ServerNode {
@@ -119,7 +155,7 @@ export interface RoutingProfile {
   id: string;
   source: RoutingSource;
   Name: string;
-  GlobalProxy: string | boolean;
+  GlobalProxy: "true" | "false" | boolean;
   RouteOrder: string[];
   DomainStrategy: string;
   RemoteDNSType: string;
@@ -130,7 +166,7 @@ export interface RoutingProfile {
   DomesticDNSIP: string;
   Geoipurl: string;
   Geositeurl: string;
-  EnableFakeDNS?: boolean | string;
+  EnableFakeDNS?: "true" | "false" | boolean;
   geoip_updated_at?: number | null;
   geosite_updated_at?: number | null;
   DnsHosts: Record<string, string>;
@@ -149,9 +185,9 @@ export interface PerAppConfig {
 }
 
 export interface InterfaceSettings {
-  language: "en" | "ru" | string;
-  theme: "material3" | "liquid-fluid" | string;
-  theme_mode: "dark" | "light" | string;
+  language: LooseString<"en" | "ru">;
+  theme: LooseString<"material3" | "liquid-fluid">;
+  theme_mode: LooseString<"dark" | "light">;
   accent_color: string;
   fluid_accent_color: string;
   ui_scale: number;
@@ -175,6 +211,7 @@ export interface HttpInboundSettings {
 
 export type NoiseType = "rand" | "str" | "base64" | "hex";
 export type QuicMuxHandling = "reject" | "allow" | "skip";
+export type UserAgentPreset = "default" | "happ" | "incy" | "custom";
 
 export interface FragmentationSettings {
   packets: string;
@@ -184,7 +221,7 @@ export interface FragmentationSettings {
 }
 
 export interface NoiseSettings {
-  noise_type: NoiseType | string;
+  noise_type: LooseString<NoiseType>;
   packet: string;
   delay: string;
   reset: string;
@@ -193,11 +230,11 @@ export interface NoiseSettings {
 export interface MultiplexerSettings {
   concurrency: number;
   xudp_concurrency: number;
-  xudp_proxy_udp443: QuicMuxHandling | string;
+  xudp_proxy_udp443: LooseString<QuicMuxHandling>;
 }
 
 export interface TunnelSettings {
-  user_agent_preset: string;
+  user_agent_preset: LooseString<UserAgentPreset>;
   custom_user_agent: string;
   enable_fragmentation: boolean;
   fragmentation: FragmentationSettings;
@@ -209,6 +246,7 @@ export interface TunnelSettings {
   allow_lan: boolean;
   socks: SocksInboundSettings;
   http: HttpInboundSettings;
+  kill_switch: KillSwitchSettings;
 }
 
 export interface AdvancedSettings {
@@ -265,6 +303,35 @@ export interface AppSettings {
   ping: PingSettings;
 }
 
+export type TunnelSettingsDelta = Partial<
+  Omit<TunnelSettings, "kill_switch" | "socks" | "http" | "fragmentation" | "noises" | "mux">
+> & {
+  socks?: Partial<SocksInboundSettings>;
+  http?: Partial<HttpInboundSettings>;
+  fragmentation?: Partial<FragmentationSettings>;
+  noises?: Partial<NoiseSettings>;
+  mux?: Partial<MultiplexerSettings>;
+};
+
+export type SettingsDelta = Partial<
+  Omit<
+    AppSettings,
+    | "active_routing_id"
+    | "active_server_id"
+    | "interface"
+    | "tunnel"
+    | "advanced"
+    | "ping"
+    | "per_app"
+  >
+> & {
+  interface?: Partial<InterfaceSettings>;
+  tunnel?: TunnelSettingsDelta;
+  advanced?: Partial<AdvancedSettings>;
+  ping?: Partial<PingSettings>;
+  per_app?: Partial<PerAppConfig>;
+};
+
 export type SettingsPatch = Partial<Omit<AppSettings, "active_routing_id" | "active_server_id">>;
 
 export interface ConnectionInfo {
@@ -297,19 +364,23 @@ export interface LogEntry {
   message: string;
 }
 
+export interface IndexedLogEntry extends LogEntry {
+  seq: number;
+}
+
 export interface CoreBinaryInfo {
   backend: CoreBackend;
   available: boolean;
   path: string | null;
   version: string | null;
-  source: "custom" | "downloaded" | "bundled" | "system" | "missing" | string;
+  source: LooseString<"custom" | "downloaded" | "bundled" | "system" | "missing">;
   has_tun_privilege: boolean;
   privilege_hint: string;
 }
 
 export interface CoreDownloadProgress {
   backend: CoreBackend;
-  stage: "fetching_release" | "downloading" | "extracting" | "done" | "error" | string;
+  stage: LooseString<"fetching_release" | "downloading" | "extracting" | "done" | "error">;
   downloaded_bytes: number;
   total_bytes: number | null;
   percent: number | null;
@@ -374,6 +445,8 @@ export interface LinuxPrivilegeStatus {
   is_root: boolean;
   polkit_rule_installed: boolean;
   polkit_rule_path: string;
+  killswitch_helper_installed: boolean;
+  nft_available: boolean;
   all_cores_have_caps: boolean;
   cores_missing_caps: CoreBackend[];
   summary: string;
@@ -385,6 +458,7 @@ export interface AppStateSnapshot {
   routing_profiles: RoutingProfile[];
   settings: AppSettings;
   connection: ConnectionInfo;
+  kill_switch: KillSwitchStatus;
   cores: CoreBinaryInfo[];
   linux_privileges: LinuxPrivilegeStatus;
   device_identity: DeviceIdentityInfo;
@@ -428,7 +502,7 @@ export interface DnsResolverEntry {
 }
 
 export interface DnsLeakReport {
-  status: "safe" | "warning" | "leak" | "direct" | "unavailable" | string;
+  status: LooseString<"safe" | "warning" | "leak" | "direct" | "unavailable">;
   resolvers: DnsResolverEntry[];
   summary: string;
 }
@@ -437,7 +511,7 @@ export interface ServiceCheckItem {
   id: string;
   name: string;
   url: string;
-  status: "available" | "restricted" | "blocked" | string;
+  status: LooseString<"available" | "restricted" | "blocked">;
   latency_ms: number | null;
   http_status: number | null;
   detail: string | null;
@@ -445,7 +519,7 @@ export interface ServiceCheckItem {
 
 export interface NetworkDiagnosticsReport {
   checked_at: number;
-  route_kind: "http_proxy" | "socks5_proxy" | "tun" | "direct" | string;
+  route_kind: LooseString<"http_proxy" | "socks5_proxy" | "tun" | "direct">;
   route_detail: string;
   vpn_connected: boolean;
   ip_geo: IpGeoInfo;
@@ -453,11 +527,14 @@ export interface NetworkDiagnosticsReport {
   services: ServiceCheckItem[];
 }
 
+export type WebRtcDetailCode = "unsupported" | "vpn_disconnected" | "no_exit_ip";
+
 export interface WebRtcLeakResult {
   status: "protected" | "local_only" | "leak" | "unavailable";
   publicIps: string[];
   localIps: string[];
   detail?: string;
+  detailCode?: WebRtcDetailCode;
 }
 
 export type SettingsSection =

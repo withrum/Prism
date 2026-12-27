@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { CheckCircle2, Copy, Download, Info, RefreshCw, Shield, ShieldAlert } from "lucide-react";
 import { useI18n } from "../i18n";
+import { copyTextSafe } from "../lib/clipboard";
+import { formatCoreSource } from "../lib/errors";
 import { maskSensitive } from "../lib/format";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
@@ -24,27 +25,42 @@ export function AboutView() {
   const privacy = usePrismStore((s) => s.snapshot?.settings.privacy_mode ?? false);
   const [info, setInfo] = useState<SystemAboutInfo | null>(null);
   const [loading, setLoading] = useState(true);
+  const mountedRef = useRef(true);
+  const reqIdRef = useRef(0);
   const { t } = useI18n();
 
   const load = async () => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     try {
-      setInfo(await api.getAboutInfo());
+      const data = await api.getAboutInfo();
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        setInfo(data);
+      }
     } catch (e) {
-      pushToast("error", String(e));
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        pushToast("error", String(e));
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && reqId === reqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   const copyHwid = async () => {
     if (!info) return;
-    await writeText(info.hwid);
-    pushToast("success", t.about.hwidCopied);
+    const res = await copyTextSafe(info.hwid);
+    if (res.ok) pushToast("success", t.about.hwidCopied);
+    else pushToast("error", t.errors.clipboardWriteFailed);
   };
 
   return (
@@ -63,8 +79,9 @@ export function AboutView() {
         </div>
         <button
           type="button"
+          disabled={loading}
           onClick={load}
-          className="btn-secondary hit-target inline-flex items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium"
+          className="btn-secondary hit-target inline-flex items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium disabled:opacity-60"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           {t.about.refresh}
@@ -126,8 +143,8 @@ export function AboutView() {
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-[0.8125rem] font-semibold text-ink">{core.backend}</span>
-                    <span className="rounded-tag bg-surface-subtle px-2 py-0.5 text-[0.6875rem] capitalize text-ink-2">
-                      {core.source}
+                    <span className="rounded-tag bg-surface-subtle px-2 py-0.5 text-[0.6875rem] text-ink-2">
+                      {formatCoreSource(core.source, t)}
                     </span>
                   </div>
                   <span className="selectable font-mono text-[0.6875rem] text-ink-3">

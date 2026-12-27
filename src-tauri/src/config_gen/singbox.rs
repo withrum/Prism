@@ -76,7 +76,25 @@ pub fn generate(
     routing: Option<&RoutingProfile>,
     api_secret: &str,
 ) -> Result<GeneratedConfigPreview, String> {
-    generate_with_pool(server, &[], settings, routing, api_secret).map(|(p, _)| p)
+    generate_with_pool_and_opts(
+        server,
+        &[],
+        settings,
+        routing,
+        api_secret,
+        &CoreGenOptions::default(),
+    )
+    .map(|(p, _)| p)
+}
+
+pub fn generate_with_opts(
+    server: &ServerNode,
+    settings: &AppSettings,
+    routing: Option<&RoutingProfile>,
+    api_secret: &str,
+    opts: &CoreGenOptions,
+) -> Result<GeneratedConfigPreview, String> {
+    generate_with_pool_and_opts(server, &[], settings, routing, api_secret, opts).map(|(p, _)| p)
 }
 
 pub fn is_valid_rule_set_tag(tag_suffix: &str) -> bool {
@@ -94,6 +112,24 @@ pub fn generate_with_pool(
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
     api_secret: &str,
+) -> Result<(GeneratedConfigPreview, HashMap<String, String>), String> {
+    generate_with_pool_and_opts(
+        server,
+        pool_servers,
+        settings,
+        routing,
+        api_secret,
+        &CoreGenOptions::default(),
+    )
+}
+
+pub fn generate_with_pool_and_opts(
+    server: &ServerNode,
+    pool_servers: &[ServerNode],
+    settings: &AppSettings,
+    routing: Option<&RoutingProfile>,
+    api_secret: &str,
+    opts: &CoreGenOptions,
 ) -> Result<(GeneratedConfigPreview, HashMap<String, String>), String> {
     let mut warnings = Vec::new();
     let mut rule_sets: Vec<Value> = Vec::new();
@@ -123,12 +159,8 @@ pub fn generate_with_pool(
     };
 
     // ── inbounds ──
-    let listen_addr = if settings.tunnel.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-    let socks_port = if settings.tunnel.socks.port >= 1024 {
-        settings.tunnel.socks.port
-    } else {
-        settings.mixed_port
-    };
+    let listen_addr = settings.effective_listen_addr();
+    let socks_port = settings.effective_socks_port();
     let mut inbounds: Vec<Value> = Vec::new();
     if settings.transport_mode.has_proxy() {
         let mut mixed = Map::new();
@@ -251,10 +283,10 @@ pub fn generate_with_pool(
             }
             if s.id == server.id {
                 active_tag = tag.clone();
+                record_server_addr(&s.address);
             }
             selector_tags.push(tag.clone());
             node_tags.insert(s.id.clone(), tag.clone());
-            record_server_addr(&s.address);
             append_server_outbound(s, &tag, settings, enable_frag, &mut temp_outbounds, &mut endpoints, &mut warnings);
         }
 
@@ -271,7 +303,13 @@ pub fn generate_with_pool(
         append_server_outbound(server, "proxy", settings, enable_frag, &mut outbounds, &mut endpoints, &mut warnings);
     }
     let custom_resolver = parse_server_resolver(&settings.advanced);
-    if settings.transport_mode.has_tun()
+    if opts.kill_switch_active {
+        for cached in &opts.cached_server_ips {
+            if is_ip(cached) && !is_private_or_loopback_ip(cached) {
+                server_ip_cidrs.insert(ip_cidr(cached));
+            }
+        }
+    } else if settings.transport_mode.has_tun()
         && settings.advanced.tun_enabled
         && settings.advanced.enable_server_resolving
         && custom_resolver.is_none()
@@ -284,7 +322,30 @@ pub fn generate_with_pool(
         }
     }
 
-    outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+    let mut direct_out = json!({ "type": "direct", "tag": "direct" });
+    if let Some(mark) = opts.linux_fwmark {
+        if let Value::Object(ref mut m) = direct_out {
+            m.insert("routing_mark".into(), json!(mark));
+        }
+    }
+    outbounds.push(direct_out);
+
+    // Stamp `routing_mark` on every real protocol outbound & endpoint (never on `selector`).
+    if let Some(mark) = opts.linux_fwmark {
+        for ob in &mut outbounds {
+            if let Value::Object(ref mut m) = ob {
+                let kind = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                if !matches!(kind, "selector" | "urltest" | "block" | "dns") {
+                    m.insert("routing_mark".into(), json!(mark));
+                }
+            }
+        }
+        for ep in &mut endpoints {
+            if let Value::Object(ref mut m) = ep {
+                m.insert("routing_mark".into(), json!(mark));
+            }
+        }
+    }
 
     // ── dns (sing-box 1.14 compliant: RemoteDNS, DomesticDNS, FakeIP, Hosts) ──
     let build_singbox_dns = |tag: &str,
@@ -420,12 +481,25 @@ pub fn generate_with_pool(
     };
 
     let remote_server = build_singbox_dns("remote", remote_type, remote_dom, remote_ip, Some("proxy"), false);
-    let local_server = build_singbox_dns("local", dom_type, dom_dom, dom_ip, None, true);
+    let mut local_server = build_singbox_dns("local", dom_type, dom_dom, dom_ip, None, true);
+    let mut bootstrap_is_local_type = local_server
+        .get("type")
+        .and_then(|t| t.as_str())
+        .map(|t| matches!(t, "local" | "udp"))
+        .unwrap_or(true);
+    if let Some(mark) = opts.linux_fwmark {
+        if !bootstrap_is_local_type {
+            if let Value::Object(ref mut m) = local_server {
+                m.insert("routing_mark".into(), json!(mark));
+            }
+        }
+    }
 
     let mut dns_servers = vec![remote_server, local_server];
     let mut default_resolver_tag = "local";
     let mut dns_rules: Vec<Value> = Vec::new();
     let mut custom_resolver_host: Option<String> = None;
+    let mut bootstrap_dns_tag: Option<String> = None;
     if let Some(ref spec) = custom_resolver {
         let mut sr = Map::new();
         sr.insert("tag".into(), json!("server_resolver"));
@@ -471,13 +545,87 @@ pub fn generate_with_pool(
             }
             (None, None) => {}
         }
+        if let Some(mark) = opts.linux_fwmark {
+            sr.insert("routing_mark".into(), json!(mark));
+        }
         dns_servers.push(Value::Object(sr));
         default_resolver_tag = "server_resolver";
+        bootstrap_dns_tag = Some("server_resolver".to_string());
+    } else if opts.kill_switch_active {
+        // Under Kill Switch, NEVER use `type: "local"` (OS stub resolver) to resolve VPN server domains.
+        // When paired with tun2proxy and no cached IP exists, align bootstrap DoH with 1.1.1.1 so
+        // paired proxy resolution and `tun2proxy --bypass` agree on CDN/GeoDNS IPs.
+        let plan = if opts.for_tun2proxy_paired && opts.cached_server_ips.is_empty() {
+            BootstrapDnsPlan {
+                scheme: "https".into(),
+                ip: "1.1.1.1".parse().ok(),
+                domain: None,
+                port: None,
+                path: Some("/dns-query".into()),
+            }
+        } else {
+            resolve_bootstrap_dns_for_killswitch(&settings.advanced, &opts.bootstrap_dns_ips)
+        };
+        let mut bs = Map::new();
+        bs.insert("tag".into(), json!("bootstrap"));
+        bs.insert("type".into(), json!(plan.scheme));
+        if let Some(ip) = plan.ip {
+            let ip_str = ip.to_string();
+            bs.insert("server".into(), json!(ip_str));
+            if let Some(p) = plan.port {
+                bs.insert("server_port".into(), json!(p));
+            }
+            if matches!(plan.scheme.as_str(), "https" | "h3") {
+                bs.insert(
+                    "path".into(),
+                    json!(plan.path.as_deref().unwrap_or("/dns-query")),
+                );
+            }
+            if let Some(ref dom) = plan.domain {
+                bs.insert("tls".into(), json!({ "enabled": true, "server_name": dom }));
+            }
+            if opts.for_tun2proxy_paired && !is_private_or_loopback_ip(&ip_str) {
+                server_ip_cidrs.insert(ip_cidr(&ip_str));
+            }
+        } else if let Some(ref dom) = plan.domain {
+            bs.insert("server".into(), json!(dom));
+            if matches!(plan.scheme.as_str(), "https" | "h3") {
+                bs.insert(
+                    "path".into(),
+                    json!(plan.path.as_deref().unwrap_or("/dns-query")),
+                );
+            }
+        }
+        if let Some(mark) = opts.linux_fwmark {
+            bs.insert("routing_mark".into(), json!(mark));
+        }
+        dns_servers.push(Value::Object(bs));
+        default_resolver_tag = "bootstrap";
+        bootstrap_dns_tag = Some("bootstrap".to_string());
+        bootstrap_is_local_type = false;
     }
+
+    // In tun2proxy paired mode under Kill Switch, allow direct access to DoH bootstrap IP (1.1.1.1)
+    // so Prism can resolve VPN hostnames through the paired SOCKS5 proxy before spawning tun2proxy.
+    if opts.kill_switch_active && opts.for_tun2proxy_paired {
+        let plan = resolve_bootstrap_dns_for_killswitch(&settings.advanced, &opts.bootstrap_dns_ips);
+        if let Some(ip_str) = plan.primary_ip() {
+            if !is_private_or_loopback_ip(&ip_str) {
+                server_ip_cidrs.insert(ip_cidr(&ip_str));
+            }
+        }
+        // Also ensure fallback 1.1.1.1 is reachable directly for DoH-over-SOCKS5 bootstrap.
+        server_ip_cidrs.insert("1.1.1.1/32".to_string());
+    }
+
     if let Some(ref rh) = custom_resolver_host {
         dns_rules.push(json!({
             "domain": [rh],
-            "server": "local"
+            "server": if opts.kill_switch_active && !bootstrap_is_local_type {
+                "bootstrap"
+            } else {
+                "local"
+            }
         }));
     }
     let vpn_domains: Vec<&String> = server_domains
@@ -490,6 +638,23 @@ pub fn generate_with_pool(
             "server": default_resolver_tag
         }));
     }
+    let _ = bootstrap_dns_tag;
+    let domestic_dns_target = if opts.kill_switch_active
+        && dns_servers
+            .iter()
+            .find(|s| s.get("tag").and_then(|t| t.as_str()) == Some("local"))
+            .and_then(|s| s.get("type").and_then(|t| t.as_str()))
+            .map(|t| matches!(t, "local" | "udp"))
+            .unwrap_or(true)
+    {
+        warnings.push(
+            "Kill Switch active: Domestic plain/local DNS routed via `remote` tunnel DNS to prevent leaks."
+                .into(),
+        );
+        "remote"
+    } else {
+        "local"
+    };
     if let Some(r) = routing {
         if !r.dns_hosts.is_empty() {
             let mut predefined = Map::new();
@@ -531,19 +696,19 @@ pub fn generate_with_pool(
             }
         }
         if !d_domains.is_empty() {
-            dns_rules.push(json!({ "domain": d_domains, "server": "local" }));
+            dns_rules.push(json!({ "domain": d_domains, "server": domestic_dns_target }));
         }
         if !d_suffixes.is_empty() {
-            dns_rules.push(json!({ "domain_suffix": d_suffixes, "server": "local" }));
+            dns_rules.push(json!({ "domain_suffix": d_suffixes, "server": domestic_dns_target }));
         }
         if !direct_cs.keywords.is_empty() {
-            dns_rules.push(json!({ "domain_keyword": direct_cs.keywords, "server": "local" }));
+            dns_rules.push(json!({ "domain_keyword": direct_cs.keywords, "server": domestic_dns_target }));
         }
         if !direct_cs.regexes.is_empty() {
-            dns_rules.push(json!({ "domain_regex": direct_cs.regexes, "server": "local" }));
+            dns_rules.push(json!({ "domain_regex": direct_cs.regexes, "server": domestic_dns_target }));
         }
         if !d_rs_tags.is_empty() {
-            dns_rules.push(json!({ "rule_set": d_rs_tags, "server": "local" }));
+            dns_rules.push(json!({ "rule_set": d_rs_tags, "server": domestic_dns_target }));
         }
     }
     if fake_dns_enabled {
@@ -564,10 +729,13 @@ pub fn generate_with_pool(
     if settings.advanced.packet_sniffing {
         rules.push(json!({ "action": "sniff" }));
     }
-    if settings.advanced.enable_dns_for_tun {
+    if settings.advanced.enable_dns_for_tun || opts.kill_switch_active {
         rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
     }
-    if settings.advanced.bypass_local_addresses {
+    let ks_blocks_lan = opts.kill_switch_active && !settings.tunnel.kill_switch.allow_lan;
+    if ks_blocks_lan {
+        rules.push(json!({ "ip_is_private": true, "action": "reject" }));
+    } else if settings.advanced.bypass_local_addresses {
         rules.push(json!({ "ip_is_private": true, "outbound": "direct" }));
     }
 
@@ -590,6 +758,9 @@ pub fn generate_with_pool(
     if !server_domains.is_empty() {
         let domains: Vec<&String> = server_domains.iter().collect();
         rules.push(json!({ "domain": domains, "outbound": "direct" }));
+    }
+    if settings.tunnel.preferred_ip_type == "ipv4" {
+        rules.push(json!({ "ip_cidr": ["::/0"], "action": "reject" }));
     }
 
     let mut final_outbound = routing.map(|r| if r.global_proxy { "proxy" } else { "direct" }).unwrap_or("proxy");
@@ -682,7 +853,7 @@ pub fn generate_with_pool(
                 m.insert("rule_set".into(), json!(rs_tags));
                 emit(m);
             }
-            if ci.private {
+            if ci.private && !(ks_blocks_lan && !is_block && outbound == "direct") {
                 let mut m = Map::new();
                 m.insert("ip_is_private".into(), json!(true));
                 emit(m);
@@ -698,6 +869,9 @@ pub fn generate_with_pool(
     let mut route = Map::new();
     route.insert("auto_detect_interface".into(), json!(true));
     route.insert("default_domain_resolver".into(), json!(default_resolver_tag));
+    if let Some(mark) = opts.linux_fwmark {
+        route.insert("default_mark".into(), json!(mark));
+    }
     if !rule_sets.is_empty() {
         route.insert("rule_set".into(), json!(rule_sets));
     }
@@ -717,17 +891,22 @@ pub fn generate_with_pool(
         }
     }
 
+    let dns_final = if settings.advanced.use_local_dns && !opts.kill_switch_active {
+        "local"
+    } else {
+        "remote"
+    };
     let mut dns_obj = Map::new();
     dns_obj.insert("servers".into(), json!(dns_servers));
     dns_obj.insert("rules".into(), json!(dns_rules));
-    dns_obj.insert("final".into(), json!(if settings.advanced.use_local_dns { "local" } else { "remote" }));
+    dns_obj.insert("final".into(), json!(dns_final));
     if fake_dns_enabled {
         dns_obj.insert("independent_cache".into(), json!(true));
     }
     if settings.tunnel.preferred_ip_type == "ipv6" {
         dns_obj.insert("strategy".into(), json!("prefer_ipv6"));
     } else if settings.tunnel.preferred_ip_type == "ipv4" {
-        dns_obj.insert("strategy".into(), json!("prefer_ipv4"));
+        dns_obj.insert("strategy".into(), json!("ipv4_only"));
     }
 
     let mut root = Map::new();

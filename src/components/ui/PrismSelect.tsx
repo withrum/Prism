@@ -166,6 +166,7 @@ export function PrismSelect<T extends string = string>({
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined}
         onClick={() => !disabled && setOpen((v) => !v)}
         onKeyDown={(e) => {
           if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -230,6 +231,7 @@ export function PrismSelect<T extends string = string>({
                   return (
                     <button
                       key={opt.value}
+                      id={`${listboxId}-opt-${idx}`}
                       type="button"
                       role="option"
                       data-opt-idx={idx}

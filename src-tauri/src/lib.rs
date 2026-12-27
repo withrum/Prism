@@ -4,6 +4,7 @@ pub mod core_manager;
 pub mod cores;
 pub mod diagnostics;
 pub mod hwid;
+pub mod killswitch;
 pub mod models;
 pub mod parser;
 pub mod pinger;
@@ -14,7 +15,6 @@ pub mod subscription;
 pub mod tray;
 
 use commands::AppState;
-use models::ConnectionStatus;
 use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -25,8 +25,8 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("prism-vpn"));
-            let _ = storage::ensure_private_dir(&data_dir);
+                .unwrap_or_else(|_| storage::resolve_default_data_dir());
+            storage::ensure_private_dir(&data_dir)?;
 
             core_manager::cleanup_orphaned_processes(&data_dir);
 
@@ -48,16 +48,17 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle().clone();
-                let is_connected = tauri::async_runtime::block_on(async {
-                    let st = app.state::<AppState>();
-                    let rt = st.runtime.lock().await;
-                    matches!(rt.connection.status, ConnectionStatus::Connected | ConnectionStatus::Connecting)
-                });
-                if is_connected {
-                    api.prevent_close();
+                let st = app.state::<AppState>();
+                let should_hide = st
+                    .should_hide_on_close
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                api.prevent_close();
+                if should_hide {
                     let _ = window.hide();
-                } else {
-                    tauri::async_runtime::block_on(commands::disconnect_internal(&app));
+                } else if !st.quitting.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    tauri::async_runtime::spawn(async move {
+                        commands::quit_internal(&app).await;
+                    });
                 }
             }
         })
@@ -87,6 +88,7 @@ pub fn run() {
             commands::validate_routing_json,
             commands::discover_installed_apps,
             commands::preview_core_config,
+            commands::get_server_raw_config,
             commands::detect_cores,
             commands::download_core,
             commands::grant_tun_privilege,
@@ -104,6 +106,9 @@ pub fn run() {
             commands::clear_core_logs,
             commands::run_network_diagnostics,
             commands::check_service_availability,
+            commands::set_kill_switch_settings,
+            commands::disable_kill_switch,
+            commands::relaunch_as_admin,
             commands::quit_app,
         ])
         .run(tauri::generate_context!())
