@@ -6,19 +6,17 @@
 Prism ships **exactly 2 cohesive theme families**, each in **Dark** and **Light** mode (`data-theme` × `data-mode`):
 
 1. **`material3` — Material 3 Expressive (`Dark` & `Light`, DEFAULT)**
-   - Playful, tactile, expressive geometry built on **tonal surface layering** (no frosted window blur needed), bold display typography, grouped containers, **parametric morphable shapes**, and **spring physics**.
-   - Driven by an independent **Color Seed Picker** (`src/theme/material3.ts`: `accent_color` persisted in `state.json` + `localStorage["prism.theme.m3Accent"]`) using perceptual **OKLCH** tonal generation with automated **WCAG AA (`>= 4.5:1`)** contrast enforcement, writing strictly to **`--m3-*`** CSS variables mapped only under `html[data-theme="material3"]`.
-   - Light mode uses a denser tinted canvas so elevated cards and crisp white rows/inputs (`#ffffff`) clearly stand out with stronger borders and high-contrast secondary/tertiary text.
-   - Expressive default window base: clean solid/near-solid `--surface` (`1.0` opacity so it feels crisp and intentional like a native M3 Expressive desktop app).
+   - Playful, tactile, expressive geometry built on **strictly monotonic tonal surface layering** (no frosted blur, no 1px border soup, no Slate shadows), M3 typography hierarchy (`.m3-headline-small`, `.m3-title-*`, `.m3-body-*`, `.m3-label-*`), borderless tonal cards & badges, **parametric morphable shapes**, **M3 State Layers (`color-mix()`)**, and **spring physics**.
+   - Driven by an independent **Color Seed Picker** (`src/theme/material3.ts`: `accent_color` persisted in `state.json` + `localStorage["prism.theme.m3Accent"]`) using perceptual **OKLCH** tonal generation aligned to M3 HCT tones (`surface-container-lowest/low/default/high/highest`, `inverse-surface/on-surface/primary`, `surface-dim/bright`, solid `outline/outline-variant`) with automated **WCAG AA (`>= 4.5:1`)** contrast enforcement across all presets, writing strictly to **`--m3-*`** CSS variables mapped only under `html[data-theme="material3"]`.
+   - M3 Large Screen shell: `TitleBar` and `Sidebar` share a seamless tonal chrome surface (`--chrome-bg`, zero 1px dividers) framing `<main>` (`.prism-main-sheet`, `--surface` with `28px` top-left corner). Sidebar collapse toggle sits in `TitleBar`; `+ Add` is a `rounded-2xl` M3 Extended FAB (`.btn-fab-primary`) distinct from `rounded-full` nav destinations.
 
 2. **`liquid-fluid` — Liquid Fluid (`Dark` & `Light`)**
-   - Organic, silky ambient aesthetic powered by GPU-only drifting mesh/aurora gradient blobs (`transform` / `opacity` keyframes only, paused under `prefers-reduced-motion`, disabled when `Solid Fallback` is on) behind smooth translucent dark/light frosted surfaces (both modes apply `backdrop-filter: blur(14px)` on `.content-card`).
-   - Driven by its own independent **Liquid Fluid Accent Picker** (`src/theme/liquidFluid.ts`: `fluid_accent_color` persisted in `state.json` + `localStorage["prism.theme.fluidAccent"]`) using OKLCH + contrast helpers writing strictly to **`--fluid-*`** CSS variables mapped only under `html[data-theme="liquid-fluid"]` (with safety aliases so no shared control can ever read `--m3-*`).
-   - **Dark:** Deep obsidian/midnight base with softly drifting aurora currents tinted by `fluid_accent_color`.
-   - **Light:** Denser pastel gradient mesh backdrop (`84%`–`86%` lightness) with higher-opacity aurora blobs, subtle frosted card blur (`14px`), crisp cool borders, soft elevation shadows, and sharp dark slate text (`#0b1324` / `#2b3952` / `#475569`).
-   - *Settings → Interface* smoothly slides between the Material 3 Expressive and Liquid Fluid accent palettes (with independent custom HEX inputs).
-   - Smooth capsule geometry, subtle luminous border sheen, and a soft morphing aura around the active Connect button.
-   - Content cards (logs, JSON editors, server rows, settings rows) stay high-contrast (`0.84`–`0.94` opacity) so background currents never hurt legibility.
+   - Organic, silky ambient aesthetic powered by GPU-only multi-stop Gaussian mesh/aurora gradient blobs (`transform` / `opacity` keyframes only, zero `filter: blur`, paused when hidden/unfocused or under `prefers-reduced-motion`, disabled when `Solid Fallback` is on) behind translucent frosted surfaces (`backdrop-filter: blur(18px) saturate(155%)` on `.content-card`, floating frosted glass `Sidebar` island aligned with `<main>`, and unified frosted top-level canvas controls).
+   - Driven by its own independent **Liquid Fluid Accent Picker** (`src/theme/liquidFluid.ts`: `fluid_accent_color` persisted in `state.json` + `localStorage["prism.theme.fluidAccent"]`) using OKLCH + WCAG AA contrast helpers writing strictly to **`--fluid-*`** CSS variables mapped only under `html[data-theme="liquid-fluid"]` (splitting contrast-enforced text `--fluid-accent` from vibrant graphic `--fluid-accent-vivid`, hue-harmonized dark obsidian neutrals, cool-slate monochrome handling, and dedicated `--fluid-accent-2-border` / `--fluid-accent-2-on-soft`).
+   - **Dark:** Hue-harmonized deep obsidian glass (`0.68` opacity cards with vertical light sheen, top specular rim, and elevation shadow) letting aurora currents breathe smoothly underneath while preserving `>= 6.3:1` tertiary contrast.
+   - **Light:** Pastel gradient mesh backdrop with frosted white glass cards (`0.72` opacity), whisper-soft glass borders (`0.11`), crisp white top specular highlights, atmospheric elevation shadows, and sharp dark slate text (`#0b1324` / `#2b3952` / `#475569`).
+   - Concentric corner scale (`22px` sheet → `18px` cards/panels/floating sidebar → `12px` inner rows/inputs/callouts → `9999px` capsules), optical multi-layer glass Connect Orb (distinct neutral glass `idle` vs awakened emerald `connected`, spinning orbital arc on `connecting`, zero M3 cookie shapes), sleek ring `<ExpressiveLoader />`, glass squircle `<ExpressiveShapeBadge />`, spring `<PrismSwitch />`, liquid glass `<M3Slider />`, unified segmented glass capsule tracks (`.m3-connected-group`), and calm `.callout-info` subscription announcements.
+   - *Settings → Interface* smoothly slides between Material 3 3-tone swatches and Liquid Fluid 3-hue aurora orb swatches (with independent custom HEX inputs).
 
 ## 2. Material 3 Expressive Shape System (`src/components/ui/ExpressiveShape.tsx`)
 Never fake M3 Expressive with plain `rounded-xl` boxes everywhere. Prism uses a **single deterministic parametric SVG shape library** normalized to `viewBox="0 0 100 100"` centered at `(50, 50)`:
@@ -42,12 +40,13 @@ Shapes (`ShapeName`):
 
 ### Usage Map
 - **Connect Hero Button (`ConnectHeroButton.tsx`):**
-  - `idle`: `cookie9` (`material3`) / `circle` (`liquid-fluid`)
+  - Pure **Filled Expressive Shape** in `material3` (zero heavy outer stroke; `--primary`/`--on-primary` when server ready, muted `--surface-container-highest` when no server selected, `--warning-container` when connecting, `--success`/`--on-success` when connected, `--error`/`--on-error` on error), with 8% hover State Layer and exact SVG `d`-path keyboard `:focus-visible` ring.
+  - `idle`: `cookie9` (`material3`) / `circle` (`liquid-fluid`); empty no-server idle: `squircle` (`material3`)
   - `hover`: morphs gently toward `cookie12` (`material3`) / `squircle` (`liquid-fluid`) + `scale(1.04)`
   - `pressed`: `scale(0.94)` with `spatialFast` spring
   - `connecting`: slow continuous rotation morphing `cookie9` ↔ `cookie12` (`material3`) / `circle` ↔ `cookie12` (`liquid-fluid`)
-  - `connected`: settles into `squircle` (hover `clover4`) in `material3` / `circle` in `liquid-fluid`, with calm breathing halo matching the **exact same `d` path**
-  - `error`: brief horizontal shake + error container tint + `cookie6`
+  - `connected`: settles into calmly rotating `cookie12` (`Soft Burst`, `18s` GPU CSS spin, hover morphs to `sunny`) in `material3` / `circle` in `liquid-fluid`, with a calm counter-rotating (`26s`) breathing halo matching the **exact same `d` path**
+  - `error`: brief horizontal shake + `--error` fill + `cookie6`
 - **Loading / Refreshing Indicator (`<ExpressiveLoader />`):** morphs through `cookie4` → `cookie9` → `clover4` → `circle` while rotating slowly (subscription fetch, core download, Ping All).
 - **Wavy Progress / Traffic Indicator (`<WavyProgress />`):** SVG sine-wave track in `material3`; sleek capsule bar in `liquid-fluid`.
 - **Sidebar Active Indicator & Icon Badges:** tonal pill in `material3`, luminous capsule in `liquid-fluid`; subtle `cookie9`/`squircle` badges behind About logo, Settings category icons, and empty-state hero icon.
@@ -76,9 +75,15 @@ Motion splits into **Spatial** (position, size, scale, rotation, shape morph) an
 
 ## 5. Grouped Containers & Connected Controls (M3 Expressive Lists)
 - **Segmented List Grouping (`.m3-group-list` / `.m3-group-item`):**
+  - Declared inside `@layer components` with CSS-variable-driven radii so responsive variants (`md:m3-group-item-selected`) work reliably.
   - Tight `3px` gap in `material3` (`6px` in `liquid-fluid`).
   - First item: top corners `20px`, bottom `6px`. Middle: `6px`. Last: top `6px`, bottom `20px`.
-  - Hover smoothly rounds corners to `16px`; selected row morphs to `20px` with tonal `--secondary-container` / `--on-secondary-container` fill.
+  - Hover preserves outer `20px` corners on first/last items while smoothly morphing inner corners `6px → 14px`; selected row morphs all corners to `20px` with tonal `--secondary-container` / `--on-secondary-container` fill and cascades ink tokens to children.
+- **Canonical M3 Button Roles & Switch / Snackbar / Dialog:**
+  - 5 emphasis levels with `color-mix()` State Layers (`8%` hover, `12%` pressed) and opaque M3 disabled (`12%` container / `38%` ink): `.btn-filled-primary` (`--primary`), `.btn-fab-primary` (`--primary-container`, `rounded-2xl`), `.btn-tonal-primary` (`--secondary-container`), `.btn-secondary` (Outlined, `--outline`), `.btn-text` (Text Button), `.btn-filled-error` (`--error`).
+  - `<PrismSwitch />` / `<PrismSwitchRow />` renders a spring-animated M3 Switch (`48×28px`, growing `14px → 20px` thumb with `<Check />`).
+  - `ToastOverlay` renders M3 Inverse Snackbars (`.m3-snackbar` using `--inverse-surface` / `--inverse-on-surface` / `--inverse-primary`).
+  - `ModalDialog` renders `28px` borderless tonal M3 Dialogs (`.m3-dialog`); `FloatingMenu` and `PrismSelect` use concentric `rounded-2xl` + `rounded-[0.625rem]` items.
 - **Connected Button Groups (`.m3-connected-group` / `.m3-connected-btn`):**
   - Tight `2px` inner gap, `6px` inner radii, `9999px` outer caps; active button morphs to a full pill (`9999px`) with tonal `--primary-container` fill.
 - **Right Control Panel (`ServersView`):** Clean tonal separation (`rounded-panel`: `28px` in `material3`, `24px` in `liquid-fluid`).
@@ -87,7 +92,7 @@ Motion splits into **Spatial** (position, size, scale, rotation, shape morph) an
 - **Tabular numerals (`tabular-nums`)** on connection timer, ping values (`44ms`), speed stats, download percentages, log timestamps, and traffic quotas.
 - **Logs & JSON editors:** Monospace stack, crisp contrast in both Dark and Light modes, zero animated background interference.
 - **Window & Floating Surfaces:** Frameless transparent window (`1080×720`, min `880×600`). `.prism-sidebar` and `.prism-surface-floating` use tonal surfaces in `material3` (no blur) and smooth translucent frosted layers in `liquid-fluid`.
-- **Solid Fallback:** Disables animated `.fluid-blob` backdrop and `backdrop-filter` blur in `liquid-fluid`, switching `--surface-card`, `--surface-row`, `--surface-pane`, `--sidebar-bg`, and `--floating-bg` to opaque solid tokens for low-GPU / X11 systems or `prefers-reduced-transparency`.
+- **Solid Fallback (`html[data-solid-fallback="true"]`):** Disables animated `.fluid-blob` backdrop, glass sheen gradients, and `backdrop-filter` blur across `.prism-sheet`, floating `Sidebar`, `.content-card`, top-level controls, portals (`ModalDialog`, `ConfirmDialog`, `FloatingMenu`, `PrismSelect`), and `ToastOverlay`, switching tokens to hue-harmonized opaque solid surfaces for low-GPU / X11 systems or `prefers-reduced-transparency`.
 - **Unified Buttons & Badges:** `.btn-tonal-primary` renders a borderless tonal `--primary-container` / `--on-primary-container` pill in `material3` and a crisp bordered glass capsule in `liquid-fluid`; `.btn-secondary` handles neutral secondary actions. `.badge-info` binds text to `--on-secondary-container` in `material3`.
 - **Custom Accessible Primitives:**
   - All dropdowns replace native `<select>` with portal-rendered `<PrismSelect />` (`role="combobox"` / `listbox`, arrow-key navigation, auto-flip, `z-[70]`).

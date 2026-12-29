@@ -213,10 +213,30 @@ export function ExpressiveShapeBadge({
   children: ReactNode;
 }) {
   const theme = useAppTheme();
-  const effectiveShape: ShapeName =
-    theme === "liquid-fluid" ? (shape === "cookie9" || shape === "clover4" ? "squircle" : "circle") : shape;
-  const effectiveStroke = stroke ?? (theme === "liquid-fluid" ? "var(--accent-border)" : undefined);
-  const effectiveStrokeWidth = strokeWidth > 0 ? strokeWidth : theme === "liquid-fluid" ? 1.6 : 0;
+
+  if (theme === "liquid-fluid") {
+    const isDefaultFill = fill === "var(--accent-soft)";
+    return (
+      <span
+        className={`relative inline-flex shrink-0 items-center justify-center rounded-[28%] ${className}`}
+        style={{
+          width: `${size / 16}rem`,
+          height: `${size / 16}rem`,
+          color,
+          background: isDefaultFill
+            ? "linear-gradient(145deg, var(--accent-soft), var(--accent-2-soft))"
+            : fill,
+          border: `1px solid ${stroke ?? "var(--accent-border)"}`,
+          boxShadow:
+            "inset 0 1px 0 0 rgba(255, 255, 255, 0.24), 0 6px 18px -6px color-mix(in srgb, var(--accent-vivid, var(--accent)) 32%, transparent)",
+        }}
+      >
+        <span className="pointer-events-none relative z-10 flex items-center justify-center">
+          {children}
+        </span>
+      </span>
+    );
+  }
 
   return (
     <span
@@ -224,10 +244,10 @@ export function ExpressiveShapeBadge({
       style={{ width: `${size / 16}rem`, height: `${size / 16}rem`, color }}
     >
       <ExpressiveShape
-        shape={effectiveShape}
+        shape={shape}
         fill={fill}
-        stroke={effectiveStroke}
-        strokeWidth={effectiveStrokeWidth}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
       <span className="pointer-events-none relative z-10 flex items-center justify-center">
@@ -274,15 +294,49 @@ export function ExpressiveLoader({
   className?: string;
 }) {
   const { t } = useI18n();
+  const theme = useAppTheme();
   const reduced = useReducedMotion();
   const tokens = useMotionTokens();
   const [step, setStep] = useState(() => loaderStep);
 
   useEffect(() => {
-    if (reduced) return;
+    if (reduced || theme === "liquid-fluid") return;
     setStep(loaderStep);
     return subscribeLoaderStep(setStep);
-  }, [reduced]);
+  }, [reduced, theme]);
+
+  if (theme === "liquid-fluid") {
+    return (
+      <span
+        role="status"
+        className={`inline-flex shrink-0 items-center justify-center ${className}`}
+        style={{ width: `${size / 16}rem`, height: `${size / 16}rem`, color }}
+        aria-label={ariaLabel ?? t.common.loading}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          aria-hidden="true"
+          className={`h-full w-full ${reduced ? "" : "fluid-spinner-spin"}`}
+        >
+          <circle
+            cx="12"
+            cy="12"
+            r="9"
+            stroke="currentColor"
+            strokeOpacity="0.22"
+            strokeWidth="2.5"
+          />
+          <path
+            d="M12 3a9 9 0 0 1 9 9"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      </span>
+    );
+  }
 
   const shape = reduced ? "cookie9" : LOADER_SEQUENCE[step];
 
@@ -368,6 +422,18 @@ export function WavyProgress({
   );
 
   if (theme === "liquid-fluid") {
+    const fluidTrack =
+      trackColor === "var(--surface-active)"
+        ? "var(--fluid-progress-track, var(--surface-subtle))"
+        : trackColor;
+    const isDefaultAccent = color === "var(--accent)";
+    const fillBg = isDefaultAccent
+      ? "linear-gradient(90deg, var(--accent-vivid, var(--accent)), var(--accent-2))"
+      : color;
+    const fillGlow = isDefaultAccent
+      ? "0 0 8px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent)"
+      : undefined;
+
     return (
       <div
         role="progressbar"
@@ -376,13 +442,13 @@ export function WavyProgress({
         aria-valuemax={100}
         aria-valuenow={indeterminate ? undefined : Math.round(clamped)}
         className={`relative h-1.5 w-full overflow-hidden rounded-full ${className}`}
-        style={{ backgroundColor: trackColor }}
+        style={{ backgroundColor: fluidTrack }}
       >
         {indeterminate ? (
           <motion.div
             aria-hidden="true"
             className="h-full w-2/5 rounded-full"
-            style={{ backgroundColor: color }}
+            style={{ background: fillBg, boxShadow: fillGlow }}
             animate={reduced ? undefined : { x: ["-100%", "260%"] }}
             transition={reduced ? undefined : { duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
           />
@@ -390,7 +456,12 @@ export function WavyProgress({
           <div
             aria-hidden="true"
             className="h-full rounded-full transition-all duration-300"
-            style={{ width: `${clamped}%`, backgroundColor: color }}
+            style={{
+              width: `${clamped}%`,
+              minWidth: clamped > 0 ? "0.375rem" : undefined,
+              background: fillBg,
+              boxShadow: clamped > 0 ? fillGlow : undefined,
+            }}
           />
         )}
       </div>

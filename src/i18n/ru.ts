@@ -159,6 +159,9 @@ export const ru: TranslationDict = {
       reset: { label: "Сброс", desc: "Сброс данных, настроек, TUN и перезапуск службы" },
     },
     iface: {
+      appearanceSection: "Оформление",
+      displaySection: "Экран и язык",
+      privacySection: "Приватность",
       themeTitle: "Тема оформления",
       themeHint: "Выберите визуальный стиль и светлый или тёмный режим.",
       themeMaterial3: "Material 3 Expressive",
@@ -173,6 +176,7 @@ export const ru: TranslationDict = {
       fluidAccentHint: "Задаёт оттенок стекла, свечение градиентного фона и активных элементов.",
       customColor: "Свой",
       language: "Язык",
+      languageHint: "Язык интерфейса окна и системного трея",
       uiScale: "Масштаб интерфейса",
       uiScaleHint: "Горячие клавиши: Ctrl + = / - / 0 или Ctrl + колесо",
       resetScale: "Сброс 100%",

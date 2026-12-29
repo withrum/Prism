@@ -51,21 +51,21 @@ export function ConfirmDialog({
           )}
         </span>
         <div className="min-w-0 flex-1">
-          <h3 id={titleId} className="text-[0.9375rem] font-semibold text-ink">
+          <h3 id={titleId} className="m3-title-medium text-ink">
             {title}
           </h3>
-          <p id={descId} className="mt-1 break-words text-[0.75rem] leading-relaxed text-ink-2">
+          <p id={descId} className="mt-1.5 break-words text-[0.8125rem] leading-relaxed text-ink-2">
             {description}
           </p>
         </div>
       </div>
 
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2 pt-1">
         <button
           type="button"
           data-autofocus
           onClick={onCancel}
-          className="btn-secondary h-10 rounded-full px-4 text-[0.75rem] font-medium"
+          className="btn-text h-10 rounded-full px-4 text-[0.8125rem] font-semibold"
         >
           {cancelLabel}
         </button>
@@ -73,8 +73,8 @@ export function ConfirmDialog({
           type="button"
           disabled={busy}
           onClick={() => void onConfirm()}
-          className={`inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold disabled:opacity-50 ${
-            danger ? "badge-error hover:opacity-90" : "btn-tonal-primary"
+          className={`inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold ${
+            danger ? "btn-filled-error" : "btn-filled-primary"
           }`}
         >
           {busy && <ExpressiveLoader size={14} />}

@@ -76,17 +76,17 @@ export function DiagnosticsView() {
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-[1.125rem] font-semibold text-ink">{d.title}</h1>
+            <h1 className="m3-headline-small text-ink">{d.title}</h1>
             {report && (
-              <span className={`${routeBadgeClass} rounded-full px-2.5 py-0.5 font-mono text-[0.6875rem] font-medium`}>
+              <span className={`${routeBadgeClass} rounded-full px-2.5 py-0.5 font-mono text-[0.75rem] font-medium`}>
                 {routeBadgeLabel}
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-[0.75rem] text-ink-2">
+          <p className="mt-1 text-[0.8125rem] text-ink-2">
             {d.subtitle}
             {report && (
-              <span className="ml-2 font-mono text-[0.6875rem] text-ink-3">
+              <span className="ml-2 font-mono text-[0.75rem] text-ink-3">
                 · {d.lastChecked} {formatTime(report.checked_at, lang)}
               </span>
             )}
@@ -97,7 +97,9 @@ export function DiagnosticsView() {
           type="button"
           disabled={isRunning}
           onClick={() => void runDiagnostics()}
-          className="btn-tonal-primary inline-flex h-10 shrink-0 items-center gap-2 rounded-full px-4 text-[0.8125rem] font-semibold disabled:opacity-60"
+          className={`${
+            report ? "btn-tonal-primary" : "btn-filled-primary"
+          } inline-flex h-10 shrink-0 items-center gap-2 rounded-full px-4 text-[0.8125rem] font-semibold`}
         >
           {isRunning ? (
             <>
@@ -120,16 +122,16 @@ export function DiagnosticsView() {
             <ShieldCheck className="h-6 w-6" strokeWidth={1.85} />
           </ExpressiveShapeBadge>
           <div className="max-w-md space-y-1">
-            <h2 className="text-[0.9375rem] font-semibold text-ink">{d.emptyTitle}</h2>
-            <p className="text-[0.75rem] text-ink-2">{d.emptyHint}</p>
+            <h2 className="m3-title-medium text-ink">{d.emptyTitle}</h2>
+            <p className="text-[0.8125rem] text-ink-2">{d.emptyHint}</p>
             {!isConnected && (
-              <p className="pt-1 text-[0.6875rem] text-[var(--sem-orange-fg)]">{d.vpnOffHint}</p>
+              <p className="pt-1 text-[0.75rem] text-[var(--sem-orange-fg)]">{d.vpnOffHint}</p>
             )}
           </div>
           <button
             type="button"
             onClick={() => void runDiagnostics()}
-            className="btn-tonal-primary mt-1 inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
+            className="btn-filled-primary mt-1 inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
           >
             <ShieldCheck className="h-4 w-4" strokeWidth={2} />
             <span>{d.runCheck}</span>
@@ -149,7 +151,7 @@ export function DiagnosticsView() {
       {report && (
         <>
           {!report.vpn_connected && (
-            <div className="flex items-center gap-2 rounded-card border border-[var(--sem-orange)]/30 bg-[var(--sem-orange-soft)] px-4 py-2.5 text-[0.75rem] text-[var(--sem-orange-fg)]">
+            <div className="badge-warn flex items-center gap-2.5 rounded-card px-4 py-3 text-[0.8125rem]">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               <span>{d.vpnOffHint}</span>
             </div>
@@ -162,17 +164,17 @@ export function DiagnosticsView() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Globe className="h-4 w-4 text-accent" strokeWidth={1.9} />
-                  <h2 className="text-[0.875rem] font-semibold text-ink">{d.ipCardTitle}</h2>
+                  <h2 className="m3-title-medium text-ink">{d.ipCardTitle}</h2>
                 </div>
                 {report.ip_geo.country_code && (
-                  <span className="badge-info rounded-full px-2.5 py-0.5 font-mono text-[0.6875rem] font-semibold">
+                  <span className="badge-info rounded-full px-2.5 py-0.5 font-mono text-[0.75rem] font-semibold">
                     {privacy ? "••" : sanitizeDisplayText(report.ip_geo.country_code.toUpperCase())}
                   </span>
                 )}
               </div>
 
               {report.ip_geo.error && !report.ip_geo.ipv4 && !report.ip_geo.ipv6 ? (
-                <p className="text-[0.75rem] text-[var(--sem-red-fg)]">
+                <p className="text-[0.8125rem] text-[var(--sem-red-fg)]">
                   {d.ipUnavailable}:{" "}
                   {privacy ? t.logs.privacyHiddenHint : sanitizeDisplayText(report.ip_geo.error)}
                 </p>
@@ -181,20 +183,20 @@ export function DiagnosticsView() {
                   {/* IPv4 */}
                   <div className="content-pane flex flex-col gap-1 px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[0.6875rem] text-ink-3">{d.ipv4}</span>
+                      <span className="text-[0.75rem] text-ink-3">{d.ipv4}</span>
                       {report.ip_geo.ipv4 && !privacy && (
                         <button
                           type="button"
                           onClick={() => void copyIp(report.ip_geo.ipv4!)}
                           title={d.copyIp}
                           aria-label={d.copyIp}
-                          className="rounded p-0.5 text-ink-3 transition-colors hover:bg-surface-hover hover:text-ink"
+                          className="flex h-8 w-8 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-surface-hover hover:text-ink"
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
-                    <span className="selectable truncate font-mono text-[0.8125rem] font-semibold text-ink">
+                    <span className="selectable truncate font-mono text-[0.875rem] font-semibold text-ink">
                       {report.ip_geo.ipv4
                         ? maskSensitive(report.ip_geo.ipv4, privacy)
                         : "—"}
@@ -204,14 +206,14 @@ export function DiagnosticsView() {
                   {/* IPv6 */}
                   <div className="content-pane flex flex-col gap-1 px-3 py-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[0.6875rem] text-ink-3">{d.ipv6}</span>
+                      <span className="text-[0.75rem] text-ink-3">{d.ipv6}</span>
                       {report.ip_geo.ipv6 && !privacy && (
                         <button
                           type="button"
                           onClick={() => void copyIp(report.ip_geo.ipv6!)}
                           title={d.copyIp}
                           aria-label={d.copyIp}
-                          className="rounded p-0.5 text-ink-3 transition-colors hover:bg-surface-hover hover:text-ink"
+                          className="flex h-8 w-8 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-surface-hover hover:text-ink"
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
@@ -260,7 +262,7 @@ export function DiagnosticsView() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <DnsStatusIcon status={report.dns_leak.status} />
-                  <h2 className="text-[0.875rem] font-semibold text-ink">{d.leakCardTitle}</h2>
+                  <h2 className="m3-title-medium text-ink">{d.leakCardTitle}</h2>
                 </div>
                 <DnsVerdictBadge status={report.dns_leak.status} />
               </div>
@@ -284,7 +286,7 @@ export function DiagnosticsView() {
                             {maskSensitive(r.ip, privacy)}
                           </span>
                           {r.country_code && (
-                            <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[0.625rem] text-ink-2">
+                            <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-2">
                               {privacy ? "••" : sanitizeDisplayText(r.country_code)}
                             </span>
                           )}
@@ -367,8 +369,8 @@ export function DiagnosticsView() {
           <section className="content-card flex flex-col gap-3.5 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <h2 className="text-[0.875rem] font-semibold text-ink">{d.servicesTitle}</h2>
-                <span className="badge-info rounded-full px-2 py-0.5 font-mono text-[0.6875rem] font-semibold tabular-nums">
+                <h2 className="m3-title-medium text-ink">{d.servicesTitle}</h2>
+                <span className="badge-info rounded-full px-2.5 py-0.5 font-mono text-[0.75rem] font-semibold tabular-nums">
                   {availableCount} / {report.services.length} {d.servicesCount}
                 </span>
               </div>
@@ -376,11 +378,13 @@ export function DiagnosticsView() {
                 type="button"
                 disabled={isRefreshingServices || isRunning}
                 onClick={() => void refreshServices()}
-                className="btn-secondary inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[0.75rem] font-medium disabled:opacity-60"
+                className="btn-secondary inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-medium"
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${isRefreshingServices ? "animate-spin" : ""}`}
-                />
+                {isRefreshingServices ? (
+                  <ExpressiveLoader size={14} />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
                 <span>{d.recheckServices}</span>
               </button>
             </div>
@@ -448,8 +452,8 @@ function ServiceCard({ item }: { item: ServiceCheckItem }) {
   return (
     <div className="content-pane flex flex-col gap-2 px-3.5 py-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[0.8125rem] font-semibold text-ink">{item.name}</span>
-        <span className={`${badgeClass} shrink-0 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold`}>
+        <span className="truncate text-[0.875rem] font-semibold text-ink">{item.name}</span>
+        <span className={`${badgeClass} shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold`}>
           {label}
         </span>
       </div>
@@ -493,7 +497,7 @@ function WebRtcBadge({ status }: { status: string }) {
   const d = t.stats.diagnostics;
   if (status === "protected") {
     return (
-      <span className="badge-ok inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+      <span className="badge-ok inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
         <CheckCircle2 className="h-3 w-3" />
         {d.webrtcProtected}
       </span>
@@ -501,7 +505,7 @@ function WebRtcBadge({ status }: { status: string }) {
   }
   if (status === "local_only") {
     return (
-      <span className="badge-info inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+      <span className="badge-info inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
         <AlertTriangle className="h-3 w-3" />
         {d.webrtcLocalOnly}
       </span>
@@ -509,14 +513,14 @@ function WebRtcBadge({ status }: { status: string }) {
   }
   if (status === "leak") {
     return (
-      <span className="badge-error inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+      <span className="badge-error inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
         <XCircle className="h-3 w-3" />
         {d.webrtcLeak}
       </span>
     );
   }
   return (
-    <span className="badge-warn rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+    <span className="badge-warn rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
       {d.webrtcUnavailable}
     </span>
   );

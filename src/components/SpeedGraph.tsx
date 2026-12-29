@@ -44,28 +44,28 @@ export function SpeedGraph() {
   return (
     <section className="content-card flex shrink-0 flex-wrap items-center gap-5 px-5 py-4">
       <div className="flex min-w-[9.5rem] shrink-0 flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-soft text-accent">
-            <ArrowDown className="h-3.5 w-3.5" strokeWidth={2} />
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--primary-container)] text-[var(--on-primary-container)]">
+            <ArrowDown className="h-4 w-4" strokeWidth={2} />
           </span>
           <div className="flex flex-col">
-            <span className="font-mono text-[0.8125rem] font-semibold tabular-nums text-ink">
+            <span className="font-mono text-[0.875rem] font-semibold tabular-nums text-ink">
               {formatSpeed(current.down_bps)}
             </span>
-            <span className="font-mono text-[0.6875rem] tabular-nums text-ink-3">
+            <span className="font-mono text-[0.75rem] tabular-nums text-ink-3">
               {formatBytes(current.total_down)}
             </span>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent-2-soft text-accent-2">
-            <ArrowUp className="h-3.5 w-3.5" strokeWidth={2} />
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--tertiary-container)] text-[var(--on-tertiary-container)]">
+            <ArrowUp className="h-4 w-4" strokeWidth={2} />
           </span>
           <div className="flex flex-col">
-            <span className="font-mono text-[0.8125rem] font-semibold tabular-nums text-ink">
+            <span className="font-mono text-[0.875rem] font-semibold tabular-nums text-ink">
               {formatSpeed(current.up_bps)}
             </span>
-            <span className="font-mono text-[0.6875rem] tabular-nums text-ink-3">
+            <span className="font-mono text-[0.75rem] tabular-nums text-ink-3">
               {formatBytes(current.total_up)}
             </span>
           </div>

@@ -215,42 +215,103 @@ export function getM3PreviewGradient(seedHex: string, isDark: boolean): string {
   return `linear-gradient(135deg, ${oklchToHex(0.92, baseC, h)}, ${oklchToRgba(0.76, accentC, h, 0.42)})`;
 }
 
+/** Return Material 3 3-tone swatch & mini-mockup palette preview colors for a given seed + mode. */
+export function getM3SwatchTones(seedHex: string, isDark: boolean) {
+  const { c: seedC, h } = hexToOklch(seedHex, DEFAULT_M3_ACCENT);
+  const isNeutral = seedC < 0.048;
+  const pc = isNeutral ? Math.min(seedC + 0.01, 0.032) : Math.max(0.14, Math.min(seedC, 0.22));
+  const nc = isNeutral ? 0.006 : Math.min(0.018, Math.max(0.008, seedC * 0.11));
+  const sc = isNeutral ? 0.008 : Math.min(0.034, Math.max(0.022, seedC * 0.19));
+  const terHue = wrapHue(h + 60);
+  const terC = isNeutral ? 0.024 : Math.max(0.085, Math.min(0.15, pc * 0.7));
+
+  if (isDark) {
+    const primary = oklchToHex(0.78, pc * 0.76, h);
+    const primaryContainer = oklchToHex(0.36, pc * 0.72, h);
+    const tertiary = oklchToHex(0.76, terC * 0.78, terHue);
+    return {
+      primary,
+      onPrimary: contrastInkForHex(primary, oklchToHex(0.2, pc * 0.6, h), "#ffffff"),
+      container: primaryContainer,
+      tertiary,
+      chrome: oklchToHex(0.195, nc, h),
+      surface: oklchToHex(0.155, nc, h),
+      card: oklchToHex(0.23, nc, h),
+      row: oklchToHex(0.275, nc, h),
+      ink: oklchToHex(0.92, 0.01, h),
+    };
+  }
+  const primary = isNeutral
+    ? oklchToHex(0.56, 0.024, h)
+    : oklchToHex(0.66, Math.min(pc * 0.96, 0.2), h);
+  const primaryContainer = oklchToHex(0.79, isNeutral ? 0.024 : Math.min(pc * 0.72, 0.135), h);
+  const tertiary = oklchToHex(0.68, terC * 0.85, terHue);
+  return {
+    primary,
+    onPrimary: contrastInkForHex(primary, oklchToHex(0.16, Math.min(pc * 0.45, 0.08), h), "#ffffff"),
+    container: primaryContainer,
+    tertiary,
+    chrome: oklchToHex(0.876, sc * 1.22, h),
+    surface: oklchToHex(0.932, sc * 0.88, h),
+    card: oklchToHex(0.876, sc * 1.22, h),
+    row: oklchToHex(0.958, sc * 0.65, h),
+    ink: oklchToHex(0.15, sc * 0.8, h),
+  };
+}
+
 /** Generate WCAG-balanced Material 3 Expressive OKLCH tonal tokens under `--m3-*` on `<html>`. */
 export function applyMaterial3Palette(seedHex: string, mode: "dark" | "light") {
   const { c: seedC, h } = hexToOklch(seedHex, DEFAULT_M3_ACCENT);
   const root = document.documentElement.style;
-  const isNeutral = seedC < 0.035;
+  const isNeutral = seedC < 0.048;
 
-  const pc = isNeutral ? Math.min(seedC + 0.012, 0.03) : Math.max(0.12, Math.min(seedC, 0.21));
-  const nc = isNeutral ? 0.007 : Math.min(0.022, Math.max(0.01, seedC * 0.14));
-  const secHue = wrapHue(h + 24);
-  const terHue = wrapHue(h + 62);
-  const secC = isNeutral ? 0.014 : Math.max(0.04, Math.min(0.075, pc * 0.36));
-  const terC = isNeutral ? 0.022 : Math.max(0.075, Math.min(0.145, pc * 0.68));
+  const pc = isNeutral ? Math.min(seedC + 0.01, 0.032) : Math.max(0.14, Math.min(seedC, 0.22));
+  const nc = isNeutral ? 0.006 : Math.min(0.018, Math.max(0.008, seedC * 0.11));
+  // M3 Secondary stays in the same hue family as Primary (subtle +4° shift, lower chroma);
+  // Tertiary shifts +60° for expressive complementary accents.
+  const secHue = wrapHue(h + 4);
+  const terHue = wrapHue(h + 60);
+  const secC = isNeutral ? 0.014 : Math.max(0.042, Math.min(0.072, pc * 0.36));
+  const terC = isNeutral ? 0.024 : Math.max(0.08, Math.min(0.15, pc * 0.7));
 
-  // OKLCH semantic base hues: green ~152°, amber/orange ~70°, red ~25°.
+  // OKLCH semantic base hues: green ~152°, amber/orange ~72°, red ~25°.
   const okH = harmonizeHue(152, h);
   const warnH = harmonizeHue(72, h);
   const errH = harmonizeHue(25, h);
 
   if (mode === "dark") {
-    const surface = oklchToHex(0.165, nc, h);
-    const primary = oklchToHex(0.79, pc * 0.72, h);
-    const primaryContainer = oklchToHex(0.32, pc * 0.7, h);
-    const secondary = oklchToHex(0.78, secC, secHue);
-    const secondaryContainer = oklchToHex(0.31, secC * 0.85, secHue);
-    const tertiary = oklchToHex(0.78, terC * 0.75, terHue);
-    const tertiaryContainer = oklchToHex(0.33, terC * 0.68, terHue);
+    // Strictly monotonic Dark surface container ladder (aligned with M3 HCT Tones 4/6/10/12/17/22).
+    const surfaceLowest = oklchToHex(0.132, nc, h);
+    const surface = oklchToHex(0.158, nc, h);
+    const surfaceDim = oklchToHex(0.14, nc, h);
+    const surfaceLow = oklchToHex(0.198, nc, h);
+    const surfaceContainer = oklchToHex(0.228, nc, h);
+    const surfaceHigh = oklchToHex(0.27, nc, h);
+    const surfaceHighest = oklchToHex(0.314, nc, h);
+    const surfaceBright = oklchToHex(0.334, nc, h);
 
-    const success = oklchToHex(0.76, 0.15, okH);
+    const inverseSurface = oklchToHex(0.915, nc * 0.9, h);
+    const inverseOnSurface = ensureContrastHex(0.24, nc, h, inverseSurface, 7, "darken");
+    const inversePrimary = ensureContrastHex(0.5, pc * 0.92, h, inverseSurface, 4.6, "darken");
+
+    const primary = ensureContrastHex(0.79, pc * 0.74, h, surfaceContainer, 6.5, "lighten");
+    const primaryContainer = oklchToHex(0.33, pc * 0.72, h);
+    const secondary = ensureContrastHex(0.79, secC, secHue, surfaceContainer, 6.0, "lighten");
+    const secondaryContainer = oklchToHex(0.32, secC * 0.9, secHue);
+    const tertiary = ensureContrastHex(0.79, terC * 0.76, terHue, surfaceContainer, 6.0, "lighten");
+    const tertiaryContainer = oklchToHex(0.33, terC * 0.7, terHue);
+
+    const success = ensureContrastHex(0.76, 0.15, okH, surfaceContainer, 6.0, "lighten");
     const successContainer = oklchToHex(0.29, 0.075, okH);
-    const warning = oklchToHex(0.81, 0.15, warnH);
+    const warning = ensureContrastHex(0.81, 0.15, warnH, surfaceContainer, 6.5, "lighten");
     const warningContainer = oklchToHex(0.31, 0.078, warnH);
-    const error = oklchToHex(0.73, 0.16, errH);
+    const error = ensureContrastHex(0.74, 0.16, errH, surfaceContainer, 5.5, "lighten");
     const errorContainer = oklchToHex(0.3, 0.09, errH);
 
     root.setProperty("--m3-primary", primary);
     root.setProperty("--m3-on-primary", contrastInkForHex(primary, oklchToHex(0.2, pc * 0.6, h), "#ffffff"));
+    root.setProperty("--m3-hero-idle-bg", primary);
+    root.setProperty("--m3-hero-idle-ink", contrastInkForHex(primary, oklchToHex(0.2, pc * 0.6, h), "#ffffff"));
     root.setProperty("--m3-primary-container", primaryContainer);
     root.setProperty("--m3-on-primary-container", ensureContrastHex(0.92, pc * 0.28, h, primaryContainer, 7, "lighten"));
     root.setProperty("--m3-primary-alpha", oklchToRgba(0.74, pc * 0.7, h, 0.2));
@@ -258,7 +319,7 @@ export function applyMaterial3Palette(seedHex: string, mode: "dark" | "light") {
     root.setProperty("--m3-secondary", secondary);
     root.setProperty("--m3-on-secondary", contrastInkForHex(secondary, oklchToHex(0.21, secC, secHue), "#ffffff"));
     root.setProperty("--m3-secondary-container", secondaryContainer);
-    root.setProperty("--m3-on-secondary-container", ensureContrastHex(0.91, secC * 0.55, secHue, secondaryContainer, 7, "lighten"));
+    root.setProperty("--m3-on-secondary-container", ensureContrastHex(0.92, secC * 0.55, secHue, secondaryContainer, 7, "lighten"));
 
     root.setProperty("--m3-tertiary", tertiary);
     root.setProperty("--m3-on-tertiary", contrastInkForHex(tertiary, oklchToHex(0.2, terC * 0.6, terHue), "#ffffff"));
@@ -266,95 +327,149 @@ export function applyMaterial3Palette(seedHex: string, mode: "dark" | "light") {
     root.setProperty("--m3-on-tertiary-container", ensureContrastHex(0.92, terC * 0.35, terHue, tertiaryContainer, 7, "lighten"));
 
     root.setProperty("--m3-surface", surface);
-    root.setProperty("--m3-surface-container-lowest", oklchToHex(0.135, nc, h));
-    root.setProperty("--m3-surface-container-low", oklchToHex(0.19, nc, h));
-    root.setProperty("--m3-surface-container", oklchToHex(0.22, nc, h));
-    root.setProperty("--m3-surface-container-high", oklchToHex(0.26, nc, h));
-    root.setProperty("--m3-surface-container-highest", oklchToHex(0.3, nc, h));
-    root.setProperty("--m3-on-surface", oklchToHex(0.93, 0.012, h));
-    root.setProperty("--m3-on-surface-variant", oklchToHex(0.79, 0.016, h));
-    root.setProperty("--m3-text-tertiary", ensureContrastHex(0.7, 0.016, h, surface, 4.8, "lighten"));
-    root.setProperty("--m3-outline", oklchToHex(0.54, 0.018, h));
-    root.setProperty("--m3-outline-variant", oklchToRgba(0.72, 0.02, h, 0.18));
-    root.setProperty("--m3-border-subtle", oklchToRgba(0.72, 0.02, h, 0.13));
+    root.setProperty("--m3-surface-dim", surfaceDim);
+    root.setProperty("--m3-surface-bright", surfaceBright);
+    root.setProperty("--m3-surface-container-lowest", surfaceLowest);
+    root.setProperty("--m3-surface-container-low", surfaceLow);
+    root.setProperty("--m3-surface-container", surfaceContainer);
+    root.setProperty("--m3-surface-container-high", surfaceHigh);
+    root.setProperty("--m3-surface-container-highest", surfaceHighest);
+    root.setProperty("--m3-inverse-surface", inverseSurface);
+    root.setProperty("--m3-inverse-on-surface", inverseOnSurface);
+    root.setProperty("--m3-inverse-primary", inversePrimary);
+
+    root.setProperty("--m3-on-surface", oklchToHex(0.935, 0.01, h));
+    root.setProperty("--m3-on-surface-variant", ensureContrastHex(0.8, 0.015, h, surfaceHigh, 5.2, "lighten"));
+    root.setProperty("--m3-text-tertiary", ensureContrastHex(0.72, 0.015, h, surfaceHigh, 4.6, "lighten"));
+    root.setProperty("--m3-outline", oklchToHex(0.62, 0.016, h));
+    root.setProperty("--m3-outline-variant", oklchToHex(0.36, 0.016, h));
+    root.setProperty("--m3-border-subtle", oklchToRgba(0.74, 0.018, h, 0.14));
 
     root.setProperty("--m3-success", success);
     root.setProperty("--m3-on-success", contrastInkForHex(success, oklchToHex(0.2, 0.08, okH), "#ffffff"));
     root.setProperty("--m3-success-container", successContainer);
-    root.setProperty("--m3-on-success-container", ensureContrastHex(0.9, 0.085, okH, successContainer, 7, "lighten"));
+    root.setProperty("--m3-on-success-container", ensureContrastHex(0.91, 0.08, okH, successContainer, 7, "lighten"));
+    root.setProperty("--m3-hero-connected-bg", success);
+    root.setProperty("--m3-hero-connected-ink", contrastInkForHex(success, oklchToHex(0.2, 0.08, okH), "#ffffff"));
 
     root.setProperty("--m3-warning", warning);
     root.setProperty("--m3-on-warning", contrastInkForHex(warning, oklchToHex(0.22, 0.08, warnH), "#ffffff"));
     root.setProperty("--m3-warning-container", warningContainer);
-    root.setProperty("--m3-on-warning-container", ensureContrastHex(0.91, 0.085, warnH, warningContainer, 7, "lighten"));
+    root.setProperty("--m3-on-warning-container", ensureContrastHex(0.91, 0.08, warnH, warningContainer, 7, "lighten"));
 
     root.setProperty("--m3-error", error);
     root.setProperty("--m3-on-error", contrastInkForHex(error, oklchToHex(0.2, 0.09, errH), "#ffffff"));
+    root.setProperty("--m3-hero-error-bg", error);
+    root.setProperty("--m3-hero-error-ink", contrastInkForHex(error, oklchToHex(0.2, 0.09, errH), "#ffffff"));
     root.setProperty("--m3-error-container", errorContainer);
-    root.setProperty("--m3-on-error-container", ensureContrastHex(0.91, 0.08, errH, errorContainer, 7, "lighten"));
+    root.setProperty("--m3-on-error-container", ensureContrastHex(0.92, 0.075, errH, errorContainer, 7, "lighten"));
   } else {
-    const surface = oklchToHex(0.925, Math.min(nc + 0.008, 0.028), h);
-    const primary = ensureContrastHex(0.51, pc * 0.92, h, "#ffffff", 4.6, "darken");
-    const primaryContainer = oklchToHex(0.895, Math.min(pc * 0.45, 0.08), h);
-    const secondary = ensureContrastHex(0.47, secC * 1.1, secHue, "#ffffff", 4.8, "darken");
-    const secondaryContainer = oklchToHex(0.89, Math.max(0.032, secC * 0.95), secHue);
-    const tertiary = ensureContrastHex(0.49, terC * 0.92, terHue, "#ffffff", 4.6, "darken");
-    const tertiaryContainer = oklchToHex(0.9, Math.min(terC * 0.55, 0.08), terHue);
+    // Eye-friendly, richly tinted M3 Expressive Light Mode:
+    // Zero retina-burning pure #ffffff surfaces, zero dead concrete grey — soft tinted paper with clear tonal steps.
+    const sc = isNeutral ? 0.008 : Math.min(0.034, Math.max(0.022, seedC * 0.19));
 
-    const success = ensureContrastHex(0.46, 0.14, okH, "#ffffff", 4.7, "darken");
-    const successContainer = oklchToHex(0.91, 0.065, okH);
-    const warning = ensureContrastHex(0.48, 0.14, warnH, "#ffffff", 4.6, "darken");
-    const warningContainer = oklchToHex(0.92, 0.075, warnH);
-    const error = ensureContrastHex(0.5, 0.18, errH, "#ffffff", 4.7, "darken");
-    const errorContainer = oklchToHex(0.91, 0.055, errH);
+    const surfaceLowest = oklchToHex(0.958, sc * 0.65, h);
+    const surface = oklchToHex(0.932, sc * 0.88, h);
+    const surfaceBright = oklchToHex(0.968, sc * 0.55, h);
+    const surfaceLow = oklchToHex(0.904, sc * 1.05, h);
+    const surfaceContainer = oklchToHex(0.876, sc * 1.22, h);
+    const surfaceHigh = oklchToHex(0.838, sc * 1.38, h);
+    const surfaceHighest = oklchToHex(0.796, sc * 1.48, h);
+    const surfaceDim = oklchToHex(0.79, sc * 1.48, h);
+
+    const inverseSurface = oklchToHex(0.22, sc * 0.9, h);
+    const inverseOnSurface = ensureContrastHex(0.94, sc * 0.6, h, inverseSurface, 7, "lighten");
+    const inversePrimary = ensureContrastHex(0.8, pc * 0.72, h, inverseSurface, 4.8, "lighten");
+
+    // Vivid colored tonal containers so FAB, active nav pills, and tonal buttons clearly pop on tinted surfaces.
+    const primaryContainer = oklchToHex(0.79, isNeutral ? 0.026 : Math.min(pc * 0.72, 0.135), h);
+    const secondaryContainer = oklchToHex(0.785, isNeutral ? 0.022 : Math.max(0.058, secC * 1.25), secHue);
+    const tertiaryContainer = oklchToHex(0.81, isNeutral ? 0.028 : Math.min(terC * 0.68, 0.12), terHue);
+
+    // Text/icon accent roles guaranteed >= 4.8:1 against surfaceContainer.
+    const primary = ensureContrastHex(0.45, pc * 0.96, h, surfaceContainer, 4.8, "darken");
+    const secondary = ensureContrastHex(0.43, secC * 1.15, secHue, surfaceContainer, 4.9, "darken");
+    const tertiary = ensureContrastHex(0.44, terC * 0.95, terHue, surfaceContainer, 4.8, "darken");
+
+    // Vibrant expressive hero button fills (never gloomy dark-text colors on giant 180px buttons).
+    const heroIdleBg = isNeutral
+      ? oklchToHex(0.58, 0.024, h)
+      : oklchToHex(0.68, Math.min(pc * 0.96, 0.2), h);
+    const heroIdleInk = contrastInkForHex(
+      heroIdleBg,
+      oklchToHex(0.16, Math.min(pc * 0.45, 0.08), h),
+      "#ffffff",
+    );
+
+    const success = ensureContrastHex(0.42, 0.155, okH, surfaceContainer, 4.8, "darken");
+    const successContainer = oklchToHex(0.835, 0.105, okH);
+    const warning = ensureContrastHex(0.43, 0.155, warnH, surfaceContainer, 4.8, "darken");
+    const warningContainer = oklchToHex(0.845, 0.11, warnH);
+    const error = ensureContrastHex(0.45, 0.19, errH, surfaceContainer, 4.8, "darken");
+    const errorContainer = oklchToHex(0.845, 0.095, errH);
+
+    const heroConnectedBg = oklchToHex(0.74, 0.17, okH);
+    const heroConnectedInk = ensureContrastHex(0.18, 0.08, okH, heroConnectedBg, 7.5, "darken");
+    const heroErrorBg = oklchToHex(0.66, 0.19, errH);
+    const heroErrorInk = contrastInkForHex(heroErrorBg, oklchToHex(0.16, 0.08, errH), "#ffffff");
 
     root.setProperty("--m3-primary", primary);
     root.setProperty("--m3-on-primary", contrastInkForHex(primary, "#0b1324", "#ffffff"));
+    root.setProperty("--m3-hero-idle-bg", heroIdleBg);
+    root.setProperty("--m3-hero-idle-ink", heroIdleInk);
     root.setProperty("--m3-primary-container", primaryContainer);
-    root.setProperty("--m3-on-primary-container", ensureContrastHex(0.24, pc * 0.65, h, primaryContainer, 7, "darken"));
-    root.setProperty("--m3-primary-alpha", oklchToRgba(0.52, pc * 0.85, h, 0.16));
+    root.setProperty("--m3-on-primary-container", ensureContrastHex(0.18, pc * 0.65, h, primaryContainer, 7.5, "darken"));
+    root.setProperty("--m3-primary-alpha", oklchToRgba(0.48, pc * 0.85, h, 0.16));
 
     root.setProperty("--m3-secondary", secondary);
     root.setProperty("--m3-on-secondary", contrastInkForHex(secondary, "#0b1324", "#ffffff"));
     root.setProperty("--m3-secondary-container", secondaryContainer);
-    root.setProperty("--m3-on-secondary-container", ensureContrastHex(0.24, secC, secHue, secondaryContainer, 7, "darken"));
+    root.setProperty("--m3-on-secondary-container", ensureContrastHex(0.18, secC * 1.05, secHue, secondaryContainer, 7.5, "darken"));
 
     root.setProperty("--m3-tertiary", tertiary);
     root.setProperty("--m3-on-tertiary", contrastInkForHex(tertiary, "#0b1324", "#ffffff"));
     root.setProperty("--m3-tertiary-container", tertiaryContainer);
-    root.setProperty("--m3-on-tertiary-container", ensureContrastHex(0.24, terC * 0.72, terHue, tertiaryContainer, 7, "darken"));
+    root.setProperty("--m3-on-tertiary-container", ensureContrastHex(0.18, terC * 0.75, terHue, tertiaryContainer, 7.5, "darken"));
 
-    // Denser tinted canvas so elevated cards and crisp white rows (#fff) stand out clearly.
     root.setProperty("--m3-surface", surface);
-    root.setProperty("--m3-surface-container-lowest", "#ffffff");
-    root.setProperty("--m3-surface-container-low", oklchToHex(0.955, Math.min(nc + 0.004, 0.022), h));
-    root.setProperty("--m3-surface-container", oklchToHex(0.975, Math.min(nc + 0.002, 0.016), h));
-    root.setProperty("--m3-surface-container-high", oklchToHex(0.915, Math.min(nc + 0.008, 0.028), h));
-    root.setProperty("--m3-surface-container-highest", oklchToHex(0.875, Math.min(nc + 0.01, 0.032), h));
+    root.setProperty("--m3-surface-dim", surfaceDim);
+    root.setProperty("--m3-surface-bright", surfaceBright);
+    root.setProperty("--m3-surface-container-lowest", surfaceLowest);
+    root.setProperty("--m3-surface-container-low", surfaceLow);
+    root.setProperty("--m3-surface-container", surfaceContainer);
+    root.setProperty("--m3-surface-container-high", surfaceHigh);
+    root.setProperty("--m3-surface-container-highest", surfaceHighest);
+    root.setProperty("--m3-inverse-surface", inverseSurface);
+    root.setProperty("--m3-inverse-on-surface", inverseOnSurface);
+    root.setProperty("--m3-inverse-primary", inversePrimary);
 
-    // High-contrast ink & clearly legible secondary/tertiary labels.
-    root.setProperty("--m3-on-surface", oklchToHex(0.18, 0.02, h));
-    root.setProperty("--m3-on-surface-variant", oklchToHex(0.32, 0.02, h));
-    root.setProperty("--m3-text-tertiary", ensureContrastHex(0.42, 0.018, h, surface, 4.8, "darken"));
+    // High-contrast ink over tinted surfaces (all >= 5.2:1 even on surface-container-high).
+    root.setProperty("--m3-on-surface", oklchToHex(0.15, sc * 0.75, h));
+    root.setProperty("--m3-on-surface-variant", ensureContrastHex(0.28, sc * 0.85, h, surfaceHigh, 6.8, "darken"));
+    root.setProperty("--m3-text-tertiary", ensureContrastHex(0.35, sc * 0.8, h, surfaceHigh, 5.2, "darken"));
 
-    // Stronger borders for cards, inputs, buttons, and grouped items.
-    root.setProperty("--m3-outline", oklchToRgba(0.34, 0.022, h, 0.44));
-    root.setProperty("--m3-outline-variant", oklchToRgba(0.32, 0.022, h, 0.22));
-    root.setProperty("--m3-border-subtle", oklchToRgba(0.32, 0.022, h, 0.15));
+    // Solid tinted outlines matching the seed hue.
+    root.setProperty("--m3-outline", oklchToHex(0.45, sc * 1.1, h));
+    root.setProperty("--m3-outline-variant", oklchToHex(0.69, sc * 1.15, h));
+    root.setProperty("--m3-border-subtle", oklchToRgba(0.34, sc * 1.1, h, 0.18));
 
     root.setProperty("--m3-success", success);
     root.setProperty("--m3-on-success", contrastInkForHex(success, "#0b1324", "#ffffff"));
     root.setProperty("--m3-success-container", successContainer);
-    root.setProperty("--m3-on-success-container", ensureContrastHex(0.26, 0.11, okH, successContainer, 7, "darken"));
+    root.setProperty("--m3-on-success-container", ensureContrastHex(0.19, 0.11, okH, successContainer, 7.5, "darken"));
+    root.setProperty("--m3-hero-connected-bg", heroConnectedBg);
+    root.setProperty("--m3-hero-connected-ink", heroConnectedInk);
 
     root.setProperty("--m3-warning", warning);
     root.setProperty("--m3-on-warning", contrastInkForHex(warning, "#0b1324", "#ffffff"));
     root.setProperty("--m3-warning-container", warningContainer);
-    root.setProperty("--m3-on-warning-container", ensureContrastHex(0.27, 0.1, warnH, warningContainer, 7, "darken"));
+    root.setProperty("--m3-on-warning-container", ensureContrastHex(0.2, 0.1, warnH, warningContainer, 7.5, "darken"));
 
     root.setProperty("--m3-error", error);
     root.setProperty("--m3-on-error", contrastInkForHex(error, "#0b1324", "#ffffff"));
+    root.setProperty("--m3-hero-error-bg", heroErrorBg);
+    root.setProperty("--m3-hero-error-ink", heroErrorInk);
     root.setProperty("--m3-error-container", errorContainer);
-    root.setProperty("--m3-on-error-container", ensureContrastHex(0.28, 0.14, errH, errorContainer, 7, "darken"));
+    root.setProperty("--m3-on-error-container", ensureContrastHex(0.21, 0.14, errH, errorContainer, 7.5, "darken"));
   }
 }

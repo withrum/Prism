@@ -8,7 +8,7 @@ import { maskSensitive } from "../lib/format";
 import { api } from "../lib/tauri";
 import { usePrismStore } from "../store/usePrismStore";
 import type { SystemAboutInfo } from "../types/prism";
-import { ExpressiveShapeBadge } from "./ui/ExpressiveShape";
+import { ExpressiveLoader, ExpressiveShapeBadge } from "./ui/ExpressiveShape";
 
 const LICENSES = [
   { name: "sing-box", license: "GPL-3.0", repo: "github.com/SagerNet/sing-box" },
@@ -71,19 +71,19 @@ export function AboutView() {
             <Info className="h-6 w-6" strokeWidth={1.9} />
           </ExpressiveShapeBadge>
           <div>
-            <h1 className="text-[1.125rem] font-semibold text-ink">
+            <h1 className="m3-headline-small text-ink">
               {t.appName} {info ? `v${info.app_version}` : ""}
             </h1>
-            <p className="text-[0.75rem] text-ink-2">{t.about.subtitle}</p>
+            <p className="mt-0.5 text-[0.8125rem] text-ink-2">{t.about.subtitle}</p>
           </div>
         </div>
         <button
           type="button"
           disabled={loading}
           onClick={load}
-          className="btn-secondary hit-target inline-flex items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium disabled:opacity-60"
+          className="btn-secondary hit-target inline-flex items-center gap-2 rounded-full px-4 text-[0.8125rem] font-medium"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          {loading ? <ExpressiveLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
           {t.about.refresh}
         </button>
       </div>
@@ -116,7 +116,7 @@ export function AboutView() {
 
       <section className="content-card flex shrink-0 flex-col gap-3 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[0.875rem] font-semibold text-ink">{t.about.installedCores}</h2>
+          <h2 className="m3-title-medium text-ink">{t.about.installedCores}</h2>
           <motion.button
             type="button"
             whileTap={{ scale: 0.95 }}
@@ -175,7 +175,7 @@ export function AboutView() {
       </section>
 
       <section className="content-card flex shrink-0 flex-col gap-2.5 p-5">
-        <h2 className="text-[0.875rem] font-semibold text-ink">{t.about.licenses}</h2>
+        <h2 className="m3-title-medium text-ink">{t.about.licenses}</h2>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {LICENSES.map((l) => (
             <div key={l.name} className="content-pane px-3 py-2">

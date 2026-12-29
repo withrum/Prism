@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from "react";
+import { motion } from "framer-motion";
 import { ClipboardPaste, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { useMotionTokens } from "../lib/motion";
 import { isValidHttpUrl } from "../lib/validation";
 import { usePrismStore } from "../store/usePrismStore";
 import { ExpressiveLoader } from "./ui/ExpressiveShape";
@@ -21,9 +23,9 @@ export function AddConfigModal() {
   const importFromText = usePrismStore((s) => s.importFromText);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const { t } = useI18n();
+  const tokens = useMotionTokens();
   const titleId = useId();
   const descId = useId();
-  const typeId = useId();
   const hwidId = useId();
 
   const [configType, setConfigType] = useState<ConfigType>("subscription");
@@ -129,10 +131,10 @@ export function AddConfigModal() {
     >
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 id={titleId} className="text-[0.9375rem] font-semibold text-ink">
+          <h2 id={titleId} className="m3-title-large text-ink">
             {t.addModal.title}
           </h2>
-          <p id={descId} className="mt-0.5 text-[0.6875rem] text-ink-2">
+          <p id={descId} className="mt-1 text-[0.75rem] text-ink-2">
             {t.addModal.subtitle}
           </p>
         </div>
@@ -147,23 +149,42 @@ export function AddConfigModal() {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <label htmlFor={typeId} className="text-[0.6875rem] font-medium text-ink-2">
-          {t.addModal.typeLabel}
-        </label>
-        <PrismSelect<ConfigType>
-          id={typeId}
-          value={configType}
-          onChange={(next) => {
-            setConfigType(next);
-            setCreatedSubId(null);
-          }}
-          ariaLabel={t.addModal.typeLabel}
-          options={[
-            { value: "subscription", label: t.addModal.typeSub },
-            { value: "uri", label: t.addModal.typeUri },
-            { value: "raw", label: t.addModal.typeRaw },
-          ]}
-        />
+        <span className="m3-label-medium text-ink-2">{t.addModal.typeLabel}</span>
+        <div className="m3-connected-group w-full" role="radiogroup" aria-label={t.addModal.typeLabel}>
+          {(
+            [
+              { value: "subscription", label: t.addModal.typeSub },
+              { value: "uri", label: t.addModal.typeUri },
+              { value: "raw", label: t.addModal.typeRaw },
+            ] as const
+          ).map((opt) => {
+            const active = configType === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => {
+                  setConfigType(opt.value);
+                  setCreatedSubId(null);
+                }}
+                className={`m3-connected-btn m3-connected-btn-pill h-10 flex-1 px-3 text-[0.75rem] font-medium ${
+                  active ? "m3-connected-btn-pill-active" : ""
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="add-config-type-pill"
+                    transition={tokens.spatialFast}
+                    className="m3-connected-btn-thumb"
+                  />
+                )}
+                <span className="relative z-10 block truncate">{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {configType === "subscription" ? (
@@ -280,14 +301,14 @@ export function AddConfigModal() {
           <button
             type="button"
             onClick={() => setOpen(false)}
-            className="btn-secondary h-11 rounded-full px-4 text-[0.75rem] font-medium text-ink-2 hover:text-ink"
+            className="btn-text h-10 rounded-full px-4 text-[0.8125rem] font-semibold"
           >
             {t.addModal.cancel}
           </button>
           <button
             type="submit"
             disabled={busy || (configType === "subscription" ? !subUrlValid : !rawText.trim())}
-            className="btn-tonal-primary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
+            className="btn-filled-primary inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
           >
             {busy && <ExpressiveLoader size={16} />}
             {t.addModal.add}

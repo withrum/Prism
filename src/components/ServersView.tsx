@@ -90,15 +90,28 @@ const ConnectionUptime = function ConnectionUptime({
 
 const LiveTrafficPill = function LiveTrafficPill() {
   const currentTraffic = usePrismStore((s) => s.currentTraffic);
+  const isConnected = usePrismStore((s) => s.snapshot?.connection.status === "connected");
+  const theme = useAppTheme();
+  const isFluid = theme === "liquid-fluid";
+  const muted = isFluid && !isConnected;
+
   return (
-    <div className="flex items-center justify-between rounded-row border border-line-subtle bg-surface-pane px-3 py-2 font-mono text-[0.6875rem] tabular-nums">
-      <span className="flex items-center gap-1 text-accent">
+    <div
+      className={`flex items-center justify-between rounded-full px-3.5 py-2 font-mono text-[0.75rem] tabular-nums ${
+        isFluid ? "border border-line-subtle bg-surface-subtle" : "content-pane"
+      }`}
+    >
+      <span className={`flex items-center gap-1 ${muted ? "text-ink-3" : "text-accent"}`}>
         <ArrowDown className="h-3.5 w-3.5" />
-        {formatSpeed(currentTraffic.down_bps)}
+        <span className={isFluid && isConnected ? "text-ink" : undefined}>
+          {formatSpeed(currentTraffic.down_bps)}
+        </span>
       </span>
-      <span className="flex items-center gap-1 text-accent-2">
+      <span className={`flex items-center gap-1 ${muted ? "text-ink-3" : "text-accent-2"}`}>
         <ArrowUp className="h-3.5 w-3.5" />
-        {formatSpeed(currentTraffic.up_bps)}
+        <span className={isFluid && isConnected ? "text-ink" : undefined}>
+          {formatSpeed(currentTraffic.up_bps)}
+        </span>
       </span>
     </div>
   );
@@ -323,13 +336,13 @@ export function ServersView() {
       <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
         <div className="flex shrink-0 items-center gap-2">
           <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
+            <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.servers.searchPlaceholder}
               aria-label={t.servers.searchPlaceholder}
-              className="content-input h-11 w-full pl-10 pr-3 text-[0.8125rem] placeholder:text-ink-3"
+              className="m3-search-bar h-11 w-full pl-11 pr-4 text-[0.875rem] placeholder:text-ink-3"
             />
           </div>
 
@@ -340,7 +353,7 @@ export function ServersView() {
             onClick={() => pingAll(null)}
             title={t.servers.pingAll}
             aria-label={t.servers.pingAll}
-            className="hit-target flex h-11 w-11 shrink-0 items-center justify-center rounded-row border border-line bg-surface-row text-ink-2 transition-colors hover:bg-surface-row-hover hover:text-[var(--sem-green)] disabled:opacity-40"
+            className="m3-icon-btn-tonal hit-target flex h-11 w-11 shrink-0 items-center justify-center rounded-full hover:text-[var(--sem-green)]"
           >
             {isPingingAll ? (
               <ExpressiveLoader size={18} color="var(--accent)" />
@@ -358,7 +371,7 @@ export function ServersView() {
             aria-label={t.servers.listOptions}
             aria-haspopup="menu"
             aria-expanded={listMenuOpen}
-            className="hit-target flex h-11 w-11 shrink-0 items-center justify-center rounded-row border border-line bg-surface-row text-ink-2 transition-colors hover:bg-surface-row-hover hover:text-ink"
+            className="m3-icon-btn-tonal hit-target flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
           >
             <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
           </motion.button>
@@ -370,7 +383,7 @@ export function ServersView() {
             ariaLabel={t.servers.listOptions}
             className="w-52"
           >
-            <span className="px-2.5 py-1 text-[0.6875rem] font-medium text-ink-3">
+            <span className="px-2.5 py-1 text-[0.75rem] font-medium text-ink-3">
               {t.servers.sortBy}
             </span>
             {(["added", "name", "ping", "protocol"] as ServerSortField[]).map((f) => {
@@ -381,9 +394,9 @@ export function ServersView() {
                   type="button"
                   role="menuitem"
                   onClick={() => handleSort(f)}
-                  className={`relative flex h-9 items-center justify-between overflow-hidden rounded-lg px-2.5 text-[0.75rem] transition-colors ${
+                  className={`relative flex h-9 items-center justify-between overflow-hidden rounded-[0.625rem] px-2.5 text-[0.75rem] transition-colors ${
                     active
-                      ? "bg-accent-soft text-[var(--accent-on-soft)] font-medium"
+                      ? "bg-[var(--group-selected-bg)] text-[var(--group-selected-fg)] font-semibold"
                       : "text-ink hover:bg-surface-hover"
                   }`}
                 >
@@ -404,7 +417,7 @@ export function ServersView() {
                 setAllSubsCollapsed(allGroupIds, true);
                 setListMenuOpen(false);
               }}
-              className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              className="flex h-9 items-center rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
             >
               {t.servers.collapseAll}
             </button>
@@ -415,7 +428,7 @@ export function ServersView() {
                 setAllSubsCollapsed(allGroupIds, false);
                 setListMenuOpen(false);
               }}
-              className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              className="flex h-9 items-center rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
             >
               {t.servers.expandAll}
             </button>
@@ -426,7 +439,7 @@ export function ServersView() {
                 selectServer(null, !settings.smart_select);
                 setListMenuOpen(false);
               }}
-              className="flex h-9 items-center justify-between rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              className="flex h-9 items-center justify-between rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
             >
               <span className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-accent-2" />
@@ -439,18 +452,18 @@ export function ServersView() {
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-2">
           {visibleServers.length === 0 && subscriptions.length === 0 ? (
-            <div className="content-card flex flex-1 shrink-0 flex-col items-center justify-center gap-3 p-8 text-center">
+            <div className="content-card flex flex-1 shrink-0 flex-col items-center justify-center gap-3.5 p-8 text-center">
               <ExpressiveShapeBadge shape="cookie9" size={64}>
                 <Globe className="h-7 w-7" strokeWidth={1.85} />
               </ExpressiveShapeBadge>
-              <p className="text-[0.9375rem] font-semibold text-ink">{t.servers.emptyTitle}</p>
-              <p className="max-w-[22.5rem] text-[0.75rem] text-ink-2">{t.servers.emptyHint}</p>
-              <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+              <p className="m3-title-medium text-ink">{t.servers.emptyTitle}</p>
+              <p className="max-w-[24rem] text-[0.8125rem] leading-relaxed text-ink-2">{t.servers.emptyHint}</p>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.95 }}
                   onClick={() => setAddModalOpen(true)}
-                  className="btn-tonal-primary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
+                  className="btn-filled-primary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
                 >
                   <Plus className="h-4 w-4" />
                   {t.servers.addConfig}
@@ -459,7 +472,7 @@ export function ServersView() {
                   type="button"
                   whileTap={{ scale: 0.95 }}
                   onClick={importFromClipboard}
-                  className="btn-secondary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-medium"
+                  className="btn-secondary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-medium"
                 >
                   <ClipboardPaste className="h-4 w-4" />
                   {t.servers.pasteClipboard}
@@ -507,6 +520,14 @@ export function ServersView() {
                           {sub?.encrypted && (
                             <span title={t.servers.encryptedHint} className="text-ink-3">
                               <KeyRound className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                          {isCollapsed && sub?.announce && (
+                            <span
+                              title={privacy ? "••••••" : sanitizeDisplayText(sub.announce)}
+                              className="text-accent-2"
+                            >
+                              <Info className="h-3.5 w-3.5" />
                             </span>
                           )}
                         </div>
@@ -580,7 +601,7 @@ export function ServersView() {
                     )}
                   </div>
 
-                  {sub && (ui || sub.announce || sub.last_error) && (
+                  {sub && (ui || (!isCollapsed && sub.announce) || sub.last_error) && (
                     <div className="flex flex-col gap-2 border-t border-line-subtle px-4 py-2.5">
                       {ui && (
                         <div className="flex flex-col gap-1">
@@ -603,14 +624,17 @@ export function ServersView() {
                           )}
                         </div>
                       )}
-                      {sub.announce && (
-                        <div className="badge-info break-words rounded-lg px-2.5 py-1.5 text-[0.6875rem] [overflow-wrap:anywhere]">
-                          {privacy ? "••••••" : sanitizeDisplayText(sub.announce)}
+                      {!isCollapsed && sub.announce && (
+                        <div className="callout-info flex items-start gap-2 break-words rounded-field px-3 py-2 text-[0.75rem] leading-relaxed [overflow-wrap:anywhere]">
+                          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-2" />
+                          <span className="min-w-0 flex-1">
+                            {privacy ? "••••••" : sanitizeDisplayText(sub.announce)}
+                          </span>
                         </div>
                       )}
                       {sub.last_error && (
                         <div
-                          className={`badge-error break-words rounded-lg px-2.5 py-1.5 text-[0.6875rem] [overflow-wrap:anywhere] ${
+                          className={`badge-error break-words rounded-field px-3 py-2 text-[0.75rem] [overflow-wrap:anywhere] ${
                             privacy ? "" : "selectable"
                           }`}
                         >
@@ -658,11 +682,11 @@ export function ServersView() {
                               const tone = pingTone(srv.ping_ms, srv.ping_error);
                               const pingColor =
                                 tone === "green"
-                                  ? "var(--sem-green-fg)"
+                                  ? "var(--sem-green)"
                                   : tone === "orange"
-                                    ? "var(--sem-orange-fg)"
+                                    ? "var(--sem-orange)"
                                     : tone === "red"
-                                      ? "var(--sem-red-fg)"
+                                      ? "var(--sem-red)"
                                       : "var(--text-tertiary)";
                               const methodBadge =
                                 srv.ping_method === "proxy_get"
@@ -679,7 +703,7 @@ export function ServersView() {
                                 <div
                                   key={srv.id}
                                   role="listitem"
-                                  className={`m3-group-item group flex items-center justify-between gap-2 px-3 py-2 focus-within:ring-1 focus-within:ring-accent/40 ${
+                                  className={`m3-group-item group flex items-center justify-between gap-2 px-3 py-2 ${
                                     isSelected ? "m3-group-item-selected" : ""
                                   }`}
                                 >
@@ -727,7 +751,13 @@ export function ServersView() {
                                     }}
                                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus:outline-none active:scale-[0.99]"
                                   >
-                                    <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-subtle text-[0.9375rem]">
+                                    <span
+                                      className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[0.9375rem] ${
+                                        isSelected
+                                          ? "bg-[color-mix(in_srgb,currentColor_12%,transparent)]"
+                                          : "bg-surface-subtle"
+                                      }`}
+                                    >
                                       {privacy ? (
                                         <Globe className="h-4 w-4 text-ink-2" />
                                       ) : flag ? (
@@ -745,21 +775,21 @@ export function ServersView() {
                                     </span>
                                     <div className="min-w-0 flex-1">
                                       <div className="flex min-w-0 items-center gap-1.5">
-                                        <span className="truncate text-[0.8125rem] font-medium text-ink">
+                                        <span className="truncate text-[0.875rem] font-medium text-ink">
                                           {displayName}
                                         </span>
                                         {isConnectedHere && (
-                                          <span className="badge-ok shrink-0 rounded-full px-1.5 py-0.2 text-[0.625rem] font-semibold">
+                                          <span className="badge-ok shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold leading-none">
                                             {t.servers.connectedBadge}
                                           </span>
                                         )}
                                         {isSmartCandidate && (
-                                          <span className="badge-info shrink-0 rounded-full px-1.5 py-0.2 text-[0.625rem] font-semibold">
+                                          <span className="badge-info shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold leading-none">
                                             {t.servers.smartCandidate}
                                           </span>
                                         )}
                                       </div>
-                                      <div className="flex min-w-0 items-center gap-1.5 font-mono text-[0.6875rem] text-ink-3">
+                                      <div className="flex min-w-0 items-center gap-1.5 font-mono text-[0.75rem] text-ink-3">
                                         <span className="truncate">{protocolTag(srv)}</span>
                                         {((srv.config.kind === "vless" || srv.config.kind === "trojan")
                                           ? srv.config.tls.insecure
@@ -768,7 +798,7 @@ export function ServersView() {
                                             : false) && (
                                           <span
                                             title={t.servers.insecureTlsHint}
-                                            className="badge-warn shrink-0 rounded px-1 py-0.2 font-sans text-[0.5625rem] font-semibold tracking-wide"
+                                            className="badge-warn shrink-0 rounded-full px-1.5 py-0.5 font-sans text-[0.6875rem] font-semibold leading-none tracking-wide"
                                           >
                                             {t.servers.insecureBadge}
                                           </span>
@@ -778,7 +808,7 @@ export function ServersView() {
                                   </button>
 
                                   {/* In-flow hover/focus actions so long server names truncate cleanly */}
-                                  <div className="hidden shrink-0 items-center rounded-full border border-line bg-surface-card/95 p-0.5 shadow-sm group-focus-within:flex group-hover:flex">
+                                  <div className="m3-hover-actions hidden shrink-0 items-center rounded-full p-0.5 shadow-sm group-focus-within:flex group-hover:flex">
                                     <button
                                       type="button"
                                       onClick={() => pingServer(srv.id)}
@@ -855,7 +885,7 @@ export function ServersView() {
                                         <>
                                           <span>{srv.ping_ms}ms</span>
                                           {methodBadge && methodBadge !== "TCP" && (
-                                            <span className="text-[0.625rem] opacity-75">{methodBadge}</span>
+                                            <span className="text-[0.6875rem] opacity-75">{methodBadge}</span>
                                           )}
                                         </>
                                       ) : (
@@ -908,7 +938,7 @@ export function ServersView() {
                     void setSubscriptionSort(activeMenuSub.id, null, null);
                     setSubMenuId(null);
                   }}
-                  className="text-[0.625rem] font-medium text-accent hover:underline"
+                  className="text-[0.6875rem] font-medium text-accent hover:underline"
                 >
                   {t.servers.sortResetGlobal}
                 </button>
@@ -924,9 +954,9 @@ export function ServersView() {
                   type="button"
                   role="menuitem"
                   onClick={() => handleSubSort(activeMenuSub, f)}
-                  className={`flex h-9 items-center justify-between rounded-lg px-2.5 text-[0.75rem] transition-colors ${
+                  className={`flex h-9 items-center justify-between rounded-[0.625rem] px-2.5 text-[0.75rem] transition-colors ${
                     active
-                      ? "bg-accent-soft text-[var(--accent-on-soft)] font-medium"
+                      ? "bg-[var(--group-selected-bg)] text-[var(--group-selected-fg)] font-semibold"
                       : "text-ink hover:bg-surface-hover"
                   }`}
                 >
@@ -947,7 +977,7 @@ export function ServersView() {
                 setSubMenuId(null);
                 setEditingSubscriptionId(activeMenuSub.id);
               }}
-              className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              className="flex h-9 items-center gap-2 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
             >
               <Pencil className="h-3.5 w-3.5 text-ink-2" />
               {t.servers.editSub}
@@ -962,7 +992,7 @@ export function ServersView() {
                 if (res.ok) pushToast("success", t.servers.subUrlCopied);
                 else pushToast("error", t.errors.clipboardWriteFailed);
               }}
-              className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              className="flex h-9 items-center gap-2 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
             >
               <Copy className="h-3.5 w-3.5 text-ink-2" />
               {t.servers.copySubUrl}
@@ -978,7 +1008,7 @@ export function ServersView() {
                   if (res.ok) pushToast("success", t.servers.webPageCopied);
                   else pushToast("error", t.errors.clipboardWriteFailed);
                 }}
-                className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                className="flex h-9 items-center gap-2 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
               >
                 <Globe className="h-3.5 w-3.5 text-ink-2" />
                 {t.servers.copyWebPage}
@@ -995,7 +1025,7 @@ export function ServersView() {
                   if (res.ok) pushToast("success", t.servers.supportUrlCopied);
                   else pushToast("error", t.errors.clipboardWriteFailed);
                 }}
-                className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                className="flex h-9 items-center gap-2 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
               >
                 <Info className="h-3.5 w-3.5 text-ink-2" />
                 {t.servers.copySupportUrl}
@@ -1012,7 +1042,7 @@ export function ServersView() {
                   if (res.ok) pushToast("success", t.servers.announceUrlCopied);
                   else pushToast("error", t.errors.clipboardWriteFailed);
                 }}
-                className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                className="flex h-9 items-center gap-2 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
               >
                 <Copy className="h-3.5 w-3.5 text-ink-2" />
                 {t.servers.copyAnnounceUrl}
@@ -1025,7 +1055,7 @@ export function ServersView() {
                 setSubMenuId(null);
                 setActiveTab("settings", "subscriptions");
               }}
-              className="flex h-9 items-center rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+              className="flex h-9 items-center rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
             >
               {t.servers.subSettings}
             </button>
@@ -1038,7 +1068,7 @@ export function ServersView() {
                 setSubMenuId(null);
                 setDeleteSubTarget(target);
               }}
-              className="flex h-9 items-center gap-2 rounded-lg px-2.5 text-[0.75rem] text-[var(--sem-red-fg)] hover:bg-[var(--sem-red-soft)]"
+              className="flex h-9 items-center gap-2 rounded-[0.625rem] px-2.5 text-[0.75rem] text-[var(--sem-red-fg)] hover:bg-[var(--sem-red-soft)]"
             >
               <Trash2 className="h-3.5 w-3.5" />
               {t.servers.delete}
@@ -1048,7 +1078,7 @@ export function ServersView() {
       </FloatingMenu>
 
       {/* ── RIGHT COLUMN: Mode Dropdown + Single-Geometry Connect Hero + Effective Core + Ping Test ── */}
-      <aside className="flex h-full min-h-0 min-w-0 flex-col items-center justify-between gap-3 overflow-y-auto rounded-panel border border-line-subtle bg-surface-card p-4 md:p-5">
+      <aside className="content-card flex h-full min-h-0 min-w-0 flex-col items-center justify-between gap-3 overflow-y-auto rounded-panel p-4 md:p-5">
         <div className="relative w-full shrink-0">
           <button
             ref={modeBtnRef}
@@ -1056,10 +1086,12 @@ export function ServersView() {
             onClick={() => setModeMenuOpen((v) => !v)}
             aria-haspopup="menu"
             aria-expanded={modeMenuOpen}
-            className="prism-surface-floating flex h-12 w-full items-center justify-between rounded-row px-4 text-left"
+            className={`m3-tonal-trigger flex h-12 w-full items-center justify-between px-4 text-left ${
+              theme === "material3" ? "rounded-2xl" : "rounded-row"
+            }`}
           >
             <div className="min-w-0 flex-1 pr-2">
-              <div className="truncate text-[0.75rem] font-semibold text-ink">
+              <div className="truncate text-[0.8125rem] font-semibold text-ink">
                 {modeLabel(settings.transport_mode)} · {settings.core_backend}
               </div>
               <div className="truncate text-[0.6875rem] text-ink-3">{t.servers.transportAndCore}</div>
@@ -1077,7 +1109,7 @@ export function ServersView() {
             ariaLabel={t.servers.transportAndCore}
             className="gap-1 p-2"
           >
-            <span className="px-2.5 pt-1 text-[0.6875rem] font-medium text-ink-3">
+            <span className="px-2.5 pt-1 text-[0.75rem] font-medium text-ink-3">
               {t.servers.mode}
             </span>
             {modes.map((m) => (
@@ -1089,7 +1121,7 @@ export function ServersView() {
                   updateSettings({ transport_mode: m.id }, true);
                   setModeMenuOpen(false);
                 }}
-                className="flex h-10 items-center justify-between rounded-field px-2.5 text-left hover:bg-surface-hover"
+                className="flex h-10 items-center justify-between rounded-[0.625rem] px-2.5 text-left hover:bg-surface-hover"
               >
                 <div className="flex flex-col">
                   <span className="text-[0.75rem] font-medium text-ink">{m.label}</span>
@@ -1099,7 +1131,7 @@ export function ServersView() {
               </button>
             ))}
             <div className="my-1 h-px bg-line-subtle" />
-            <span className="px-2.5 text-[0.6875rem] font-medium text-ink-3">
+            <span className="px-2.5 text-[0.75rem] font-medium text-ink-3">
               {t.servers.coreBackend}
             </span>
             {CORES.map((c) => {
@@ -1113,7 +1145,7 @@ export function ServersView() {
                     updateSettings({ core_backend: c.id }, true);
                     setModeMenuOpen(false);
                   }}
-                  className="flex h-9 items-center justify-between rounded-field px-2.5 hover:bg-surface-hover"
+                  className="flex h-9 items-center justify-between rounded-[0.625rem] px-2.5 hover:bg-surface-hover"
                 >
                   <span className="flex items-center gap-2 text-[0.75rem] font-medium text-ink">
                     <span
@@ -1133,7 +1165,7 @@ export function ServersView() {
                 setModeMenuOpen(false);
                 setActiveTab("settings", "cores");
               }}
-              className="btn-secondary mt-1 flex h-9 items-center justify-center rounded-field text-[0.6875rem] font-medium text-ink-2 hover:text-ink"
+              className="btn-secondary mt-1 flex h-9 items-center justify-center rounded-full text-[0.75rem] font-medium"
             >
               {t.servers.manageCores}
             </button>
@@ -1145,6 +1177,7 @@ export function ServersView() {
           <ConnectHeroButton
             status={connection.status}
             isBusy={isConnecting}
+            hasServer={Boolean(activeServer)}
             label={isConnected ? t.servers.connected : connecting ? t.servers.connecting : t.servers.connect}
             cancelLabel={t.servers.cancelConnecting}
             onClick={toggleConnect}
@@ -1162,7 +1195,13 @@ export function ServersView() {
                   ? extractFlag(activeServer.name)
                   : null;
               return (
-                <div className="flex max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-3 py-1">
+                <div
+                  className={`flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 ${
+                    theme === "material3"
+                      ? "bg-[var(--surface-container-high)]"
+                      : "border border-line bg-surface-subtle"
+                  }`}
+                >
                   {settings.smart_select ? (
                     <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-2" />
                   ) : activeFlagInfo?.flag ? (
@@ -1181,62 +1220,71 @@ export function ServersView() {
               );
             })()}
             {activeServer && (
-              <span className="font-mono text-[0.6875rem] text-ink-3">{protocolTag(activeServer)}</span>
-            )}
-            {effectiveCorePreview !== settings.core_backend && (
-              <span className="badge-info inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium">
-                <Info className="h-3 w-3 shrink-0" />
-                {t.servers.effectiveCore}: {effectiveCorePreview}
+              <span className="font-mono text-[0.6875rem] tracking-wide text-ink-3">
+                {theme === "liquid-fluid"
+                  ? protocolTag(activeServer).replace(/\s*\/\s*/g, " · ")
+                  : protocolTag(activeServer)}
               </span>
             )}
-            {(() => {
-              const ks = snapshot.kill_switch;
-              const pill = ks.blocking_traffic
-                ? {
-                    cls: "badge-error",
-                    icon: ShieldAlert,
-                    text: t.killSwitch.pillBlocking,
-                  }
-                : ks.armed
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {effectiveCorePreview !== settings.core_backend && (
+                <span className="badge-info inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium">
+                  <Info className="h-3 w-3 shrink-0" />
+                  {t.servers.effectiveCore}: {effectiveCorePreview}
+                </span>
+              )}
+              {(() => {
+                const ks = snapshot.kill_switch;
+                const pill = ks.blocking_traffic
                   ? {
-                      cls: "badge-ok",
-                      icon: ShieldCheck,
-                      text:
-                        ks.armed_mode === "always_on"
-                          ? t.killSwitch.pillStrict
-                          : t.killSwitch.pillProtected,
+                      cls: "badge-error",
+                      icon: ShieldAlert,
+                      text: t.killSwitch.pillBlocking,
                     }
-                  : ks.mode === "session"
+                  : ks.armed
                     ? {
-                        cls: "badge-info",
-                        icon: Shield,
-                        text: t.killSwitch.pillStandby,
+                        cls: "badge-ok",
+                        icon: ShieldCheck,
+                        text:
+                          ks.armed_mode === "always_on"
+                            ? t.killSwitch.pillStrict
+                            : t.killSwitch.pillProtected,
                       }
-                    : {
-                        cls: "border border-line bg-surface-subtle text-ink-3 hover:text-ink",
-                        icon: Shield,
-                        text: t.killSwitch.pillOff,
-                      };
-              const KsIcon = pill.icon;
-              return (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("settings", "tunnel")}
-                  title={t.killSwitch.openSettingsHint}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium transition-opacity hover:opacity-90 ${pill.cls}`}
-                >
-                  <KsIcon className="h-3 w-3 shrink-0" />
-                  <span>{pill.text}</span>
-                </button>
-              );
-            })()}
+                    : ks.mode === "session"
+                      ? {
+                          cls: "badge-info",
+                          icon: Shield,
+                          text: t.killSwitch.pillStandby,
+                        }
+                      : {
+                          cls:
+                            theme === "material3"
+                              ? "bg-[var(--surface-container-high)] text-ink-3 hover:text-ink"
+                              : "border border-line-subtle bg-surface-subtle text-ink-3 hover:text-ink",
+                          icon: Shield,
+                          text: t.killSwitch.pillOff,
+                        };
+                const KsIcon = pill.icon;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("settings", "tunnel")}
+                    title={t.killSwitch.openSettingsHint}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium transition-opacity hover:opacity-90 ${pill.cls}`}
+                  >
+                    <KsIcon className="h-3 w-3 shrink-0" />
+                    <span>{pill.text}</span>
+                  </button>
+                );
+              })()}
+            </div>
           </div>
         </div>
 
         {/* Bottom: Ping Test + Live Speed + Actionable Warnings/Errors */}
         <div className="flex w-full min-w-0 shrink-0 flex-col gap-2.5">
           {tunConflict && (
-            <div className="badge-warn flex min-w-0 flex-col gap-2 rounded-row p-2.5 text-[0.6875rem]">
+            <div className="badge-warn flex min-w-0 flex-col gap-2 rounded-row p-2.5 text-[0.75rem]">
               <div className="flex items-start gap-2">
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span className="break-words [overflow-wrap:anywhere]">{t.servers.tunDisabledWarning}</span>
@@ -1244,7 +1292,7 @@ export function ServersView() {
               <button
                 type="button"
                 onClick={() => updateSettings({ advanced: { tun_enabled: true } }, true)}
-                className="btn-secondary inline-flex h-8 items-center justify-center rounded-full px-3 text-[0.6875rem] font-semibold"
+                className="btn-secondary inline-flex h-8 items-center justify-center rounded-full px-3 text-[0.75rem] font-semibold"
               >
                 {t.servers.enableTun}
               </button>
@@ -1253,24 +1301,55 @@ export function ServersView() {
 
           <motion.button
             type="button"
-            whileTap={{ scale: 0.95, transition: tokens.spatialFast }}
+            whileTap={{ scale: 0.96, transition: tokens.spatialFast }}
             disabled={isTargetPinging || !targetPingServer}
-            title={targetPingServer?.ping_error ?? undefined}
+            title={
+              targetPingServer?.ping_error ??
+              (theme === "liquid-fluid" ? `${t.servers.pingTest} (${pingTypeLabel})` : undefined)
+            }
             onClick={() => targetPingServer && pingServer(targetPingServer.id)}
-            className="btn-tonal-primary flex min-h-[3rem] w-full items-center justify-center gap-2 rounded-full px-4 py-1.5"
+            className={
+              theme === "liquid-fluid"
+                ? "btn-secondary flex h-11 w-full items-center justify-between gap-2 rounded-full px-4"
+                : "btn-tonal-primary flex min-h-[2.75rem] w-full items-center justify-center gap-2 rounded-full px-4 py-1.5"
+            }
           >
-            {isTargetPinging ? (
-              <ExpressiveLoader size={16} />
+            {theme === "liquid-fluid" ? (
+              <>
+                <span className="flex min-w-0 items-center gap-2">
+                  {isTargetPinging ? (
+                    <ExpressiveLoader size={15} color="var(--accent)" />
+                  ) : (
+                    <Activity className="h-4 w-4 shrink-0 text-accent" strokeWidth={2} />
+                  )}
+                  <span className="truncate text-[0.8125rem] font-semibold text-ink">
+                    {t.servers.pingTest}
+                  </span>
+                </span>
+                <span className="shrink-0 truncate font-mono text-[0.6875rem] font-medium tabular-nums text-ink-3">
+                  {targetPingServer?.ping_ms !== null && targetPingServer?.ping_ms !== undefined
+                    ? `${targetPingServer.ping_ms}ms`
+                    : targetPingServer?.ping_error
+                      ? t.servers.pingUnavailable
+                      : pingTypeLabel}
+                </span>
+              </>
             ) : (
-              <Activity className="h-4 w-4 shrink-0" strokeWidth={2} />
+              <>
+                {isTargetPinging ? (
+                  <ExpressiveLoader size={16} />
+                ) : (
+                  <Activity className="h-4 w-4 shrink-0" strokeWidth={2} />
+                )}
+                <span className="flex flex-col items-center leading-tight">
+                  <span className="text-[0.8125rem] font-semibold">{t.servers.pingTest}</span>
+                  <span className="text-[0.6875rem] font-medium opacity-80">
+                    {pingTypeLabel}
+                    {pingResultSuffix}
+                  </span>
+                </span>
+              </>
             )}
-            <span className="flex flex-col items-center leading-tight">
-              <span className="text-[0.8125rem] font-semibold">{t.servers.pingTest}</span>
-              <span className="text-[0.625rem] font-medium opacity-75">
-                {pingTypeLabel}
-                {pingResultSuffix}
-              </span>
-            </span>
           </motion.button>
 
           <LiveTrafficPill />

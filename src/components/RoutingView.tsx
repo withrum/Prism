@@ -496,7 +496,7 @@ export function RoutingView() {
               setSubTab("rules");
               setView({ kind: "list" });
             }}
-            className={`font-semibold transition-colors ${
+            className={`m3-title-large transition-colors ${
               view.kind === "list" && subTab === "rules"
                 ? "text-ink"
                 : "text-ink-2 hover:text-ink"
@@ -616,7 +616,7 @@ export function RoutingView() {
                 aria-label={t.routingTab.menuLabel}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                className="hit-target flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface-row text-ink-2 hover:bg-surface-row-hover hover:text-ink"
+                className="m3-icon-btn-tonal hit-target flex h-10 w-10 items-center justify-center rounded-full"
               >
                 <MoreHorizontal className="h-4 w-4" />
               </button>
@@ -638,7 +638,7 @@ export function RoutingView() {
                         setAddTitle("");
                         setAddStep("pick");
                       }}
-                      className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                      className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
                       <Plus className="h-4 w-4 text-ink-2" />
                       {t.routingTab.addProfile}
@@ -647,7 +647,7 @@ export function RoutingView() {
                       type="button"
                       role="menuitem"
                       onClick={() => void handleImportClipboard()}
-                      className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                      className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
                       <ClipboardPaste className="h-4 w-4 text-ink-2" />
                       {t.routingTab.importClipboard}
@@ -661,7 +661,7 @@ export function RoutingView() {
                         setImportSubId("__server_list__");
                         setImportOpen(true);
                       }}
-                      className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                      className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
                       <Link2 className="h-4 w-4 text-ink-2" />
                       {t.routingTab.importLink}
@@ -677,7 +677,7 @@ export function RoutingView() {
                           setMenuOpen(false);
                           void selectRoutingProfile(draft.id);
                         }}
-                        className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                        className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                       >
                         <Check className="h-4 w-4 text-[var(--sem-green)]" />
                         {t.routingTab.setActive}
@@ -690,7 +690,7 @@ export function RoutingView() {
                         setMenuOpen(false);
                         void handleToggleRawMode();
                       }}
-                      className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                      className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
                       <Code2 className="h-4 w-4 text-ink-2" />
                       {rawMode ? t.routingTab.visualMode : t.routingTab.rawJsonMode}
@@ -704,7 +704,7 @@ export function RoutingView() {
                         if (res.ok) pushToast("success", t.routingTab.happLinkCopied);
                         else pushToast("error", t.errors.clipboardWriteFailed);
                       }}
-                      className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                      className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
                       <Link2 className="h-4 w-4 text-ink-2" />
                       {t.routingTab.copyHappLink}
@@ -718,7 +718,7 @@ export function RoutingView() {
                         if (res.ok) pushToast("success", t.routingTab.jsonCopied);
                         else pushToast("error", t.errors.clipboardWriteFailed);
                       }}
-                      className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
+                      className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-ink hover:bg-surface-hover"
                     >
                       <Copy className="h-4 w-4 text-ink-2" />
                       {t.routingTab.copyJson}
@@ -733,7 +733,7 @@ export function RoutingView() {
                             setMenuOpen(false);
                             setDeleteTarget(draft);
                           }}
-                          className="flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[0.75rem] text-[var(--sem-red-fg)] hover:bg-[var(--sem-red-soft)]"
+                          className="flex h-9 items-center gap-2.5 rounded-[0.625rem] px-2.5 text-[0.75rem] text-[var(--sem-red-fg)] hover:bg-[var(--sem-red-soft)]"
                         >
                           <Trash2 className="h-4 w-4" />
                           {t.routingTab.deleteConfig}
@@ -813,7 +813,7 @@ export function RoutingView() {
               {/* Subscription-bound routing groups */}
               {groupedProfiles.subGroups.map(({ sub, items }) => (
                 <section key={sub.id} className="flex shrink-0 flex-col gap-1.5">
-                  <h3 className="px-1 text-[0.75rem] font-semibold uppercase tracking-wide text-ink-2">
+                  <h3 className="m3-label-large px-1 text-ink-2">
                     {subLabel(sub)}
                   </h3>
                   <div className="m3-group-list">
@@ -833,7 +833,7 @@ export function RoutingView() {
 
               {/* Server List (Default + User profiles) */}
               <section className="flex shrink-0 flex-col gap-1.5">
-                <h3 className="px-1 text-[0.75rem] font-semibold uppercase tracking-wide text-ink-2">
+                <h3 className="m3-label-large px-1 text-ink-2">
                   {t.routingTab.serverList}
                 </h3>
                 <div className="m3-group-list">
@@ -989,13 +989,13 @@ export function RoutingView() {
                         <span className="text-[0.8125rem] font-semibold text-ink">
                           {t.routingTab.editRules}
                         </span>
-                        <span className="badge-info rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+                        <span className="badge-info rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
                           {t.routingTab.bucketProxy}: {draft.ProxySites.length + draft.ProxyIp.length}
                         </span>
-                        <span className="badge-ok rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+                        <span className="badge-ok rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
                           {t.routingTab.bucketDirect}: {draft.DirectSites.length + draft.DirectIp.length}
                         </span>
-                        <span className="badge-error rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+                        <span className="badge-error rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
                           {t.routingTab.bucketBlock}: {draft.BlockSites.length + draft.BlockIp.length}
                         </span>
                       </div>
@@ -1184,7 +1184,7 @@ export function RoutingView() {
                             <span className="text-[0.875rem] font-semibold text-ink">
                               {activeBucketLabel(bucket)}
                             </span>
-                            <span className={`${badgeCls} rounded-full px-2 py-0.5 text-[0.625rem] font-semibold tabular-nums`}>
+                            <span className={`${badgeCls} rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold tabular-nums`}>
                               {domCount + ipCount}
                             </span>
                           </div>
@@ -1267,7 +1267,7 @@ export function RoutingView() {
               <button
                 type="button"
                 onClick={handleDiscard}
-                className="btn-secondary h-9 rounded-full px-4 text-[0.75rem] font-medium"
+                className="btn-text h-10 rounded-full px-4 text-[0.8125rem] font-semibold"
               >
                 {t.routingTab.discard}
               </button>
@@ -1275,7 +1275,7 @@ export function RoutingView() {
                 type="button"
                 disabled={saving || (rawMode && (!jsonText.trim() || Boolean(jsonError)))}
                 onClick={() => void handleSaveDraft()}
-                className="btn-tonal-primary inline-flex h-9 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
+                className="btn-filled-primary inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
               >
                 {saving ? <ExpressiveLoader size={14} /> : <Save className="h-3.5 w-3.5" />}
                 {t.routingTab.saveChanges}
@@ -1393,7 +1393,7 @@ function ProfileRow({
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate text-[0.875rem] font-semibold text-ink">{displayName}</span>
             {isActive && (
-              <span className="badge-ok shrink-0 rounded-full px-2 py-0.5 text-[0.625rem] font-semibold">
+              <span className="badge-ok shrink-0 rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold">
                 {t.routingTab.activeBadge}
               </span>
             )}
@@ -1734,13 +1734,13 @@ function BucketRuleEditor({
   return (
     <>
       <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
+        <Search className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
         <input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder={t.routingTab.filterRules}
           aria-label={t.routingTab.filterRules}
-          className="content-input h-10 w-full pl-9 pr-3 text-[0.75rem] placeholder:text-ink-3"
+          className="m3-search-bar h-10 w-full pl-10 pr-4 text-[0.8125rem] placeholder:text-ink-3"
         />
       </div>
 
@@ -2245,7 +2245,7 @@ function AddProfileModal({
             <button
               type="button"
               onClick={onClose}
-              className="btn-secondary h-10 rounded-full px-4 text-[0.75rem] font-medium"
+              className="btn-text h-10 rounded-full px-4 text-[0.8125rem] font-semibold"
             >
               {t.addModal.cancel}
             </button>
@@ -2260,10 +2260,10 @@ function AddProfileModal({
           className="flex flex-col gap-4"
         >
           <div>
-            <h2 id={titleId} className="text-[0.9375rem] font-semibold text-ink">
+            <h2 id={titleId} className="m3-title-large text-ink">
               {t.routingTab.enterTitle}
             </h2>
-            <p id={descId} className="mt-0.5 text-[0.6875rem] text-ink-2">
+            <p id={descId} className="mt-1 text-[0.75rem] text-ink-2">
               {selectedSubId
                 ? subLabel(subscriptions.find((x) => x.id === selectedSubId) ?? subscriptions[0])
                 : t.routingTab.serverList}
@@ -2286,7 +2286,7 @@ function AddProfileModal({
             <button
               type="button"
               onClick={onBack}
-              className="btn-secondary h-10 rounded-full px-4 text-[0.75rem] font-medium"
+              className="btn-secondary h-10 rounded-full px-4 text-[0.8125rem] font-medium"
             >
               {t.common.back}
             </button>
@@ -2294,14 +2294,14 @@ function AddProfileModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="btn-secondary h-10 rounded-full px-4 text-[0.75rem] font-medium"
+                className="btn-text h-10 rounded-full px-4 text-[0.8125rem] font-semibold"
               >
                 {t.addModal.cancel}
               </button>
               <button
                 type="submit"
                 disabled={busy || !title.trim()}
-                className="btn-tonal-primary inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
+                className="btn-filled-primary inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
               >
                 {busy && <ExpressiveLoader size={14} />}
                 {t.routingTab.create}
@@ -2357,10 +2357,10 @@ function ImportProfileModal({
       panelClassName="gap-4"
     >
       <div>
-        <h2 id={titleId} className="text-[0.9375rem] font-semibold text-ink">
+        <h2 id={titleId} className="m3-title-large text-ink">
           {t.routingTab.importTitle}
         </h2>
-        <p id={descId} className="mt-0.5 text-[0.6875rem] text-ink-2">
+        <p id={descId} className="mt-1 text-[0.75rem] text-ink-2">
           {t.routingTab.importDesc}
         </p>
       </div>
@@ -2394,14 +2394,14 @@ function ImportProfileModal({
         <button
           type="button"
           onClick={onClose}
-          className="btn-secondary h-10 rounded-full px-4 text-[0.75rem] font-medium"
+          className="btn-text h-10 rounded-full px-4 text-[0.8125rem] font-semibold"
         >
           {t.addModal.cancel}
         </button>
         <button
           type="submit"
           disabled={busy || !text.trim()}
-          className="btn-tonal-primary inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
+          className="btn-filled-primary inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
         >
           {busy ? <ExpressiveLoader size={14} /> : <Download className="h-3.5 w-3.5" />}
           {t.routingTab.importBtn}

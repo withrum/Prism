@@ -54,7 +54,7 @@ export function KillSwitchBanner() {
           transition={tokens.effectsFast}
           className="shrink-0 overflow-hidden px-4 pt-3"
         >
-          <div className="badge-error flex flex-wrap items-center justify-between gap-3 rounded-card border border-[var(--sem-red)]/40 px-4 py-3 shadow-sm">
+          <div className="badge-error flex flex-wrap items-center justify-between gap-3 rounded-card px-4 py-3">
             <div className="flex min-w-0 flex-1 items-start gap-3">
               <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" strokeWidth={2.1} />
               <div className="min-w-0 flex-1">
@@ -112,7 +112,7 @@ export function KillSwitchBanner() {
                 type="button"
                 disabled={isUpdatingKillSwitch}
                 onClick={() => void disableKillSwitch()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--sem-red)] px-4 text-[0.75rem] font-semibold text-[var(--sem-red-on)] transition-opacity hover:opacity-90 disabled:opacity-60"
+                className="btn-filled-error inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-[0.75rem] font-semibold"
               >
                 {isUpdatingKillSwitch ? (
                   <ExpressiveLoader size={14} color="var(--sem-red-on)" />

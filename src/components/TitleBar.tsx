@@ -1,16 +1,29 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ClipboardPaste, Eye, EyeOff, Minus, Square, X } from "lucide-react";
+import {
+  ClipboardPaste,
+  Eye,
+  EyeOff,
+  Menu,
+  Minus,
+  PanelLeftClose,
+  Square,
+  X,
+} from "lucide-react";
 import { motion } from "framer-motion";
 import { useI18n } from "../i18n";
+import { useMotionTokens } from "../lib/motion";
 import { usePrismStore } from "../store/usePrismStore";
 
 export function TitleBar() {
   const snapshot = usePrismStore((s) => s.snapshot);
+  const sidebarCollapsed = usePrismStore((s) => s.sidebarCollapsed);
+  const toggleSidebar = usePrismStore((s) => s.toggleSidebar);
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const flushPendingMutations = usePrismStore((s) => s.flushPendingMutations);
   const { t } = useI18n();
+  const tokens = useMotionTokens();
   const [isMaximized, setIsMaximized] = useState(false);
 
   const privacy = snapshot?.settings.privacy_mode ?? false;
@@ -52,7 +65,9 @@ export function TitleBar() {
     document.documentElement.dataset.maximized = isMaximized ? "true" : "false";
   }, [isMaximized]);
 
-  const statusMeta =
+  // Refracted rays of the Prism triangle subtly reflect live connection status
+  // without a noisy dashboard status pill.
+  const rayMeta =
     status === "connected"
       ? { color: "var(--sem-green)", label: t.status.connected }
       : status === "connecting"
@@ -66,28 +81,83 @@ export function TitleBar() {
   return (
     <header
       data-tauri-drag-region
-      className="flex h-12 shrink-0 items-center justify-between border-b border-line-subtle px-3 select-none"
+      className="prism-chrome-top relative flex h-12 shrink-0 items-center justify-between pl-4 pr-3 select-none"
     >
-      <div data-tauri-drag-region className="flex items-center gap-2.5 pl-1">
-        <div
-          data-tauri-drag-region
-          className="flex h-7 w-7 items-center justify-center rounded-lg border border-line bg-surface-subtle"
+      {/* Left: Sidebar rail toggle aligned with the collapsed rail center (36px) */}
+      <div className="flex items-center">
+        <motion.button
+          type="button"
+          whileTap={{ scale: 0.94, transition: tokens.spatialFast }}
+          onClick={toggleSidebar}
+          title={sidebarCollapsed ? t.sidebar.expand : t.sidebar.collapse}
+          aria-label={sidebarCollapsed ? t.sidebar.expand : t.sidebar.collapse}
+          aria-expanded={!sidebarCollapsed}
+          className="hit-target flex items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink"
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M12 3L3.5 19H20.5L12 3Z" stroke="currentColor" className="text-ink" strokeWidth="1.75" strokeLinejoin="round" />
-            <path d="M14.5 11.5L21 13.5" stroke="var(--accent-2)" strokeWidth="1.75" strokeLinecap="round" />
-            <path d="M15.8 14L21 16.8" stroke="var(--accent)" strokeWidth="1.75" strokeLinecap="round" />
-          </svg>
-        </div>
-        <span data-tauri-drag-region className="text-[0.8125rem] font-semibold tracking-tight text-ink">
-          {t.appName}
-        </span>
-        <div className="flex items-center gap-1.5 rounded-full border border-line bg-surface-subtle px-2.5 py-0.5">
-          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: statusMeta.color }} />
-          <span className="text-[0.6875rem] font-medium text-ink-2">{statusMeta.label}</span>
-        </div>
+          {sidebarCollapsed ? (
+            <Menu className="h-[1.125rem] w-[1.125rem]" strokeWidth={1.9} />
+          ) : (
+            <PanelLeftClose className="h-[1.125rem] w-[1.125rem]" strokeWidth={1.9} />
+          )}
+        </motion.button>
       </div>
 
+      {/* Center: Material 3 Center-Aligned App Title & Status-Tinted Prism Logo */}
+      <div
+        data-tauri-drag-region
+        title={`${t.appName} — ${rayMeta.label}`}
+        aria-label={`${t.appName}: ${rayMeta.label}`}
+        className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2"
+      >
+        <svg
+          data-tauri-drag-region
+          width="24"
+          height="21"
+          viewBox="0 0 28 24"
+          fill="none"
+          aria-hidden="true"
+          className="pointer-events-none shrink-0"
+        >
+          {/* Soft subtle glow behind active rays so status reads cleanly without screaming */}
+          {status !== "disconnected" && (
+            <g stroke={rayMeta.color} strokeWidth="4.4" strokeLinecap="round" opacity={0.24}>
+              <path d="M14.2 10.6L26 12.6" />
+              <path d="M15.8 14.2L26 17.6" />
+            </g>
+          )}
+          <path
+            d="M10.5 3L2.5 20H18.5L10.5 3Z"
+            stroke="currentColor"
+            className="text-ink"
+            strokeWidth="1.9"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M14.2 10.6L26 12.6"
+            stroke={rayMeta.color}
+            strokeWidth="2.15"
+            strokeLinecap="round"
+            opacity={status === "disconnected" ? 0.78 : 1}
+            style={{ transition: "stroke 200ms ease, opacity 200ms ease" }}
+          />
+          <path
+            d="M15.8 14.2L26 17.6"
+            stroke={rayMeta.color}
+            strokeWidth="2.15"
+            strokeLinecap="round"
+            opacity={status === "disconnected" ? 0.6 : 0.95}
+            style={{ transition: "stroke 200ms ease, opacity 200ms ease" }}
+          />
+        </svg>
+        <span
+          data-tauri-drag-region
+          className="text-[0.9375rem] font-semibold tracking-[-0.015em] text-ink"
+        >
+          {t.appName}
+        </span>
+      </div>
+
+      {/* Right: Quick utilities + Window controls */}
       <div className="flex items-center gap-0.5">
         <motion.button
           type="button"
@@ -113,7 +183,7 @@ export function TitleBar() {
           <ClipboardPaste className="h-4 w-4" strokeWidth={1.85} />
         </motion.button>
 
-        <div className="mx-1 h-4 w-px bg-line" />
+        <div className="mx-1 h-4 w-px bg-line-subtle" />
 
         <motion.button
           type="button"

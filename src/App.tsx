@@ -69,11 +69,12 @@ export default function App() {
     };
   }, [init]);
 
-  // Apply root theme, mode, isolated M3 & Liquid Fluid palettes, language & real rem UI scale.
+  // Apply root theme, mode, solid-fallback flag (for portals/toasts), isolated M3 & Liquid Fluid palettes, language & real rem UI scale.
   useEffect(() => {
     const html = document.documentElement;
     html.dataset.theme = theme;
     html.dataset.mode = themeMode;
+    html.dataset.solidFallback = solidFallback ? "true" : "false";
     html.lang = lang;
     applyMaterial3Palette(m3Accent, themeMode);
     applyLiquidFluidPalette(fluidAccent, themeMode);
@@ -83,7 +84,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-  }, [theme, themeMode, m3Accent, fluidAccent, lang]);
+  }, [theme, themeMode, solidFallback, m3Accent, fluidAccent, lang]);
 
   useEffect(() => {
     document.documentElement.style.fontSize = `${(16 * uiScale) / 100}px`;
@@ -94,6 +95,55 @@ export default function App() {
       autoCollapsedRef.current = false;
     }
   }, [uiScale, setSidebarCollapsed]);
+
+  // Pause ambient Liquid Fluid aurora drift when the window is hidden or unfocused to minimize idle GPU usage.
+  useEffect(() => {
+    const syncInactive = () => {
+      document.documentElement.dataset.windowInactive =
+        document.hidden || !document.hasFocus() ? "true" : "false";
+    };
+    syncInactive();
+    document.addEventListener("visibilitychange", syncInactive);
+    window.addEventListener("blur", syncInactive);
+    window.addEventListener("focus", syncInactive);
+    return () => {
+      document.removeEventListener("visibilitychange", syncInactive);
+      window.removeEventListener("blur", syncInactive);
+      window.removeEventListener("focus", syncInactive);
+    };
+  }, []);
+
+  // Genuine keyboard navigation modality tracking so OS keys (Super/Meta, Alt+Tab)
+  // and window focus restoration never paint stray focus rings on mouse-clicked buttons.
+  useEffect(() => {
+    const NAV_KEYS = new Set([
+      "Tab",
+      "ArrowUp",
+      "ArrowDown",
+      "ArrowLeft",
+      "ArrowRight",
+      "Home",
+      "End",
+    ]);
+    const setKeyboard = () => {
+      document.documentElement.dataset.focusModality = "keyboard";
+    };
+    const clearKeyboard = () => {
+      delete document.documentElement.dataset.focusModality;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (NAV_KEYS.has(e.key)) setKeyboard();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", clearKeyboard, true);
+    window.addEventListener("blur", clearKeyboard);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", clearKeyboard, true);
+      window.removeEventListener("blur", clearKeyboard);
+    };
+  }, []);
 
   // Global scale shortcuts: Ctrl + = / +, Ctrl + -, Ctrl + 0, Ctrl + Wheel
   useEffect(() => {
@@ -141,43 +191,46 @@ export default function App() {
 
           <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
             <TitleBar />
-            <KillSwitchBanner />
 
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <Sidebar />
 
-              <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4">
-                {!initialized ? (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-3 text-xs text-ink-3">
-                    <ExpressiveLoader size={32} color="var(--accent)" />
-                    <span>{t.loading}</span>
-                  </div>
-                ) : (
-                  <TabErrorBoundary resetKey={activeTab}>
-                    <motion.div
-                      key={activeTab}
-                      initial={{ opacity: 0, y: 6 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={tokens.effectsFast}
-                      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-                    >
-                      {activeTab === "servers" ? (
-                        <ServersView />
-                      ) : activeTab === "routing" ? (
-                        <RoutingView />
-                      ) : activeTab === "settings" ? (
-                        <SettingsView />
-                      ) : activeTab === "statistics" ? (
-                        <StatisticsView />
-                      ) : activeTab === "logs" ? (
-                        <LogsPanel />
-                      ) : (
-                        <AboutView />
-                      )}
-                    </motion.div>
-                  </TabErrorBoundary>
-                )}
-              </main>
+              <div className="prism-main-sheet flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                <KillSwitchBanner />
+
+                <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4">
+                  {!initialized ? (
+                    <div className="flex flex-1 flex-col items-center justify-center gap-3 text-xs text-ink-3">
+                      <ExpressiveLoader size={32} color="var(--accent)" />
+                      <span>{t.loading}</span>
+                    </div>
+                  ) : (
+                    <TabErrorBoundary resetKey={activeTab}>
+                      <motion.div
+                        key={activeTab}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={tokens.effectsFast}
+                        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+                      >
+                        {activeTab === "servers" ? (
+                          <ServersView />
+                        ) : activeTab === "routing" ? (
+                          <RoutingView />
+                        ) : activeTab === "settings" ? (
+                          <SettingsView />
+                        ) : activeTab === "statistics" ? (
+                          <StatisticsView />
+                        ) : activeTab === "logs" ? (
+                          <LogsPanel />
+                        ) : (
+                          <AboutView />
+                        )}
+                      </motion.div>
+                    </TabErrorBoundary>
+                  )}
+                </main>
+              </div>
             </div>
           </div>
         </div>

@@ -119,7 +119,7 @@ export function ModalDialog({
     exit: { opacity: 0, scale: 0.96, y: 8 },
     transition: tokens.spatialSlow,
     onClick: (e: React.MouseEvent) => e.stopPropagation(),
-    className: `prism-surface-floating flex max-h-[90vh] w-full flex-col overflow-y-auto rounded-card p-5 outline-none ${maxWidthClass} ${panelClassName}`,
+    className: `m3-dialog flex max-h-[90vh] w-full flex-col overflow-y-auto p-6 outline-none ${maxWidthClass} ${panelClassName}`,
   };
 
   return createPortal(

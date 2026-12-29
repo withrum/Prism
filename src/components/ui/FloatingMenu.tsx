@@ -179,7 +179,7 @@ export function FloatingMenu({
             width: pos.width,
             maxHeight: pos.maxHeight,
           }}
-          className={`prism-surface-floating z-[70] flex flex-col overflow-y-auto rounded-card p-1.5 ${className}`}
+          className={`prism-surface-floating z-[70] flex flex-col overflow-y-auto rounded-2xl p-1.5 ${className}`}
         >
           {children}
         </motion.div>

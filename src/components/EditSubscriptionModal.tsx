@@ -93,10 +93,10 @@ export function EditSubscriptionModal() {
     >
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 id={titleId} className="text-[0.9375rem] font-semibold text-ink">
+          <h2 id={titleId} className="m3-title-large text-ink">
             {t.editSubModal.title}
           </h2>
-          <p id={descId} className="mt-0.5 text-[0.6875rem] text-ink-2">
+          <p id={descId} className="mt-1 text-[0.75rem] text-ink-2">
             {t.editSubModal.subtitle}
           </p>
         </div>
@@ -195,14 +195,14 @@ export function EditSubscriptionModal() {
         <button
           type="button"
           onClick={close}
-          className="btn-secondary h-11 rounded-full px-4 text-[0.75rem] font-medium text-ink-2 hover:text-ink"
+          className="btn-text h-10 rounded-full px-4 text-[0.8125rem] font-semibold"
         >
           {t.addModal.cancel}
         </button>
         <button
           type="submit"
           disabled={busy || !urlValid}
-          className="btn-tonal-primary inline-flex h-11 items-center gap-2 rounded-full px-5 text-[0.75rem] font-semibold"
+          className="btn-filled-primary inline-flex h-10 items-center gap-2 rounded-full px-5 text-[0.8125rem] font-semibold"
         >
           {busy && <ExpressiveLoader size={16} />}
           {t.editSubModal.save}

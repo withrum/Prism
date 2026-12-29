@@ -72,7 +72,7 @@ export function ConfigPreviewModal() {
     >
       <div className="flex shrink-0 items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 id={titleId} className="text-[0.9375rem] font-semibold text-ink">
+          <h2 id={titleId} className="m3-title-large text-ink">
             {t.configModal.title}
           </h2>
           {preview && (

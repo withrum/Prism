@@ -45,11 +45,11 @@ import {
   DEFAULT_FLUID_ACCENT,
   FLUID_PRESETS,
   getFluidPreviewGradient,
+  getFluidSwatchTokens,
 } from "../theme/liquidFluid";
 import {
-  contrastInkForHex,
   DEFAULT_M3_ACCENT,
-  getM3PreviewGradient,
+  getM3SwatchTones,
   isValidHex,
   M3_PRESETS,
 } from "../theme/material3";
@@ -69,9 +69,15 @@ import type {
   UserAgentPreset,
 } from "../types/prism";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
-import { ExpressiveLoader, ExpressiveShapeBadge, WavyProgress } from "./ui/ExpressiveShape";
+import {
+  ExpressiveLoader,
+  ExpressiveShape,
+  ExpressiveShapeBadge,
+  WavyProgress,
+} from "./ui/ExpressiveShape";
+import { M3Slider } from "./ui/M3Slider";
 import { PrismSelect } from "./ui/PrismSelect";
-import { PrismSwitchRow } from "./ui/PrismSwitch";
+import { PrismSwitch, PrismSwitchRow, PrismSwitchThumb } from "./ui/PrismSwitch";
 
 const INTERVAL_PRESETS = [0, 15, 30, 60, 120, 360, 720, 1440];
 
@@ -106,8 +112,13 @@ const SERVER_DNS_PRESETS = [
 export function SettingsView() {
   const section = usePrismStore((s) => s.settingsSection);
   const setSection = usePrismStore((s) => s.setSettingsSection);
+  const themeMode = usePrismStore((s) => s.snapshot?.settings.interface.theme_mode);
+  const updateSettings = usePrismStore((s) => s.updateSettings);
   const { t } = useI18n();
+  const theme = useAppTheme();
   const tokens = useMotionTokens();
+  const isM3 = theme === "material3";
+  const isDark = themeMode !== "light";
   const [searchQuery, setSearchQuery] = useState("");
 
   const hubItems = useMemo(
@@ -224,21 +235,21 @@ export function SettingsView() {
       </div>
 
       {/* Desktop two-pane layout */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-[min(15.5rem,28vw)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 md:grid-cols-[min(14.5rem,26vw)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
         {/* Left navigation rail (hidden on narrow mobile when a section is open) */}
         <aside
-          className={`flex min-h-0 flex-col gap-2.5 overflow-hidden ${
+          className={`flex min-h-0 flex-col gap-3 overflow-hidden ${
             section ? "hidden md:flex" : "flex"
           }`}
         >
           <div className="relative shrink-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.settings.searchPlaceholder}
               aria-label={t.settings.searchPlaceholder}
-              className="content-input h-10 w-full pl-9 pr-3 text-[0.75rem] placeholder:text-ink-3"
+              className="m3-search-bar h-10 w-full pl-10 pr-3.5 text-[0.8125rem] placeholder:text-ink-3"
             />
           </div>
 
@@ -265,14 +276,35 @@ export function SettingsView() {
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-3">
-                      <ExpressiveShapeBadge shape="squircle" size={34}>
-                        <Icon className="h-4 w-4" strokeWidth={1.85} />
-                      </ExpressiveShapeBadge>
+                      {isSelected && isM3 ? (
+                        <ExpressiveShapeBadge
+                          shape="squircle"
+                          size={32}
+                          fill="var(--primary)"
+                          color="var(--on-primary)"
+                        >
+                          <Icon className="h-4 w-4" strokeWidth={2.1} />
+                        </ExpressiveShapeBadge>
+                      ) : (
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${
+                            isSelected
+                              ? "bg-accent-soft text-[var(--accent-on-soft)] md:bg-transparent"
+                              : "text-ink-2"
+                          }`}
+                        >
+                          <Icon className="h-[1.0625rem] w-[1.0625rem]" strokeWidth={1.85} />
+                        </span>
+                      )}
                       <div className="flex min-w-0 flex-col">
-                        <span className="truncate text-[0.8125rem] font-semibold text-ink">
+                        <span
+                          className={`truncate text-[0.875rem] text-ink ${
+                            isSelected ? "font-semibold" : "font-medium"
+                          }`}
+                        >
                           {label}
                         </span>
-                        <span className="truncate text-[0.6875rem] text-ink-2 md:hidden">
+                        <span className="truncate text-[0.75rem] text-ink-2 md:hidden">
                           {desc}
                         </span>
                       </div>
@@ -285,9 +317,9 @@ export function SettingsView() {
           </nav>
         </aside>
 
-        {/* Right content pane */}
+        {/* Right content pane — constrained to comfortable M3 reading column (max-w-46rem) */}
         <div
-          className={`flex min-h-0 min-w-0 flex-col overflow-y-auto pr-1 pb-2 ${
+          className={`flex min-h-0 min-w-0 flex-col overflow-y-auto pr-1 pb-4 ${
             section ? "flex" : "hidden md:flex"
           }`}
         >
@@ -296,8 +328,27 @@ export function SettingsView() {
             initial={{ opacity: 0, x: 8 }}
             animate={{ opacity: 1, x: 0 }}
             transition={tokens.effectsFast}
-            className="flex shrink-0 flex-col gap-4"
+            className="flex w-full max-w-[46rem] shrink-0 flex-col gap-5"
           >
+            {/* Desktop Section Header (+ Dark/Light polarity toggle for Interface) */}
+            <header className="hidden items-start justify-between gap-4 md:flex">
+              <div className="min-w-0 flex-1">
+                <h1 className="m3-headline-small text-ink">{activeMeta?.label}</h1>
+                {activeMeta?.desc && (
+                  <p className="mt-0.5 text-[0.8125rem] text-ink-2">{activeMeta.desc}</p>
+                )}
+              </div>
+              {effectiveDesktopSection === "interface" && (
+                <ModePolarityToggle
+                  isDark={isDark}
+                  darkLabel={t.settings.iface.dark}
+                  lightLabel={t.settings.iface.light}
+                  layoutId="mode-polarity-desktop"
+                  onChange={(mode) => updateSettings({ interface: { theme_mode: mode } }, true)}
+                />
+              )}
+            </header>
+
             {renderSection(effectiveDesktopSection)}
           </motion.div>
         </div>
@@ -660,17 +711,11 @@ function InboundCard({
       <div className="flex items-center justify-between gap-2">
         <span className="text-[0.8125rem] font-semibold text-ink">{title}</span>
         {enabledToggle && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enabledToggle.checked}
-            onClick={enabledToggle.onToggle}
-            className={`rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium ${
-              enabledToggle.checked ? "badge-ok" : "bg-surface-subtle text-ink-3"
-            }`}
-          >
-            {enabledToggle.checked ? enabledToggle.onLabel : enabledToggle.offLabel}
-          </button>
+          <PrismSwitch
+            checked={enabledToggle.checked}
+            onChange={enabledToggle.onToggle}
+            ariaLabel={`${title}: ${enabledToggle.checked ? enabledToggle.onLabel : enabledToggle.offLabel}`}
+          />
         )}
       </div>
 
@@ -819,6 +864,300 @@ function InboundCard({
 
 // ───────────────────────────── subsections ─────────────────────────────
 
+function ModePolarityToggle({
+  isDark,
+  darkLabel,
+  lightLabel,
+  layoutId,
+  onChange,
+}: {
+  isDark: boolean;
+  darkLabel: string;
+  lightLabel: string;
+  layoutId: string;
+  onChange: (mode: "dark" | "light") => void;
+}) {
+  const tokens = useMotionTokens();
+  return (
+    <div className="m3-connected-group shrink-0" role="radiogroup">
+      <button
+        type="button"
+        role="radio"
+        aria-checked={isDark}
+        onClick={() => onChange("dark")}
+        className={`m3-connected-btn m3-connected-btn-pill inline-flex h-10 items-center gap-1.5 px-3.5 text-[0.8125rem] font-medium ${
+          isDark ? "m3-connected-btn-pill-active" : ""
+        }`}
+      >
+        {isDark && (
+          <motion.span
+            layoutId={layoutId}
+            transition={tokens.spatialFast}
+            className="m3-connected-btn-thumb"
+          />
+        )}
+        <Moon className="relative z-10 h-3.5 w-3.5" />
+        <span className="relative z-10">{darkLabel}</span>
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={!isDark}
+        onClick={() => onChange("light")}
+        className={`m3-connected-btn m3-connected-btn-pill inline-flex h-10 items-center gap-1.5 px-3.5 text-[0.8125rem] font-medium ${
+          !isDark ? "m3-connected-btn-pill-active" : ""
+        }`}
+      >
+        {!isDark && (
+          <motion.span
+            layoutId={layoutId}
+            transition={tokens.spatialFast}
+            className="m3-connected-btn-thumb"
+          />
+        )}
+        <Sun className="relative z-10 h-3.5 w-3.5" />
+        <span className="relative z-10">{lightLabel}</span>
+      </button>
+    </div>
+  );
+}
+
+/** Miniature Prism UI mockup inside the Appearance theme picker cards. */
+function ThemeMiniPreview({
+  kind,
+  accent,
+  isDark,
+}: {
+  kind: "material3" | "liquid-fluid";
+  accent: string;
+  isDark: boolean;
+}) {
+  if (kind === "material3") {
+    const tones = getM3SwatchTones(accent, isDark);
+    return (
+      <div
+        aria-hidden="true"
+        className="flex h-[6.5rem] w-full overflow-hidden rounded-2xl p-1.5"
+        style={{ backgroundColor: tones.chrome }}
+      >
+        {/* Mini ChromeOS/M3 Sidebar */}
+        <div className="flex w-9 shrink-0 flex-col items-center gap-1.5 py-1 pr-1.5">
+          <span
+            className="h-4 w-5 rounded-[5px]"
+            style={{ backgroundColor: tones.container }}
+          />
+          <span
+            className="h-2.5 w-5 rounded-full"
+            style={{ backgroundColor: tones.primary, opacity: 0.32 }}
+          />
+          <span
+            className="h-1.5 w-4 rounded-full"
+            style={{ backgroundColor: tones.ink, opacity: 0.22 }}
+          />
+          <span
+            className="h-1.5 w-4 rounded-full"
+            style={{ backgroundColor: tones.ink, opacity: 0.16 }}
+          />
+        </div>
+
+        {/* Mini Main Sheet */}
+        <div
+          className="grid min-w-0 flex-1 grid-cols-[1.15fr_0.85fr] gap-1.5 rounded-xl p-1.5"
+          style={{ backgroundColor: tones.surface }}
+        >
+          {/* Mini Server List Card */}
+          <div
+            className="flex flex-col gap-1 rounded-lg p-1.5"
+            style={{ backgroundColor: tones.card }}
+          >
+            <div
+              className="flex items-center gap-1 rounded-md px-1.5 py-1"
+              style={{ backgroundColor: tones.row }}
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: tones.primary }}
+              />
+              <span
+                className="h-1.5 w-9 rounded-full"
+                style={{ backgroundColor: tones.ink, opacity: 0.55 }}
+              />
+            </div>
+            <div
+              className="flex items-center gap-1 rounded-md px-1.5 py-1"
+              style={{ backgroundColor: tones.row }}
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: tones.tertiary }}
+              />
+              <span
+                className="h-1.5 w-7 rounded-full"
+                style={{ backgroundColor: tones.ink, opacity: 0.35 }}
+              />
+            </div>
+            <div
+              className="mt-auto h-1.5 w-10 rounded-full"
+              style={{ backgroundColor: tones.container }}
+            />
+          </div>
+
+          {/* Mini Connect Hero Panel */}
+          <div
+            className="flex flex-col items-center justify-center gap-1.5 rounded-lg p-1.5"
+            style={{ backgroundColor: tones.card }}
+          >
+            <ExpressiveShape
+              shape="cookie9"
+              fill={tones.primary}
+              className="h-10 w-10"
+            />
+            <span
+              className="h-1.5 w-8 rounded-full"
+              style={{ backgroundColor: tones.ink, opacity: 0.38 }}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Liquid Fluid ambient glass mockup (OKLCH-calibrated with floating glass sidebar & optical orb)
+  const bg = getFluidPreviewGradient(accent, isDark);
+  const f = getFluidSwatchTokens(accent, isDark);
+  return (
+    <div
+      aria-hidden="true"
+      className="relative flex h-[6.5rem] w-full overflow-hidden rounded-2xl p-2"
+      style={{ background: bg }}
+    >
+      <span
+        className="pointer-events-none absolute -right-4 -top-4 h-16 w-16 rounded-full opacity-55 blur-xl"
+        style={{ backgroundColor: f.vivid }}
+      />
+      {/* Mini Floating Frosted Sidebar */}
+      <div
+        className="relative z-10 mr-1.5 flex w-8 shrink-0 flex-col items-center gap-1.5 rounded-xl p-1.5"
+        style={{
+          backgroundColor: f.glassCard,
+          border: `1px solid ${f.glassBorder}`,
+        }}
+      >
+        <span className="h-2.5 w-4 rounded-md" style={{ backgroundColor: f.vivid }} />
+        <span
+          className="h-2 w-4 rounded-md"
+          style={{ backgroundColor: f.glassRow, borderLeft: `2px solid ${f.vivid}` }}
+        />
+        <span className="h-1.5 w-3 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.22 }} />
+      </div>
+
+      {/* Mini Frosted Main Area */}
+      <div className="relative z-10 grid min-w-0 flex-1 grid-cols-[1.15fr_0.85fr] gap-1.5">
+        <div
+          className="flex flex-col gap-1 rounded-xl p-1.5"
+          style={{ backgroundColor: f.glassCard, border: `1px solid ${f.glassBorder}` }}
+        >
+          <div
+            className="flex items-center gap-1 rounded-lg px-1.5 py-1"
+            style={{ backgroundColor: f.glassRow }}
+          >
+            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: f.vivid }} />
+            <span className="h-1.5 w-8 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.52 }} />
+          </div>
+          <div
+            className="flex items-center gap-1 rounded-lg px-1.5 py-1"
+            style={{ backgroundColor: f.glassRow }}
+          >
+            <span className="h-2 w-2 rounded-full" style={{ backgroundColor: f.accent2, opacity: 0.7 }} />
+            <span className="h-1.5 w-6 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.34 }} />
+          </div>
+        </div>
+        <div
+          className="flex flex-col items-center justify-center gap-1.5 rounded-xl p-1.5"
+          style={{ backgroundColor: f.glassCard, border: `1px solid ${f.glassBorder}` }}
+        >
+          <span
+            className="h-9 w-9 rounded-full"
+            style={{
+              backgroundColor: f.orbFill,
+              border: `2px solid ${f.vivid}`,
+              boxShadow: `0 0 12px color-mix(in srgb, ${f.vivid} 45%, transparent), inset 0 2px 3px rgba(255,255,255,0.45)`,
+            }}
+          />
+          <span className="h-1.5 w-7 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.4 }} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Material 3 3-tone split color swatch (Primary top, Container bottom-left, Tertiary bottom-right). */
+function M3ThreeToneSwatch({
+  hex,
+  name,
+  isDark,
+  active,
+  onClick,
+}: {
+  hex: string;
+  name: string;
+  isDark: boolean;
+  active: boolean;
+  onClick: () => void;
+}) {
+  const tones = getM3SwatchTones(hex, isDark);
+  const clipId = useId();
+  return (
+    <motion.button
+      type="button"
+      whileTap={{ scale: 0.92 }}
+      title={name}
+      aria-label={name}
+      aria-pressed={active}
+      onClick={onClick}
+      className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 ${
+        active
+          ? "ring-2 ring-[var(--primary)] ring-offset-2 ring-offset-[var(--surface-card)]"
+          : ""
+      }`}
+    >
+      <svg viewBox="0 0 40 40" className="h-10 w-10" aria-hidden="true">
+        <defs>
+          <clipPath id={clipId}>
+            <circle cx="20" cy="20" r="19" />
+          </clipPath>
+        </defs>
+        <g clipPath={`url(#${clipId})`}>
+          {/* Top semicircle: Primary */}
+          <rect x="0" y="0" width="40" height="20" fill={tones.primary} />
+          {/* Bottom-left quadrant: Primary Container */}
+          <rect x="0" y="20" width="20" height="20" fill={tones.container} />
+          {/* Bottom-right quadrant: Tertiary */}
+          <rect x="20" y="20" width="20" height="20" fill={tones.tertiary} />
+        </g>
+        <circle
+          cx="20"
+          cy="20"
+          r="18.75"
+          fill="none"
+          stroke="currentColor"
+          strokeOpacity="0.12"
+          strokeWidth="0.75"
+        />
+      </svg>
+      {active && (
+        <span
+          aria-hidden="true"
+          className="absolute flex h-5 w-5 items-center justify-center rounded-full shadow-sm"
+          style={{ backgroundColor: tones.primary, color: tones.onPrimary }}
+        >
+          <Check className="h-3 w-3" strokeWidth={3} />
+        </span>
+      )}
+    </motion.button>
+  );
+}
+
 function InterfaceSection() {
   const snapshot = usePrismStore((s) => s.snapshot);
   const updateSettings = usePrismStore((s) => s.updateSettings);
@@ -826,16 +1165,23 @@ function InterfaceSection() {
   const tokens = useMotionTokens();
   const langId = useId();
   const [hexDraft, setHexDraft] = useState("");
+  const [scaleDraft, setScaleDraft] = useState<number | null>(null);
 
   const iface = snapshot?.settings.interface;
   const isFluid = iface?.theme === "liquid-fluid";
   const m3Accent = iface?.accent_color || DEFAULT_M3_ACCENT;
   const fluidAccent = iface?.fluid_accent_color || DEFAULT_FLUID_ACCENT;
   const activeAccent = isFluid ? fluidAccent : m3Accent;
+  const committedScale = iface?.ui_scale ?? 100;
+  const displayedScale = scaleDraft ?? committedScale;
 
   useEffect(() => {
     setHexDraft(activeAccent);
   }, [activeAccent, isFluid]);
+
+  useEffect(() => {
+    setScaleDraft(null);
+  }, [committedScale]);
 
   if (!snapshot || !iface) return null;
   const { settings } = snapshot;
@@ -846,21 +1192,16 @@ function InterfaceSection() {
       id: "material3" as const,
       title: t.settings.iface.themeMaterial3,
       desc: t.settings.iface.themeMaterial3Desc,
-      bg: getM3PreviewGradient(m3Accent, isDark),
-      pill: m3Accent,
-      shape: "cookie9" as const,
+      accent: m3Accent,
     },
     {
       id: "liquid-fluid" as const,
       title: t.settings.iface.themeLiquidFluid,
       desc: t.settings.iface.themeLiquidFluidDesc,
-      bg: getFluidPreviewGradient(fluidAccent, isDark),
-      pill: fluidAccent,
-      shape: "circle" as const,
+      accent: fluidAccent,
     },
   ];
 
-  const activePresets = isFluid ? FLUID_PRESETS : M3_PRESETS;
   const slideDir = isFluid ? 1 : -1;
 
   const setAccent = (hex: string, immediate = false) => {
@@ -883,221 +1224,275 @@ function InterfaceSection() {
     }
   };
 
+  const validSwatchHex = isValidHex(hexDraft) ? hexDraft : activeAccent;
+
   return (
-    <div className="flex shrink-0 flex-col gap-4">
-      {/* Visual 4-Theme Picker (2 families × Dark/Light) */}
-      <section className="content-card flex shrink-0 flex-col gap-4 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-[0.875rem] font-semibold text-ink">{t.settings.iface.themeTitle}</h3>
-            <p className="text-[0.6875rem] text-ink-2">{t.settings.iface.themeHint}</p>
-          </div>
-          <div className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-pane p-1">
-            <button
-              type="button"
-              onClick={() => updateSettings({ interface: { theme_mode: "dark" } }, true)}
-              className={`relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-medium transition-colors ${
-                isDark ? "text-[var(--accent-on-soft)]" : "text-ink-2 hover:text-ink"
-              }`}
-            >
-              {isDark && (
-                <motion.span
-                  layoutId="mode-polarity"
-                  transition={tokens.spatialFast}
-                  className="absolute inset-0 rounded-full bg-accent-soft"
-                />
-              )}
-              <Moon className="relative z-10 h-3.5 w-3.5" />
-              <span className="relative z-10">{t.settings.iface.dark}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => updateSettings({ interface: { theme_mode: "light" } }, true)}
-              className={`relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[0.75rem] font-medium transition-colors ${
-                !isDark ? "text-[var(--accent-on-soft)]" : "text-ink-2 hover:text-ink"
-              }`}
-            >
-              {!isDark && (
-                <motion.span
-                  layoutId="mode-polarity"
-                  transition={tokens.spatialFast}
-                  className="absolute inset-0 rounded-full bg-accent-soft"
-                />
-              )}
-              <Sun className="relative z-10 h-3.5 w-3.5" />
-              <span className="relative z-10">{t.settings.iface.light}</span>
-            </button>
+    <div className="flex shrink-0 flex-col gap-5">
+      {/* 1. Appearance: Theme Mockup Cards + Mobile Polarity Toggle */}
+      <section className="flex shrink-0 flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h2 className="m3-label-large text-ink-2">{t.settings.iface.appearanceSection}</h2>
+          <div className="md:hidden">
+            <ModePolarityToggle
+              isDark={isDark}
+              darkLabel={t.settings.iface.dark}
+              lightLabel={t.settings.iface.light}
+              layoutId="mode-polarity-mobile"
+              onChange={(mode) => updateSettings({ interface: { theme_mode: mode } }, true)}
+            />
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {themes.map((th) => {
             const active = iface.theme === th.id;
-            const pillInk = contrastInkForHex(th.pill);
             return (
               <motion.button
                 type="button"
                 key={th.id}
-                whileTap={{ scale: 0.97, transition: tokens.spatialFast }}
+                whileTap={{ scale: 0.98, transition: tokens.spatialFast }}
+                aria-pressed={active}
                 onClick={() => updateSettings({ interface: { theme: th.id } }, true)}
-                className={`flex flex-col gap-2.5 rounded-card border p-3 text-left transition-colors ${
+                className={`content-card flex flex-col gap-3 p-3 text-left transition-all ${
                   active
-                    ? "border-accent bg-accent-soft text-[var(--accent-on-soft)]"
-                    : "border-line bg-surface-row hover:bg-surface-row-hover"
+                    ? "ring-2 ring-[var(--primary)]"
+                    : "hover:bg-surface-row-hover"
                 }`}
               >
-                <div
-                  className="relative flex h-16 w-full items-center justify-between overflow-hidden rounded-field border border-line p-2.5"
-                  style={{ background: th.bg }}
-                >
-                  <div className="flex flex-col gap-1">
-                    <span className="h-1.5 w-10 rounded-full bg-[var(--on-surface)] opacity-45" />
-                    <span className="h-1.5 w-7 rounded-full bg-[var(--on-surface)] opacity-25" />
+                <ThemeMiniPreview kind={th.id} accent={th.accent} isDark={isDark} />
+                <div className="flex items-start justify-between gap-2 px-1 pb-0.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[0.875rem] font-semibold text-ink">{th.title}</p>
+                    <p className="mt-0.5 text-[0.75rem] leading-snug text-ink-2">{th.desc}</p>
                   </div>
-                  <ExpressiveShapeBadge shape={th.shape} size={36} fill={th.pill} color={pillInk}>
-                    {active ? <Check className="h-4 w-4" strokeWidth={2.5} /> : null}
-                  </ExpressiveShapeBadge>
-                </div>
-                <div>
-                  <p
-                    className={`text-[0.8125rem] font-semibold ${
-                      active ? "text-[var(--accent-on-soft)]" : "text-ink"
+                  <span
+                    aria-hidden="true"
+                    className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors ${
+                      active
+                        ? "bg-[var(--primary)] text-[var(--on-primary)]"
+                        : "border border-[var(--outline)] bg-transparent text-transparent"
                     }`}
                   >
-                    {th.title}
-                  </p>
-                  <p className={`text-[0.6875rem] ${active ? "opacity-85" : "text-ink-2"}`}>
-                    {th.desc}
-                  </p>
+                    <Check className="h-3.5 w-3.5" strokeWidth={2.75} />
+                  </span>
                 </div>
               </motion.button>
             );
           })}
         </div>
+      </section>
 
-        {/* Sliding Per-Theme Accent Picker (Material 3 vs Liquid Fluid) */}
-        <div className="overflow-hidden border-t border-line-subtle pt-3">
-          <motion.div
-            key={isFluid ? "liquid-fluid" : "material3"}
-            initial={{ opacity: 0, x: 24 * slideDir }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={tokens.spatialDefault}
-            className="flex flex-col gap-2.5"
-          >
-              <div>
-                <p className="text-[0.8125rem] font-semibold text-ink">
-                  {isFluid ? t.settings.iface.fluidAccentTitle : t.settings.iface.accentTitle}
-                </p>
-                <p className="text-[0.6875rem] text-ink-3">
-                  {isFluid ? t.settings.iface.fluidAccentHint : t.settings.iface.accentHint}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {activePresets.map((p) => {
+      {/* 2. Dynamic Color Palette (3-Tone M3 Swatches + adjacent Circular Custom Color Picker) */}
+      <section className="content-card overflow-hidden p-4">
+        <motion.div
+          key={isFluid ? "liquid-fluid" : "material3"}
+          initial={{ opacity: 0, x: 20 * slideDir }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={tokens.spatialDefault}
+          className="flex flex-col gap-3"
+        >
+          <div>
+            <h2 className="text-[0.875rem] font-semibold text-ink">
+              {isFluid ? t.settings.iface.fluidAccentTitle : t.settings.iface.accentTitle}
+            </h2>
+            <p className="mt-0.5 text-[0.75rem] text-ink-2">
+              {isFluid ? t.settings.iface.fluidAccentHint : t.settings.iface.accentHint}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isFluid
+              ? FLUID_PRESETS.map((p) => {
                   const active = activeAccent.toLowerCase() === p.hex.toLowerCase();
-                  const checkInk = contrastInkForHex(p.hex);
+                  const sw = getFluidSwatchTokens(p.hex, isDark);
                   return (
-                    <button
+                    <motion.button
                       key={p.hex}
                       type="button"
+                      whileTap={{ scale: 0.92 }}
                       title={p.name}
                       aria-label={p.name}
                       aria-pressed={active}
                       onClick={() => setAccent(p.hex, true)}
-                      className={`flex h-9 w-9 items-center justify-center rounded-full border-2 transition-transform hover:scale-105 ${
-                        active ? "scale-105 border-ink" : "border-transparent"
-                      }`}
-                      style={{ backgroundColor: p.hex, color: checkInk }}
+                      className="relative flex h-10 w-10 items-center justify-center rounded-full transition-transform hover:scale-105"
+                      style={{
+                        background: sw.orbGradient,
+                        border: active
+                          ? `2px solid ${sw.vivid}`
+                          : "1px solid rgba(255, 255, 255, 0.28)",
+                        boxShadow: active
+                          ? `0 0 0 3px color-mix(in srgb, ${sw.vivid} 28%, transparent), 0 4px 12px -2px color-mix(in srgb, ${sw.vivid} 45%, transparent)`
+                          : "inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 2px 6px rgba(0, 0, 0, 0.16)",
+                      }}
                     >
-                      {active && <Check className="h-4 w-4" strokeWidth={2.5} />}
-                    </button>
+                      {active && (
+                        <span
+                          aria-hidden="true"
+                          className="flex h-5 w-5 items-center justify-center rounded-full shadow-sm"
+                          style={{ backgroundColor: sw.vivid, color: sw.onVivid }}
+                        >
+                          <Check className="h-3 w-3" strokeWidth={3} />
+                        </span>
+                      )}
+                    </motion.button>
                   );
-                })}
-                <label className="ml-auto flex items-center gap-2 rounded-full border border-line bg-surface-pane px-2.5 py-1">
-                  <span className="text-[0.6875rem] text-ink-2">{t.settings.iface.customColor}</span>
-                  <input
-                    type="color"
-                    aria-label={t.settings.iface.customColor}
-                    value={isValidHex(hexDraft) ? hexDraft : activeAccent}
-                    onChange={(e) => setAccent(e.target.value, false)}
-                    className="h-6 w-6 cursor-pointer rounded border-0 bg-transparent p-0"
+                })
+              : M3_PRESETS.map((p) => (
+                  <M3ThreeToneSwatch
+                    key={p.hex}
+                    hex={p.hex}
+                    name={p.name}
+                    isDark={isDark}
+                    active={activeAccent.toLowerCase() === p.hex.toLowerCase()}
+                    onClick={() => setAccent(p.hex, true)}
                   />
-                  <input
-                    value={hexDraft}
-                    onChange={(e) => setAccent(e.target.value, false)}
-                    aria-label="HEX"
-                    className="w-[4.5rem] bg-transparent font-mono text-[0.75rem] text-ink outline-none"
-                    placeholder={isFluid ? DEFAULT_FLUID_ACCENT : DEFAULT_M3_ACCENT}
-                  />
-                </label>
+                ))}
+
+            <span className="mx-1 hidden h-7 w-px bg-line-subtle sm:inline-block" aria-hidden="true" />
+
+            <div className="content-input inline-flex h-10 items-center gap-2 rounded-full pl-1.5 pr-3">
+              <label
+                className="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full ring-1 ring-black/15 transition-transform hover:scale-105"
+                style={{ backgroundColor: validSwatchHex }}
+                title={t.settings.iface.customColor}
+              >
+                <input
+                  type="color"
+                  aria-label={t.settings.iface.customColor}
+                  value={validSwatchHex}
+                  onChange={(e) => setAccent(e.target.value, false)}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </label>
+              <input
+                value={hexDraft}
+                onChange={(e) => setAccent(e.target.value, false)}
+                aria-label="HEX"
+                className="w-[4.75rem] bg-transparent font-mono text-[0.8125rem] text-ink outline-none"
+                placeholder={isFluid ? DEFAULT_FLUID_ACCENT : DEFAULT_M3_ACCENT}
+              />
+            </div>
+          </div>
+        </motion.div>
+      </section>
+
+      {/* 3. Display & Language — M3 Expressive Segmented List */}
+      <section className="flex shrink-0 flex-col gap-2">
+        <h2 className="m3-label-large px-1 text-ink-2">{t.settings.iface.displaySection}</h2>
+        <div className="m3-group-list">
+          {/* Row 1: Language */}
+          <div className="m3-group-item flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <label htmlFor={langId} className="text-[0.875rem] font-medium text-ink">
+                {t.settings.iface.language}
+              </label>
+              <span className="text-[0.75rem] text-ink-3">{t.settings.iface.languageHint}</span>
+            </div>
+            <PrismSelect
+              id={langId}
+              compact
+              value={iface.language}
+              onChange={(language) => updateSettings({ interface: { language } }, true)}
+              ariaLabel={t.settings.iface.language}
+              className="w-44 shrink-0"
+              options={[
+                { value: "en", label: "English" },
+                { value: "ru", label: "Русский" },
+              ]}
+            />
+          </div>
+
+          {/* Row 2: UI Scale (Custom M3 Expressive Slider) */}
+          <div className="m3-group-item flex flex-col gap-2.5 px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 flex-col">
+                <div className="flex items-center gap-2">
+                  <span className="text-[0.875rem] font-medium text-ink">
+                    {t.settings.iface.uiScale}
+                  </span>
+                  <span className="badge-info rounded-full px-2.5 py-0.5 font-mono text-[0.75rem] font-semibold tabular-nums">
+                    {displayedScale}%
+                  </span>
+                </div>
+                <span className="mt-0.5 text-[0.75rem] text-ink-3">
+                  {t.settings.iface.uiScaleHint}
+                </span>
               </div>
-            </motion.div>
+              <button
+                type="button"
+                disabled={displayedScale === 100}
+                onClick={() => {
+                  setScaleDraft(null);
+                  void updateSettings({ interface: { ui_scale: 100 } }, true);
+                }}
+                className="btn-text h-9 shrink-0 rounded-full px-3 text-[0.75rem] font-semibold"
+              >
+                {t.settings.iface.resetScale}
+              </button>
+            </div>
+
+            <M3Slider
+              min={85}
+              max={150}
+              step={5}
+              value={displayedScale}
+              ariaLabel={t.settings.iface.uiScale}
+              formatValue={(v) => `${v}%`}
+              marks={[85, 100, 115, 130, 150]}
+              onChange={(v) => setScaleDraft(v)}
+              onCommit={(ui_scale) => {
+                setScaleDraft(null);
+                void updateSettings({ interface: { ui_scale } }, true);
+              }}
+            />
+          </div>
+
+          {/* Row 3: Solid Fallback — only shown for Liquid Fluid where blur/aurora exists */}
+          {isFluid && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.solid_glass_fallback}
+              onClick={() =>
+                updateSettings({ solid_glass_fallback: !settings.solid_glass_fallback }, true)
+              }
+              className="m3-group-item flex w-full items-center justify-between gap-4 px-4 py-3 text-left"
+            >
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="text-[0.875rem] font-medium text-ink">
+                  {t.settings.iface.solidFallback}
+                </span>
+                <span className="text-[0.75rem] text-ink-3">
+                  {t.settings.iface.solidFallbackHint}
+                </span>
+              </div>
+              <PrismSwitchThumb checked={settings.solid_glass_fallback} />
+            </button>
+          )}
         </div>
       </section>
 
-      {/* Language, UI Scale, Solid Fallback, Privacy */}
-      <section className="content-card flex shrink-0 flex-col gap-4 p-5">
-        <div className="flex flex-col gap-1.5 sm:max-w-[18rem]">
-          <label htmlFor={langId} className="text-[0.75rem] font-medium text-ink-2">
-            {t.settings.iface.language}
-          </label>
-          <PrismSelect
-            id={langId}
-            value={iface.language}
-            onChange={(language) =>
-              updateSettings({ interface: { language } }, true)
-            }
-            ariaLabel={t.settings.iface.language}
-            options={[
-              { value: "en", label: "English" },
-              { value: "ru", label: "Русский" },
-            ]}
-          />
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <span className="text-[0.8125rem] font-medium text-ink">
-                {t.settings.iface.uiScale} ({iface.ui_scale}%)
+      {/* 4. Privacy — dedicated M3 Expressive Segmented Group */}
+      <section className="flex shrink-0 flex-col gap-2">
+        <h2 className="m3-label-large px-1 text-ink-2">{t.settings.iface.privacySection}</h2>
+        <div className="m3-group-list">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.privacy_mode}
+            onClick={() => updateSettings({ privacy_mode: !settings.privacy_mode }, true)}
+            className="m3-group-item flex w-full items-center justify-between gap-4 px-4 py-3.5 text-left"
+          >
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="text-[0.875rem] font-medium text-ink">
+                {t.settings.iface.privacyMode}
               </span>
-              <p className="text-[0.6875rem] text-ink-3">{t.settings.iface.uiScaleHint}</p>
+              <span className="text-[0.75rem] text-ink-3">
+                {t.settings.iface.privacyModeHint}
+              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => updateSettings({ interface: { ui_scale: 100 } }, true)}
-              className="btn-secondary h-8 rounded-full px-3 text-[0.6875rem] font-medium text-ink-2 hover:text-ink"
-            >
-              {t.settings.iface.resetScale}
-            </button>
-          </div>
-          <input
-            type="range"
-            min={85}
-            max={150}
-            step={5}
-            aria-label={t.settings.iface.uiScale}
-            value={iface.ui_scale}
-            onChange={(e) =>
-              updateSettings({ interface: { ui_scale: Number(e.target.value) } }, false)
-            }
-            className="mt-1 accent-[var(--accent)]"
-          />
-        </div>
-
-        <div className="border-t border-line-subtle pt-2">
-          <PrismSwitchRow
-            label={t.settings.iface.solidFallback}
-            hint={t.settings.iface.solidFallbackHint}
-            checked={settings.solid_glass_fallback}
-            onChange={(v) => updateSettings({ solid_glass_fallback: v }, true)}
-          />
-          <PrismSwitchRow
-            label={t.settings.iface.privacyMode}
-            hint={t.settings.iface.privacyModeHint}
-            checked={settings.privacy_mode}
-            onChange={(v) => updateSettings({ privacy_mode: v }, true)}
-          />
+            <PrismSwitchThumb checked={settings.privacy_mode} />
+          </button>
         </div>
       </section>
     </div>
@@ -1331,7 +1726,7 @@ function TunnelSection() {
           </p>
         )}
 
-        <p className="font-mono text-[0.625rem] text-ink-3">
+        <p className="font-mono text-[0.6875rem] text-ink-3">
           {t.killSwitch.cliRecoveryHint.replace("{backend}", ksStatus.backend_name)}
         </p>
 
@@ -2087,9 +2482,9 @@ function SubscriptionsSection() {
                 type="button"
                 disabled={hwidBusy}
                 onClick={handleRegenerate}
-                className="btn-tonal-primary inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[0.6875rem] font-semibold"
+                className="btn-tonal-primary inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[0.75rem] font-semibold"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${hwidBusy ? "animate-spin" : ""}`} />
+                {hwidBusy ? <ExpressiveLoader size={14} /> : <RefreshCw className="h-3.5 w-3.5" />}
                 {t.settings.subs.regenerateHwid}
               </button>
               {identity.is_overridden && (
@@ -2599,8 +2994,8 @@ function ResetSection() {
             <button
               type="button"
               onClick={() => setConfirmAction(a)}
-              className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium ${
-                a.danger ? "badge-error hover:opacity-90" : "btn-secondary"
+              className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[0.8125rem] font-semibold ${
+                a.danger ? "btn-filled-error" : "btn-secondary"
               }`}
             >
               {a.danger ? <Trash2 className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}

@@ -34,9 +34,9 @@ const LogLine = memo(function LogLine({
         style={{
           color:
             entry.level === "error"
-              ? "var(--sem-red-fg)"
+              ? "var(--sem-red)"
               : entry.level === "warn"
-                ? "var(--sem-orange-fg)"
+                ? "var(--sem-orange)"
                 : entry.level === "debug"
                   ? "var(--text-tertiary)"
                   : "var(--accent-2)",
@@ -169,7 +169,7 @@ export function LogsPanel() {
     <div className="grid h-full min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-4 md:grid-cols-2 md:grid-rows-[minmax(0,1fr)]">
       <section className="content-card flex h-full min-h-0 min-w-0 flex-col gap-3 p-4">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[0.875rem] font-semibold text-ink">{t.logs.coreLogs}</h2>
+          <h2 className="m3-title-medium text-ink">{t.logs.coreLogs}</h2>
           <div className="flex flex-wrap items-center gap-1.5">
             <PrismSelect
               compact
@@ -241,13 +241,13 @@ export function LogsPanel() {
           </div>
 
           <div className="relative min-w-[7rem] flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-3" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t.logs.searchPlaceholder}
               aria-label={t.logs.searchPlaceholder}
-              className="content-input h-8 w-full pl-8 pr-2.5 text-[0.6875rem] placeholder:text-ink-3"
+              className="m3-search-bar h-8 w-full pl-8 pr-3 text-[0.75rem] placeholder:text-ink-3"
             />
           </div>
 
@@ -293,7 +293,7 @@ export function LogsPanel() {
       <section className="content-card flex h-full min-h-0 min-w-0 flex-col gap-3 p-4">
         <div className="flex shrink-0 items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate text-[0.875rem] font-semibold text-ink">{t.logs.generatedConfig}</h2>
+            <h2 className="m3-title-medium truncate text-ink">{t.logs.generatedConfig}</h2>
             {config && (
               <span className="shrink-0 rounded-tag bg-surface-subtle px-2 py-0.5 font-mono text-[0.6875rem] text-ink-2">
                 {config.primary_name}

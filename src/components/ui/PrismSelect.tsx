@@ -223,7 +223,7 @@ export function PrismSelect<T extends string = string>({
                   maxWidth: "calc(100vw - 16px)",
                   maxHeight: pos.maxHeight,
                 }}
-                className="prism-surface-floating z-[70] flex flex-col gap-0.5 overflow-y-auto rounded-card p-1.5"
+                className="prism-surface-floating z-[70] flex flex-col gap-0.5 overflow-y-auto rounded-2xl p-1.5"
               >
                 {options.map((opt, idx) => {
                   const isSelected = opt.value === value;
@@ -242,9 +242,9 @@ export function PrismSelect<T extends string = string>({
                         setOpen(false);
                         triggerRef.current?.focus();
                       }}
-                      className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-field px-2.5 py-1.5 text-left text-[0.75rem] transition-colors ${
+                      className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-[0.625rem] px-2.5 py-1.5 text-left text-[0.75rem] transition-colors ${
                         isSelected
-                          ? "bg-accent-soft text-[var(--accent-on-soft)] font-medium"
+                          ? "bg-[var(--group-selected-bg)] text-[var(--group-selected-fg)] font-semibold"
                           : isActive
                             ? "bg-surface-hover text-ink"
                             : "text-ink hover:bg-surface-hover"
