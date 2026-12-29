@@ -33,11 +33,11 @@
   <tr>
     <td width="50%">
       <img src="docs/screenshots/liquid-fluid-dark.jpg" alt="Prism — Liquid Fluid (Beta) (Dark)" width="100%" />
-      <p align="center"><sub><b>Liquid Fluid (Beta) — Dark</b> — dynamic accent-adaptive aurora &amp; frosted glass lens</sub></p>
+      <p align="center"><sub><b>Liquid (Beta) — Dark</b> — dynamic accent-adaptive aurora &amp; frosted glass lens</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/liquid-fluid-light.jpg" alt="Prism — Liquid Fluid (Beta) (Light)" width="100%" />
-      <p align="center"><sub><b>Liquid Fluid (Beta) — Light</b> — frosted translucent glass over calm adaptive aurora</sub></p>
+      <p align="center"><sub><b>Liquid (Beta) — Light</b> — frosted translucent glass over calm adaptive aurora</sub></p>
     </td>
   </tr>
 </table>
