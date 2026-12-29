@@ -24,7 +24,7 @@ export function Sidebar() {
   const theme = useAppTheme();
   const tokens = useMotionTokens();
   const isM3 = theme === "material3";
-  const activePillRadius = isM3 ? "rounded-full" : "rounded-row";
+  const activePillRadius = "rounded-full";
 
   const navItems: { id: AppTab; label: string; icon: typeof Globe }[] = [
     { id: "servers", label: t.sidebar.servers, icon: Globe },
@@ -49,7 +49,7 @@ export function Sidebar() {
           title={t.sidebar.addConfig}
           aria-label={t.sidebar.addConfig}
           className={`btn-fab-primary mb-2 flex h-12 items-center ${
-            isM3 ? "rounded-2xl" : "rounded-row"
+            isM3 ? "rounded-2xl" : "rounded-full"
           } ${collapsed ? "mx-auto w-12 justify-center px-0" : "w-full gap-3 px-4"}`}
         >
           <Plus className="h-[1.125rem] w-[1.125rem] shrink-0" strokeWidth={2.3} />
@@ -97,31 +97,8 @@ export function Sidebar() {
                       collapsed && isM3
                         ? "inset-x-0 inset-y-1.5 rounded-full"
                         : `inset-0 ${activePillRadius}`
-                    } ${isM3 ? "bg-[var(--secondary-container)]" : ""}`}
-                    style={
-                      isM3
-                        ? undefined
-                        : {
-                            background: "var(--fluid-nav-active-bg, var(--accent-soft))",
-                            border: "1px solid var(--fluid-nav-active-border, var(--border-card))",
-                            boxShadow: "var(--fluid-nav-active-shadow, none)",
-                          }
-                    }
-                  >
-                    {!isM3 && (
-                      <span
-                        aria-hidden="true"
-                        className={`absolute top-2.5 bottom-2.5 w-[3px] rounded-full ${
-                          collapsed ? "left-1" : "left-1.5"
-                        }`}
-                        style={{
-                          backgroundColor: "var(--accent-vivid, var(--accent))",
-                          boxShadow:
-                            "0 0 8px color-mix(in srgb, var(--accent-vivid, var(--accent)) 65%, transparent)",
-                        }}
-                      />
-                    )}
-                  </motion.span>
+                    } ${isM3 ? "bg-[var(--secondary-container)]" : "fluid-nav-active"}`}
+                  />
                 )}
                 <Icon
                   className="relative z-10 h-[1.125rem] w-[1.125rem] shrink-0"
@@ -203,31 +180,8 @@ export function Sidebar() {
               collapsed && isM3
                 ? "inset-x-0 inset-y-1.5 rounded-full"
                 : `inset-0 ${activePillRadius}`
-            } ${isM3 ? "bg-[var(--secondary-container)]" : ""}`}
-            style={
-              isM3
-                ? undefined
-                : {
-                    background: "var(--fluid-nav-active-bg, var(--accent-soft))",
-                    border: "1px solid var(--fluid-nav-active-border, var(--border-card))",
-                    boxShadow: "var(--fluid-nav-active-shadow, none)",
-                  }
-            }
-          >
-            {!isM3 && (
-              <span
-                aria-hidden="true"
-                className={`absolute top-2.5 bottom-2.5 w-[3px] rounded-full ${
-                  collapsed ? "left-1" : "left-1.5"
-                }`}
-                style={{
-                  backgroundColor: "var(--accent-vivid, var(--accent))",
-                  boxShadow:
-                    "0 0 8px color-mix(in srgb, var(--accent-vivid, var(--accent)) 65%, transparent)",
-                }}
-              />
-            )}
-          </motion.span>
+            } ${isM3 ? "bg-[var(--secondary-container)]" : "fluid-nav-active"}`}
+          />
         )}
         <Info
           className="relative z-10 h-[1.125rem] w-[1.125rem] shrink-0"

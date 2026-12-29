@@ -27,17 +27,17 @@
     </td>
     <td width="50%">
       <img src="docs/screenshots/material3-light.jpg" alt="Prism — Material 3 Expressive (Light)" width="100%" />
-      <p align="center"><sub><b>Material 3 Expressive (Light)</b> — high-contrast tonal elevation &amp; crisp white cards</sub></p>
+      <p align="center"><sub><b>Material 3 Expressive (Light)</b> — soft tinted tonal elevation &amp; high-contrast surfaces</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/liquid-fluid-dark.jpg" alt="Prism — Liquid Fluid (Dark)" width="100%" />
-      <p align="center"><sub><b>Liquid Fluid (Dark)</b> — drifting aurora backdrop &amp; independent per-theme accent</sub></p>
+      <img src="docs/screenshots/liquid-fluid-dark.jpg" alt="Prism — Liquid Fluid (Beta) (Dark)" width="100%" />
+      <p align="center"><sub><b>Liquid Fluid (Beta) — Dark</b> — dynamic accent-adaptive aurora &amp; frosted glass lens</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/liquid-fluid-light.jpg" alt="Prism — Liquid Fluid (Light)" width="100%" />
-      <p align="center"><sub><b>Liquid Fluid (Light)</b> — frosted translucent glass over vibrant gradient mesh</sub></p>
+      <img src="docs/screenshots/liquid-fluid-light.jpg" alt="Prism — Liquid Fluid (Beta) (Light)" width="100%" />
+      <p align="center"><sub><b>Liquid Fluid (Beta) — Light</b> — frosted translucent glass over calm adaptive aurora</sub></p>
     </td>
   </tr>
 </table>
@@ -58,7 +58,7 @@
 - **Routing & Split Tunneling:** Happ-compatible JSON routing profiles, `geoip.dat` / `geosite.dat` support, and per-app split tunneling.
 
 ### Interface & Desktop Integration
-- **4 Built-In Themes:** **Material 3 Expressive** (Dark & Light, dynamic seed color picker, morphing parametric SVG shapes, spring motion) and **Liquid Fluid** (Dark & Light, GPU-only aurora mesh backdrop with Solid Fallback).
+- **4 Built-In Themes:** **Material 3 Expressive** (Dark & Light, dynamic seed color picker, morphing parametric SVG shapes, spring motion) and **Liquid Fluid (Beta)** (Dark & Light, GPU-only aurora mesh backdrop with frosted glass & Solid Fallback).
 - **Localization & Scaling:** Full **English / Russian** UI + native system tray menu, real `rem`-based UI Scale (`85%`–`150%`, `Ctrl + = / - / 0`, `Ctrl + Wheel`).
 - **One-Time Linux Privilege Setup:** Batched `setcap` + narrowly scoped `systemd-resolved` polkit rule (`Settings → Cores & Updates`) so TUN mode runs without repeated password prompts.
 

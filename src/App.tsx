@@ -211,7 +211,9 @@ export default function App() {
                         initial={{ opacity: 0, y: 6 }}
                         animate={{ opacity: 1, y: 0 }}
                         transition={tokens.effectsFast}
-                        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+                        className={`flex min-h-0 min-w-0 flex-1 flex-col ${
+                          theme === "liquid-fluid" ? "overflow-visible" : "overflow-hidden"
+                        }`}
                       >
                         {activeTab === "servers" ? (
                           <ServersView />

@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { useI18n } from "../i18n";
-import { useMotionTokens } from "../lib/motion";
+import { useAppTheme, useMotionTokens } from "../lib/motion";
 import { usePrismStore } from "../store/usePrismStore";
 
 export function TitleBar() {
@@ -23,6 +23,7 @@ export function TitleBar() {
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const flushPendingMutations = usePrismStore((s) => s.flushPendingMutations);
   const { t } = useI18n();
+  const theme = useAppTheme();
   const tokens = useMotionTokens();
   const [isMaximized, setIsMaximized] = useState(false);
 
@@ -81,7 +82,9 @@ export function TitleBar() {
   return (
     <header
       data-tauri-drag-region
-      className="prism-chrome-top relative flex h-12 shrink-0 items-center justify-between pl-4 pr-3 select-none"
+      className={`prism-chrome-top relative flex h-12 shrink-0 items-center justify-between pr-3 select-none ${
+        theme === "liquid-fluid" ? "pl-8" : "pl-4"
+      }`}
     >
       {/* Left: Sidebar rail toggle aligned with the collapsed rail center (36px) */}
       <div className="flex items-center">

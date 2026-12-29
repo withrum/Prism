@@ -166,7 +166,7 @@ export const ru: TranslationDict = {
       themeHint: "Выберите визуальный стиль и светлый или тёмный режим.",
       themeMaterial3: "Material 3 Expressive",
       themeMaterial3Desc: "Тональные слои, морфинг фигур и пружинная физика",
-      themeLiquidFluid: "Liquid Fluid",
+      themeLiquidFluid: "Liquid Fluid (Beta)",
       themeLiquidFluidDesc: "Плавные градиентные потоки и мягкие капсулы",
       dark: "Тёмная",
       light: "Светлая",
@@ -618,7 +618,7 @@ export const ru: TranslationDict = {
     copied: "Конфиг скопирован в буфер",
   },
   about: {
-    subtitle: "Кроссплатформенный VPN-клиент · Material 3 Expressive · Liquid Fluid",
+    subtitle: "Кроссплатформенный VPN-клиент",
     refresh: "Обновить",
     os: "Операционная система",
     hwid: "Идентификатор устройства (HWID)",

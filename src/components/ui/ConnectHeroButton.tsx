@@ -2,10 +2,11 @@
 //! Locked 1:1 square wrapper (`aspect-square`) with identical `d` path string shared
 //! across the breathing halo, fill, state layer, focus ring, and press ripple.
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type CSSProperties } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Power } from "lucide-react";
 import { useAppTheme, useMotionTokens } from "../../lib/motion";
+import { usePrismStore } from "../../store/usePrismStore";
 import type { ConnectionStatus } from "../../types/prism";
 import { getShapePath, type ShapeName } from "./ExpressiveShape";
 
@@ -27,9 +28,11 @@ export function ConnectHeroButton({
   const theme = useAppTheme();
   const tokens = useMotionTokens();
   const reduced = useReducedMotion();
+  const solidFallback = usePrismStore((s) => s.snapshot?.settings.solid_glass_fallback ?? false);
   const uid = useId();
   const [hovered, setHovered] = useState(false);
   const [focusVisible, setFocusVisible] = useState(false);
+  const [windowInactive, setWindowInactive] = useState(false);
   const [phase, setPhase] = useState(0);
   const [rippleKey, setRippleKey] = useState(0);
 
@@ -38,6 +41,25 @@ export function ConnectHeroButton({
   const isConnecting = status === "connecting" || isBusy;
   const isError = status === "error";
   const isEmptyIdle = !hasServer && !isConnected && !isConnecting && !isError;
+
+  useEffect(() => {
+    if (isM3) {
+      setWindowInactive(false);
+      return;
+    }
+    const sync = () => {
+      setWindowInactive(document.visibilityState === "hidden" || !document.hasFocus());
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("blur", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("blur", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, [isM3]);
 
   useEffect(() => {
     if (!isM3 || !isConnecting || reduced) {
@@ -50,102 +72,154 @@ export function ConnectHeroButton({
 
   const labelIsLong = label.length > 9;
 
-  // ── Liquid Fluid: Optical Multi-Layer Luminous Glass Orb (zero M3 cookie shapes) ──
+  // ── Liquid Fluid: Double-Ringed Refractive Liquid Crystal Orb (zero M3 cookie shapes) ──
   if (!isM3) {
-    const orb = (() => {
+    const pauseMotion = Boolean(reduced) || windowInactive || solidFallback;
+    const lensState = isConnected
+      ? "connected"
+      : isConnecting
+        ? "connecting"
+        : isError
+          ? "error"
+          : isEmptyIdle
+            ? "empty"
+            : "idle";
+
+    const lens = (() => {
       if (isConnected) {
         return {
-          top: "var(--fluid-orb-connected-top)",
-          bottom: "var(--fluid-orb-connected-bottom)",
-          ringStart: "var(--sem-green)",
-          ringEnd: "#6ee7b7",
-          bloom: "rgba(16, 185, 129, 0.42)",
-          iconColor: "var(--fluid-orb-connected-ink)",
-          labelColor: "var(--fluid-orb-connected-ink)",
-          waveColor: "var(--sem-green)",
+          glow: "var(--fluid-lens-connected-glow)",
+          mid: "var(--fluid-lens-connected-mid)",
+          edge: "var(--fluid-lens-connected-edge)",
+          aura: "var(--fluid-lens-connected-aura)",
+          accent: "var(--fluid-lens-connected-rim)",
+          pulse: "var(--fluid-lens-connected-pulse)",
+          rimAccent: "var(--fluid-lens-connected-rim)",
+          rimSecondary: "var(--fluid-lens-connected-rim-2)",
+          caustic: "var(--fluid-lens-connected-caustic)",
+          iconColor: "var(--fluid-lens-connected-ink)",
+          labelColor: "var(--fluid-lens-connected-ink)",
+          inkGlow: "var(--fluid-lens-connected-ink-glow)",
         };
       }
       if (isConnecting) {
         return {
-          top: "var(--fluid-orb-connecting-top)",
-          bottom: "var(--fluid-orb-connecting-bottom)",
-          ringStart: "var(--sem-orange)",
-          ringEnd: "var(--accent-vivid, var(--accent))",
-          bloom: "rgba(251, 191, 36, 0.34)",
-          iconColor: "var(--sem-orange-fg)",
-          labelColor: "var(--sem-orange-fg)",
-          waveColor: "var(--sem-orange)",
+          glow: "var(--fluid-lens-connecting-glow)",
+          mid: "var(--fluid-lens-connecting-mid)",
+          edge: "var(--fluid-lens-connecting-edge)",
+          aura: "var(--fluid-lens-connecting-aura)",
+          accent: "var(--fluid-lens-connecting-rim)",
+          pulse: "var(--fluid-lens-connecting-pulse)",
+          rimAccent: "var(--fluid-lens-connecting-rim)",
+          rimSecondary: "var(--fluid-lens-connecting-rim-2)",
+          caustic: "var(--fluid-lens-connecting-caustic)",
+          iconColor: "var(--fluid-lens-connecting-ink)",
+          labelColor: "var(--fluid-lens-connecting-ink)",
+          inkGlow: "var(--fluid-lens-connecting-ink-glow)",
         };
       }
       if (isError) {
         return {
-          top: "var(--fluid-orb-error-top)",
-          bottom: "var(--fluid-orb-error-bottom)",
-          ringStart: "var(--sem-red)",
-          ringEnd: "var(--sem-red-fg)",
-          bloom: "rgba(248, 113, 113, 0.36)",
-          iconColor: "var(--sem-red-fg)",
-          labelColor: "var(--sem-red-fg)",
-          waveColor: "var(--sem-red)",
+          glow: "var(--fluid-lens-error-glow)",
+          mid: "var(--fluid-lens-error-mid)",
+          edge: "var(--fluid-lens-error-edge)",
+          aura: "var(--fluid-lens-error-aura)",
+          accent: "var(--fluid-lens-error-rim)",
+          pulse: "var(--fluid-lens-error-pulse)",
+          rimAccent: "var(--fluid-lens-error-rim)",
+          rimSecondary: "var(--fluid-lens-error-rim-2)",
+          caustic: "var(--fluid-lens-error-caustic)",
+          iconColor: "var(--fluid-lens-error-ink)",
+          labelColor: "var(--fluid-lens-error-ink)",
+          inkGlow: "var(--fluid-lens-error-ink-glow)",
         };
       }
       if (isEmptyIdle) {
         return {
-          top: "var(--surface-subtle)",
-          bottom: "var(--surface-pane)",
-          ringStart: "var(--border-card)",
-          ringEnd: "var(--border-subtle)",
-          bloom: "transparent",
+          glow: "transparent",
+          mid: "var(--fluid-lens-core-mid)",
+          edge: "var(--fluid-lens-core-edge)",
+          aura: "transparent",
+          accent: "var(--border-card)",
+          pulse: "var(--border-card)",
+          rimAccent: "var(--border-strong)",
+          rimSecondary: "var(--border-card)",
+          caustic: "rgba(255, 255, 255, 0.36)",
           iconColor: "var(--text-tertiary)",
           labelColor: "var(--text-tertiary)",
-          waveColor: "var(--border-card)",
+          inkGlow: "transparent",
         };
       }
-      // Ready / Disconnected: cool neutral frosted orb with vivid accent perimeter & icon
-      // so even a green accent stays unmistakably distinct from the awakened emerald Connected state.
       return {
-        top: "var(--fluid-orb-idle-top)",
-        bottom: "var(--fluid-orb-idle-bottom)",
-        ringStart: "var(--accent-vivid, var(--accent))",
-        ringEnd: "var(--accent-2)",
-        bloom: "var(--fluid-orb-idle-bloom)",
-        iconColor: "var(--accent)",
-        labelColor: "var(--text-primary)",
-        waveColor: "var(--accent-vivid, var(--accent))",
+        glow: "var(--fluid-lens-core-glow)",
+        mid: "var(--fluid-lens-core-mid)",
+        edge: "var(--fluid-lens-core-edge)",
+        aura: "var(--fluid-lens-aura)",
+        accent: "var(--accent-vivid, var(--accent))",
+        pulse: "var(--accent-vivid, var(--accent))",
+        rimAccent: "var(--fluid-lens-rim-accent)",
+        rimSecondary: "var(--fluid-lens-rim-accent-2)",
+        caustic: "var(--fluid-lens-caustic)",
+        iconColor: "var(--fluid-lens-ink)",
+        labelColor: "var(--fluid-lens-ink)",
+        inkGlow: "var(--fluid-lens-ink-glow)",
       };
     })();
 
-    const fillGradId = `${uid}-orb-fill`;
-    const ringGradId = `${uid}-orb-ring`;
-    const specGradId = `${uid}-orb-spec`;
-    const rimGradId = `${uid}-orb-rim`;
-    const arcGradId = `${uid}-orb-arc`;
-    const clipId = `${uid}-orb-clip`;
+    const cssVars = {
+      "--lens-glow": lens.glow,
+      "--lens-mid": lens.mid,
+      "--lens-edge": lens.edge,
+      "--lens-aura": lens.aura,
+      "--lens-accent": lens.accent,
+      "--lens-rim-accent": lens.rimAccent,
+      "--lens-rim-secondary": lens.rimSecondary,
+      "--lens-caustic": lens.caustic,
+      "--lens-ink-glow": lens.inkGlow,
+    } as CSSProperties;
+
+    const ids = {
+      domeClip: `${uid}-dome-clip`,
+      outerRim: `${uid}-outer-rim`,
+      outerLip: `${uid}-outer-lip`,
+      outerGlossTop: `${uid}-outer-gloss-top`,
+      outerGlossBot: `${uid}-outer-gloss-bot`,
+      innerRim: `${uid}-inner-rim`,
+      innerFresnel: `${uid}-inner-fresnel`,
+      specBloom: `${uid}-spec-bloom`,
+      specCrescent: `${uid}-spec-crescent`,
+      specCore: `${uid}-spec-core`,
+      causticPool: `${uid}-caustic-pool`,
+      causticArc: `${uid}-caustic-arc`,
+      chromaArc: `${uid}-chroma-arc`,
+    };
 
     return (
-      <div className="relative aspect-square w-[min(100%,clamp(8.75rem,24vh,11.5rem))] shrink-0 select-none">
-        {/* Soft ambient radial bloom cast onto the glass panel behind the orb */}
-        {!isEmptyIdle && (
-          <motion.div
+      <div
+        className="relative aspect-square w-[min(calc(100%-1.5rem),clamp(9.25rem,24vh,12rem))] shrink-0 select-none"
+        style={cssVars}
+      >
+        {/* Soft breathing ambient luminous aura cast onto the panel behind the crystal droplet */}
+        {!isEmptyIdle && !solidFallback && (
+          <motion.span
             aria-hidden="true"
-            className="pointer-events-none absolute -inset-4 rounded-full"
-            style={{
-              background: `radial-gradient(circle, ${orb.bloom} 0%, transparent 68%)`,
-            }}
+            className="fluid-lens-aura pointer-events-none absolute -inset-5 rounded-full"
             animate={
-              reduced
-                ? { scale: 1, opacity: isConnected || isConnecting ? 0.85 : hovered ? 0.8 : 0.5 }
+              pauseMotion
+                ? { scale: 1, opacity: isConnected || isConnecting ? 0.92 : hovered ? 0.92 : 0.7 }
                 : isConnected
-                  ? { scale: [0.96, 1.12], opacity: [0.65, 1] }
+                  ? { scale: [0.96, 1.09], opacity: [0.72, 0.98] }
                   : isConnecting
-                    ? { scale: [0.94, 1.08], opacity: [0.55, 0.92] }
-                    : { scale: hovered ? 1.1 : 1, opacity: hovered ? 0.95 : 0.58 }
+                    ? { scale: [0.96, 1.08], opacity: [0.6, 0.94] }
+                    : hovered
+                      ? { scale: 1.09, opacity: 0.96 }
+                      : { scale: [0.98, 1.04], opacity: [0.6, 0.82] }
             }
             transition={
-              reduced || (!isConnected && !isConnecting)
+              pauseMotion || hovered
                 ? tokens.effectsDefault
                 : {
-                    duration: isConnecting ? 1.25 : 2.6,
+                    duration: isConnecting ? 1.3 : isConnected ? 2.8 : 4.2,
                     repeat: Infinity,
                     repeatType: "reverse",
                     ease: "easeInOut",
@@ -154,34 +228,27 @@ export function ConnectHeroButton({
           />
         )}
 
-        {/* Concentric breathing luminous wave ring for active states */}
-        {(isConnected || isConnecting) && !reduced && (
-          <motion.svg
-            viewBox="0 0 100 100"
-            overflow="visible"
+        {/* Concentric expanding soft breathing pulse for connected / connecting states */}
+        {(isConnected || isConnecting) && !pauseMotion && (
+          <motion.span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 h-full w-full"
-            style={{ transformOrigin: "50% 50%" }}
-            animate={{ scale: [1.01, 1.15], opacity: [0.46, 0] }}
+            className="pointer-events-none absolute inset-0 rounded-full"
+            style={{
+              boxShadow: `0 0 0 1.5px ${lens.pulse}, 0 0 20px color-mix(in srgb, ${lens.pulse} 55%, transparent)`,
+            }}
+            animate={{ scale: [1, 1.13], opacity: [0.54, 0] }}
             transition={{
-              duration: isConnecting ? 1.35 : 2.5,
+              duration: isConnecting ? 1.45 : 2.8,
               repeat: Infinity,
               ease: [0.22, 1, 0.36, 1],
             }}
-          >
-            <circle
-              cx="50"
-              cy="50"
-              r="42.5"
-              fill="none"
-              stroke={orb.waveColor}
-              strokeWidth="1.6"
-            />
-          </motion.svg>
+          />
         )}
 
         <motion.button
           type="button"
+          data-lens-state={lensState}
+          data-hovered={hovered ? "true" : "false"}
           onClick={() => {
             if (!reduced && !isBusy) setRippleKey((k) => k + 1);
             onClick();
@@ -198,155 +265,329 @@ export function ConnectHeroButton({
             )
           }
           onBlur={() => setFocusVisible(false)}
-          whileHover={isBusy || isEmptyIdle ? undefined : { scale: 1.035, transition: tokens.spatialDefault }}
-          whileTap={isBusy ? undefined : { scale: 0.945, transition: tokens.spatialFast }}
+          whileHover={isBusy || isEmptyIdle ? undefined : { scale: 1.038, transition: tokens.spatialDefault }}
+          whileTap={isBusy ? undefined : { scale: 0.948, transition: tokens.spatialFast }}
           animate={isError && !reduced ? { x: [0, -6, 6, -4, 4, 0] } : { x: 0 }}
           transition={isError ? { duration: 0.36 } : tokens.spatialSlow}
-          className="relative h-full w-full cursor-pointer bg-transparent p-0 focus:outline-none focus-visible:outline-none disabled:cursor-wait"
+          className={`fluid-lens-btn relative flex h-full w-full cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 focus:outline-none focus-visible:outline-none disabled:cursor-wait ${
+            focusVisible ? "fluid-lens-focus" : ""
+          }`}
         >
-          <svg
-            viewBox="0 0 100 100"
-            overflow="visible"
-            className="h-full w-full"
-            aria-hidden="true"
-          >
-            <defs>
-              <radialGradient id={fillGradId} cx="35%" cy="26%" r="74%">
-                <stop offset="0%" stopColor={orb.top} />
-                <stop offset="100%" stopColor={orb.bottom} />
-              </radialGradient>
-              <linearGradient id={ringGradId} x1="15%" y1="10%" x2="85%" y2="90%">
-                <stop offset="0%" stopColor={orb.ringStart} />
-                <stop offset="100%" stopColor={orb.ringEnd} />
-              </linearGradient>
-              <linearGradient id={specGradId} x1="50%" y1="0%" x2="50%" y2="100%">
-                <stop offset="0%" stopColor="var(--fluid-orb-specular)" />
-                <stop offset="100%" stopColor="rgba(255, 255, 255, 0)" />
-              </linearGradient>
-              <linearGradient id={rimGradId} x1="50%" y1="0%" x2="50%" y2="100%">
-                <stop offset="0%" stopColor="rgba(255, 255, 255, 0.45)" />
-                <stop offset="55%" stopColor="rgba(255, 255, 255, 0.08)" />
-                <stop offset="100%" stopColor="rgba(255, 255, 255, 0.02)" />
-              </linearGradient>
-              <linearGradient id={arcGradId} x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor={orb.ringStart} stopOpacity="0" />
-                <stop offset="55%" stopColor={orb.ringStart} stopOpacity="0.85" />
-                <stop offset="100%" stopColor={orb.ringEnd} stopOpacity="1" />
-              </linearGradient>
-              <clipPath id={clipId}>
-                <circle cx="50" cy="50" r="41.4" />
-              </clipPath>
-            </defs>
+          {/* 1. Outer 3D curved translucent crystal glass ring + recessed meniscus channel */}
+          <span aria-hidden="true" className="fluid-lens-outer-shell pointer-events-none absolute inset-0 rounded-full" />
 
-            {/* Keyboard focus-visible concentric ring */}
-            {focusVisible && (
-              <circle
-                cx="50"
-                cy="50"
-                r="47.5"
-                fill="none"
-                stroke="var(--accent)"
-                strokeWidth="2.2"
+          {/* 2. Inner raised convex liquid-crystal dome (77% diameter, leaving a clear recessed channel matching the reference) */}
+          <span aria-hidden="true" className="fluid-lens-body pointer-events-none absolute inset-[11.5%] rounded-full">
+            {/* Subtle living internal caustic light shimmer */}
+            {!isEmptyIdle && !solidFallback && (
+              <motion.span
+                className="fluid-lens-sheen pointer-events-none absolute inset-0 rounded-full"
+                animate={
+                  pauseMotion
+                    ? { opacity: hovered ? 0.95 : 0.72 }
+                    : isConnecting
+                      ? { opacity: [0.55, 1], scale: [0.96, 1.05] }
+                      : isConnected
+                        ? { opacity: [0.68, 0.96], scale: [0.98, 1.04] }
+                        : { opacity: hovered ? 0.98 : 0.74, scale: hovered ? 1.04 : 1 }
+                }
+                transition={
+                  pauseMotion || (!isConnecting && !isConnected)
+                    ? tokens.effectsDefault
+                    : {
+                        duration: isConnecting ? 1.2 : 3.4,
+                        repeat: Infinity,
+                        repeatType: "reverse",
+                        ease: "easeInOut",
+                      }
+                }
               />
             )}
+          </span>
 
-            {/* Main optical glass orb core */}
-            <circle cx="50" cy="50" r="42" fill={`url(#${fillGradId})`} />
+          {/* 3. Gliding iridescent Fresnel rim shimmer along the inner dome edge (orbital spinner when connecting) */}
+          {!solidFallback && (
+            <span aria-hidden="true" className="fluid-lens-edge pointer-events-none absolute inset-[11.5%] rounded-full">
+              <span className="fluid-lens-edge-spin" />
+            </span>
+          )}
 
-            {/* Overhead glass specular reflection + subtle hover luminance */}
-            <g clipPath={`url(#${clipId})`}>
-              <ellipse cx="50" cy="23" rx="24" ry="11.5" fill={`url(#${specGradId})`} />
-              {!isEmptyIdle && (
-                <motion.circle
-                  cx="50"
-                  cy="50"
-                  r="41.4"
-                  fill={orb.ringStart}
-                  animate={{ fillOpacity: hovered ? 0.1 : 0 }}
-                  transition={tokens.effectsFast}
-                />
+          {/* 4. Precision optical glass speculars, outer ring reflections, top-left droplet sheen & bottom-right caustic */}
+          <svg
+            viewBox="0 0 200 200"
+            aria-hidden="true"
+            className="fluid-lens-optics pointer-events-none absolute inset-0 h-full w-full"
+          >
+            <defs>
+              <clipPath id={ids.domeClip}>
+                <circle cx="100" cy="100" r="76.5" />
+              </clipPath>
+
+              {/* Soft optical blur strictly within generous SVG bounds for organic ray-traced glass reflections */}
+              {!solidFallback && (
+                <>
+                  <filter id={`${uid}-soft`} x="-35%" y="-35%" width="170%" height="170%">
+                    <feGaussianBlur stdDeviation="3.6" />
+                  </filter>
+                  <filter id={`${uid}-crisp`} x="-30%" y="-30%" width="160%" height="160%">
+                    <feGaussianBlur stdDeviation="1.6" />
+                  </filter>
+                  <filter id={`${uid}-micro`} x="-25%" y="-25%" width="150%" height="150%">
+                    <feGaussianBlur stdDeviation="0.85" />
+                  </filter>
+                </>
               )}
-            </g>
 
-            {/* Crisp top-weighted inner glass rim */}
-            <circle
-              cx="50"
-              cy="50"
-              r="41.1"
-              fill="none"
-              stroke={`url(#${rimGradId})`}
-              strokeWidth="0.9"
-            />
+              {/* Outer crystal ring outer edge */}
+              <linearGradient id={ids.outerRim} x1="14%" y1="10%" x2="86%" y2="90%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.86" />
+                <stop offset="28%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.54" />
+                <stop offset="52%" stopColor="#ffffff" stopOpacity="0.22" />
+                <stop offset="78%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0.62" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0.84" />
+              </linearGradient>
 
-            {/* Gradient perimeter ring */}
-            <circle
-              cx="50"
-              cy="50"
-              r="42"
-              fill="none"
-              stroke={`url(#${ringGradId})`}
-              strokeWidth={isConnected || hovered ? "2.1" : "1.8"}
-              strokeOpacity={isConnecting ? 0.35 : 1}
-              style={{ transition: "stroke-width 200ms ease, stroke-opacity 200ms ease" }}
-            />
+              {/* Outer crystal ring inner lip facing the recessed channel */}
+              <linearGradient id={ids.outerLip} x1="16%" y1="14%" x2="84%" y2="86%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.68" />
+                <stop offset="38%" stopColor="#ffffff" stopOpacity="0.12" />
+                <stop offset="68%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0.28" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0.68" />
+              </linearGradient>
 
-            {/* Silky spinning luminous arc while connecting */}
-            {isConnecting && (
-              <g className={!reduced ? "fluid-orb-spin-arc" : undefined}>
-                <circle
-                  cx="50"
-                  cy="50"
-                  r="42"
+              {/* Outer ring broad top-left glass reflection */}
+              <linearGradient id={ids.outerGlossTop} x1="8%" y1="54%" x2="64%" y2="4%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+                <stop offset="26%" stopColor="#ffffff" stopOpacity="0.62" />
+                <stop offset="54%" stopColor="#ffffff" stopOpacity="0.92" />
+                <stop offset="82%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.46" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </linearGradient>
+
+              {/* Outer ring bottom-right bounce glint */}
+              <linearGradient id={ids.outerGlossBot} x1="94%" y1="48%" x2="42%" y2="96%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+                <stop offset="30%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.68" />
+                <stop offset="56%" stopColor="#ffffff" stopOpacity="0.84" />
+                <stop offset="84%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0.34" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </linearGradient>
+
+              {/* Inner dome luminous aqua Fresnel rim */}
+              <linearGradient id={ids.innerRim} x1="18%" y1="12%" x2="84%" y2="88%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.9" />
+                <stop offset="22%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.96" />
+                <stop offset="50%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0.9" />
+                <stop offset="78%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.98" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0.92" />
+              </linearGradient>
+
+              {/* Inner dome thick luminous Fresnel inner halo */}
+              <radialGradient id={ids.innerFresnel} cx="50%" cy="50%" r="50%">
+                <stop offset="72%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0" />
+                <stop offset="86%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0.22" />
+                <stop offset="95%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.44" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0.52" />
+              </radialGradient>
+
+              {/* Soft broad top-left dome reflection wash (kept strictly in upper-left quadrant, off center) */}
+              <radialGradient id={ids.specBloom} cx="42%" cy="42%" r="54%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.38" />
+                <stop offset="46%" stopColor="#ffffff" stopOpacity="0.14" />
+                <stop offset="80%" stopColor="#ffffff" stopOpacity="0.02" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </radialGradient>
+
+              {/* Plump curved glossy top-left water-droplet specular bubble (10:30, above-left of Power icon) */}
+              <radialGradient id={ids.specCrescent} cx="44%" cy="38%" r="58%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.78" />
+                <stop offset="44%" stopColor="#ffffff" stopOpacity="0.54" />
+                <stop offset="76%" stopColor="#ffffff" stopOpacity="0.16" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </radialGradient>
+
+              {/* Bottom-right refractive lens caustic pool inside glass dome */}
+              <radialGradient id={ids.causticPool} cx="62%" cy="62%" r="50%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0.48" />
+                <stop offset="34%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.42" />
+                <stop offset="70%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0.14" />
+                <stop offset="100%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0" />
+              </radialGradient>
+
+              {/* Crisp bottom-right caustic exit crescent */}
+              <linearGradient id={ids.causticArc} x1="92%" y1="22%" x2="22%" y2="92%">
+                <stop offset="0%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0" />
+                <stop offset="28%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.66" />
+                <stop offset="52%" stopColor="#ffffff" stopOpacity="0.78" />
+                <stop offset="76%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.62" />
+                <stop offset="100%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0" />
+              </linearGradient>
+
+              {/* Softly tapered white core of the bottom-right caustic arc (zero abrupt stroke caps) */}
+              <linearGradient id={ids.specCore} x1="90%" y1="26%" x2="26%" y2="90%">
+                <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+                <stop offset="30%" stopColor="#ffffff" stopOpacity="0.5" />
+                <stop offset="52%" stopColor="#ffffff" stopOpacity="0.72" />
+                <stop offset="74%" stopColor="#ffffff" stopOpacity="0.46" />
+                <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              </linearGradient>
+
+              {/* Delicate bottom-left optical chromatic dispersion edge (strictly state-harmonized, zero hardcoded hues) */}
+              <linearGradient id={ids.chromaArc} x1="16%" y1="62%" x2="62%" y2="96%">
+                <stop offset="0%" style={{ stopColor: "var(--lens-rim-secondary)" }} stopOpacity="0" />
+                <stop offset="46%" style={{ stopColor: "var(--lens-rim-secondary)" }} stopOpacity="0.44" />
+                <stop offset="74%" style={{ stopColor: "var(--lens-caustic)" }} stopOpacity="0.34" />
+                <stop offset="100%" style={{ stopColor: "var(--lens-rim-accent)" }} stopOpacity="0" />
+              </linearGradient>
+            </defs>
+
+            {/* Outer glass ring crisp outer edge + inner lip bordering the recessed groove */}
+            <circle cx="100" cy="100" r="98.4" fill="none" stroke={`url(#${ids.outerRim})`} strokeWidth="1.6" />
+            <circle cx="100" cy="100" r="88.5" fill="none" stroke={`url(#${ids.outerLip})`} strokeWidth="1.35" />
+
+            {/* Outer glass ring curved glossy meniscus highlights (top-left & bottom-right) */}
+            {!solidFallback && (
+              <g filter={`url(#${uid}-crisp)`}>
+                <path
+                  d="M 6.5 91 A 94 94 0 0 1 116 7.4"
                   fill="none"
-                  stroke={`url(#${arcGradId})`}
-                  strokeWidth="2.6"
+                  stroke={`url(#${ids.outerGlossTop})`}
+                  strokeWidth="5.6"
                   strokeLinecap="round"
-                  strokeDasharray="76 190"
+                />
+                <path
+                  d="M 192.6 116 A 94 94 0 0 1 92 193.6"
+                  fill="none"
+                  stroke={`url(#${ids.outerGlossBot})`}
+                  strokeWidth="4.6"
+                  strokeLinecap="round"
                 />
               </g>
             )}
 
-            {/* Smooth circular press ripple */}
-            <AnimatePresence>
-              {rippleKey > 0 && !reduced && (
-                <motion.circle
-                  key={rippleKey}
-                  cx="50"
-                  cy="50"
-                  r="42"
-                  fill="none"
-                  stroke={orb.waveColor}
-                  strokeWidth="2.2"
-                  style={{ transformOrigin: "50px 50px" }}
-                  initial={{ scale: 0.96, opacity: 0.48 }}
-                  animate={{ scale: 1.18, opacity: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.44, ease: [0.22, 1, 0.36, 1] }}
-                />
+            {/* Clipped inner raised crystal dome optics */}
+            <g clipPath={`url(#${ids.domeClip})`}>
+              {/* Soft Fresnel interior rim glow */}
+              <circle cx="100" cy="100" r="76.5" fill={`url(#${ids.innerFresnel})`} />
+
+              {/* Soft upper-left shoulder glow (kept cleanly off the central icon) */}
+              <ellipse
+                cx="60"
+                cy="55"
+                rx="34"
+                ry="22"
+                transform="rotate(-40 60 55)"
+                fill={`url(#${ids.specBloom})`}
+                filter={solidFallback ? undefined : `url(#${uid}-soft)`}
+              />
+
+              {/* Signature glossy curved water-drop specular bean tucked cleanly at 10:30 */}
+              {!solidFallback && (
+                <g filter={`url(#${uid}-crisp)`}>
+                  <path
+                    d="M 33.5 76 C 34.5 50, 54.5 31.5, 81.5 29.5 C 88.5 29, 90 36.5, 83.5 40.5 C 68.5 49, 55.5 61.5, 45.5 77.5 C 40.5 84.5, 33.2 82.5, 33.5 76 Z"
+                    fill={`url(#${ids.specCrescent})`}
+                  />
+                  {/* Tiny crisp lower-left meniscus droplet glint at ~8:45 */}
+                  <ellipse
+                    cx="33.5"
+                    cy="88"
+                    rx="3.4"
+                    ry="7.2"
+                    transform="rotate(-10 33.5 88)"
+                    fill="#ffffff"
+                    opacity="0.52"
+                  />
+                </g>
               )}
-            </AnimatePresence>
+
+              {/* Opposite bottom-right refracted lens caustic pool (4:30) */}
+              <ellipse
+                cx="143"
+                cy="143"
+                rx="36"
+                ry="24"
+                transform="rotate(-45 143 143)"
+                fill={`url(#${ids.causticPool})`}
+                filter={solidFallback ? undefined : `url(#${uid}-soft)`}
+              />
+              {/* Crisp curved bottom-right caustic exit crescent */}
+              {!solidFallback && (
+                <>
+                  <g filter={`url(#${uid}-crisp)`}>
+                    <path
+                      d="M 173.4 114 A 74.5 74.5 0 0 1 114 173.4"
+                      fill="none"
+                      stroke={`url(#${ids.causticArc})`}
+                      strokeWidth="4.4"
+                      strokeLinecap="round"
+                    />
+                  </g>
+                  <g filter={`url(#${uid}-micro)`}>
+                    <path
+                      d="M 171.8 119 A 73.6 73.6 0 0 1 119 171.8"
+                      fill="none"
+                      stroke={`url(#${ids.specCore})`}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  </g>
+                </>
+              )}
+
+              {/* Subtle bottom-left chromatic glass dispersion shimmer */}
+              <path
+                d="M 31 124 A 73.5 73.5 0 0 0 92 173"
+                fill="none"
+                stroke={`url(#${ids.chromaArc})`}
+                strokeWidth="3.6"
+                strokeLinecap="round"
+              />
+            </g>
+
+            {/* Inner dome crisp glowing Fresnel edge ring */}
+            <circle cx="100" cy="100" r="76.5" fill="none" stroke={`url(#${ids.innerRim})`} strokeWidth="2.3" />
           </svg>
 
-          {/* Centered Power icon + status label */}
-          <span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4">
+          {/* 5. Tactile pure-CSS circular light ripple on press */}
+          <AnimatePresence>
+            {rippleKey > 0 && !reduced && !solidFallback && (
+              <motion.span
+                key={rippleKey}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full"
+                style={{
+                  boxShadow: `0 0 0 2px color-mix(in srgb, ${lens.pulse} 72%, rgba(255,255,255,0.45)), 0 0 20px color-mix(in srgb, ${lens.pulse} 44%, transparent)`,
+                }}
+                initial={{ scale: 0.94, opacity: 0.62 }}
+                animate={{ scale: 1.15, opacity: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.44, ease: [0.22, 1, 0.36, 1] }}
+              />
+            )}
+          </AnimatePresence>
+
+          {/* 6. Strictly centered luminous Power icon + Connect label */}
+          <span className="fluid-lens-content pointer-events-none absolute inset-[14%] z-10 flex flex-col items-center justify-center gap-1.5 px-2 text-center leading-none">
             <motion.span
-              style={{ color: orb.iconColor }}
+              className="fluid-lens-icon flex items-center justify-center"
+              style={{ color: lens.iconColor }}
               animate={
-                isConnecting && !reduced
+                isConnecting && !pauseMotion
                   ? { scale: [0.92, 1.08], opacity: [0.75, 1] }
                   : { scale: 1, opacity: 1 }
               }
               transition={
-                isConnecting && !reduced
+                isConnecting && !pauseMotion
                   ? { duration: 0.75, repeat: Infinity, repeatType: "reverse", ease: "easeInOut" }
                   : tokens.effectsFast
               }
             >
-              <Power className="h-8 w-8" strokeWidth={2.05} />
+              <Power className="block h-8 w-8" strokeWidth={2.05} />
             </motion.span>
             <span
-              style={{ color: orb.labelColor }}
-              className={`max-w-full truncate font-semibold tracking-tight ${
+              style={{ color: lens.labelColor }}
+              className={`fluid-lens-label block max-w-full truncate font-medium leading-none tracking-[0.01em] ${
                 labelIsLong ? "text-[0.75rem]" : "text-[0.875rem]"
               }`}
             >

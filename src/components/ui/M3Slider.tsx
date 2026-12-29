@@ -33,6 +33,7 @@ export function M3Slider({
   const isM3 = theme === "material3";
 
   const [active, setActive] = useState(false);
+  const [focusVisible, setFocusVisible] = useState(false);
   const draggingRef = useRef(false);
   const latestRef = useRef(value);
   const committedRef = useRef(value);
@@ -167,7 +168,7 @@ export function M3Slider({
               <div
                 className="h-full rounded-full transition-[width] duration-75"
                 style={{
-                  width: `${pct}%`,
+                  width: pct <= 0 ? "0%" : `calc(0.5625rem + (100% - 1.125rem) * ${pct / 100})`,
                   background: "linear-gradient(90deg, var(--accent-vivid, var(--accent)), var(--accent-2))",
                   boxShadow:
                     pct > 0
@@ -185,7 +186,7 @@ export function M3Slider({
                       aria-hidden="true"
                       className="absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full"
                       style={{
-                        left: `calc(6px + (100% - 12px) * ${mp / 100})`,
+                        left: `calc(0.5625rem + (100% - 1.125rem) * ${mp / 100})`,
                         backgroundColor:
                           m < clamped ? "rgba(255, 255, 255, 0.55)" : "var(--text-tertiary)",
                         opacity: m < clamped ? 0.75 : 0.4,
@@ -199,7 +200,7 @@ export function M3Slider({
             <div
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 transition-[left] duration-75"
-              style={{ left: `calc(9px + (100% - 18px) * ${pct / 100})` }}
+              style={{ left: `calc(0.5625rem + (100% - 1.125rem) * ${pct / 100})` }}
             >
               <AnimatePresence>
                 {active && (
@@ -208,7 +209,7 @@ export function M3Slider({
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 4, scale: 0.88 }}
                     transition={tokens.spatialFast}
-                    className={`prism-surface-floating absolute bottom-full mb-2.5 whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[0.6875rem] font-semibold tabular-nums text-ink ${
+                    className={`prism-surface-floating absolute bottom-full z-20 mb-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[0.6875rem] font-semibold tabular-nums text-ink ${
                       pct < 12
                         ? "left-0"
                         : pct > 88
@@ -222,18 +223,17 @@ export function M3Slider({
               </AnimatePresence>
 
               <motion.span
-                animate={{
-                  width: active ? 20 : 18,
-                  height: active ? 20 : 18,
-                }}
+                animate={{ scale: active ? 1.12 : 1 }}
                 transition={tokens.spatialFast}
-                className="block rounded-full border-2"
+                className="block h-[1.125rem] w-[1.125rem] rounded-full border-2"
                 style={{
                   backgroundColor: "#ffffff",
-                  borderColor: "var(--accent-vivid, var(--accent))",
-                  boxShadow: active
-                    ? "0 2px 10px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent), 0 1px 3px rgba(0,0,0,0.22)"
-                    : "0 2px 6px rgba(0, 0, 0, 0.24)",
+                  borderColor: "var(--accent)",
+                  boxShadow: focusVisible
+                    ? "0 0 0 3px var(--focus-ring), 0 2px 10px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent)"
+                    : active
+                      ? "0 2px 10px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent), 0 1px 3px rgba(0,0,0,0.22)"
+                      : "0 2px 6px rgba(0, 0, 0, 0.24)",
                 }}
               />
             </div>
@@ -264,8 +264,15 @@ export function M3Slider({
           }}
           onPointerUp={() => finishDragRef.current()}
           onPointerCancel={() => finishDragRef.current()}
-          onFocus={() => setActive(true)}
+          onFocus={(e) => {
+            setActive(true);
+            setFocusVisible(
+              document.documentElement.dataset.focusModality === "keyboard" &&
+                e.currentTarget.matches(":focus-visible"),
+            );
+          }}
           onBlur={() => {
+            setFocusVisible(false);
             if (!draggingRef.current) setActive(false);
           }}
           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
@@ -283,6 +290,11 @@ export function M3Slider({
                   ? "-translate-x-full"
                   : "-translate-x-1/2";
             const isCurrent = m === clamped;
+            const isEdge = idx === 0 || idx === marks.length - 1;
+            const markLeft =
+              !isM3 && !isEdge
+                ? `calc(0.5625rem + (100% - 1.125rem) * ${mp / 100})`
+                : `${mp}%`;
             return (
               <button
                 key={m}
@@ -294,7 +306,7 @@ export function M3Slider({
                   onChange(m);
                   onCommit?.(m);
                 }}
-                style={{ left: `${mp}%` }}
+                style={{ left: markLeft }}
                 className={`absolute top-0 ${align} transition-colors hover:text-ink ${
                   isCurrent ? "font-semibold text-accent" : ""
                 }`}

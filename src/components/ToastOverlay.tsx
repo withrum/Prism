@@ -82,7 +82,9 @@ export function ToastOverlay() {
                 type="button"
                 onClick={() => dismiss(toast.id)}
                 aria-label={t.common.dismiss}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full opacity-75 transition-opacity hover:opacity-100"
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full opacity-75 transition-all hover:opacity-100 ${
+                  isM3 ? "" : "hover:bg-surface-hover"
+                }`}
               >
                 <X className="h-4 w-4" />
               </button>

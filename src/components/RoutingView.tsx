@@ -23,7 +23,7 @@ import {
 import { useI18n } from "../i18n";
 import { copyTextSafe, readTextSafe } from "../lib/clipboard";
 import { formatRelativeTime, maskSensitive, sanitizeDisplayText } from "../lib/format";
-import { useMotionTokens } from "../lib/motion";
+import { useAppTheme, useMotionTokens } from "../lib/motion";
 import { api } from "../lib/tauri";
 import { getUserAgentPresetOptions, normalizeUserAgentPreset } from "../lib/userAgent";
 import {
@@ -154,6 +154,7 @@ export function RoutingView() {
   const selectRoutingProfile = usePrismStore((s) => s.selectRoutingProfile);
   const pushToast = usePrismStore((s) => s.pushToast);
   const { t, lang } = useI18n();
+  const theme = useAppTheme();
   const tokens = useMotionTokens();
 
   const [subTab, setSubTab] = useState<SubTab>("rules");
@@ -586,10 +587,12 @@ export function RoutingView() {
               whileTap={{ scale: 0.95 }}
               aria-pressed={settings.routing_enabled}
               onClick={() => updateSettings({ routing_enabled: !settings.routing_enabled }, true)}
-              className={`inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-[0.6875rem] font-semibold transition-colors ${
+              className={`inline-flex h-9 items-center gap-2 rounded-full px-3.5 text-[0.6875rem] font-semibold transition-colors ${
                 settings.routing_enabled
-                  ? "badge-ok"
-                  : "border-line bg-surface-subtle text-ink-2"
+                  ? "badge-ok border"
+                  : theme === "liquid-fluid"
+                    ? "fluid-glass-pill fluid-glass-pill-hover text-ink-2 hover:text-ink"
+                    : "border border-line bg-surface-subtle text-ink-2"
               }`}
             >
               <span
@@ -1929,6 +1932,7 @@ function PerAppSection() {
   const updateSettings = usePrismStore((s) => s.updateSettings);
   const pushToast = usePrismStore((s) => s.pushToast);
   const { t } = useI18n();
+  const theme = useAppTheme();
   const tokens = useMotionTokens();
 
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
@@ -2102,7 +2106,9 @@ function PerAppSection() {
                         onClick={() => toggleApp(app.process)}
                         className={`flex flex-col items-start rounded-field border px-3 py-2 text-left transition-colors ${
                           selected
-                            ? "border-accent-border bg-accent-2-soft"
+                            ? theme === "liquid-fluid"
+                              ? "border-[var(--accent-2-border)] bg-accent-2-soft"
+                              : "border-accent-border bg-accent-2-soft"
                             : "border-line-subtle bg-surface-row hover:bg-surface-row-hover"
                         }`}
                       >

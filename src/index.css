@@ -283,11 +283,11 @@ html[data-theme="material3"][data-mode="light"] {
 /* ── 2. Liquid Fluid — Dark & Light ── */
 /* Strictly bound to --fluid-* tokens so Material 3 can never leak into Liquid Fluid. */
 html[data-theme="liquid-fluid"] {
-  --radius-sheet: 1.375rem;
-  --radius-panel: 1.125rem;
-  --radius-card: 1.125rem;
-  --radius-row: 0.75rem;
-  --radius-field: 0.75rem;
+  --radius-sheet: 1.5rem;
+  --radius-panel: 1.375rem;
+  --radius-card: 1.375rem;
+  --radius-row: 1rem;
+  --radius-field: 0.875rem;
   --curve-spring: cubic-bezier(0.22, 1, 0.36, 1);
 
   --canvas-bg: var(--fluid-canvas-bg);
@@ -322,7 +322,7 @@ html[data-theme="liquid-fluid"] {
   --on-secondary-container: var(--fluid-accent-on-soft);
   --tertiary: var(--fluid-accent-2);
   --tertiary-container: var(--fluid-accent-2-soft);
-  --on-tertiary-container: var(--text-primary);
+  --on-tertiary-container: var(--fluid-accent-2-on-soft, var(--text-primary));
   --on-surface: var(--text-primary);
   --on-surface-variant: var(--text-secondary);
   --outline: var(--border-strong);
@@ -338,97 +338,113 @@ html[data-theme="liquid-fluid"] {
   --inverse-on-surface: var(--text-primary);
   --inverse-primary: var(--fluid-accent);
 
-  --group-gap: 0.375rem;
+  --group-gap: 0.5rem;
   --group-outer-r: var(--radius-row);
   --group-inner-r: var(--radius-row);
   --group-hover-r: var(--radius-row);
   --group-border: var(--border-subtle);
-  --group-selected-bg: var(--accent-soft);
-  --group-selected-hover-bg: var(--accent-soft-hover);
-  --group-selected-fg: var(--accent-on-soft);
-  --group-selected-border: var(--accent-border);
+  --group-selected-bg: var(--fluid-capsule-selected-bg, var(--accent-soft));
+  --group-selected-hover-bg: var(--fluid-capsule-selected-hover-bg, var(--accent-soft-hover));
+  --group-selected-fg: var(--text-primary);
+  --group-selected-border: var(--fluid-capsule-selected-rim, var(--border-card));
   --group-selected-radius: var(--radius-row);
+  --seg-active-bg: var(--fluid-seg-active-bg, var(--accent-soft));
+  --glass-pill-bg: var(--fluid-glass-pill-bg, var(--surface-subtle));
+  --glass-pill-hover-bg: var(--fluid-glass-pill-hover-bg, var(--surface-hover));
+  --fab-bg: var(--fluid-fab-bg, var(--accent-soft));
+  --fab-hover-bg: var(--fluid-fab-hover-bg, var(--accent-soft-hover));
+  --fab-active-bg: var(--fluid-fab-active-bg, var(--accent-soft-active));
+  --nav-active-bg: var(--fluid-nav-active-bg, var(--accent-soft));
+  --badge-info-bg: var(--accent-soft);
 }
 
 html[data-theme="liquid-fluid"][data-mode="dark"] {
   color-scheme: dark;
-  --text-primary: #f4f7ff;
-  --text-secondary: rgba(232, 238, 248, 0.78);
-  --text-tertiary: rgba(218, 226, 242, 0.68);
-  --surface-card: var(--fluid-surface-card, rgba(16, 18, 24, 0.68));
-  --surface-row: var(--fluid-surface-row, rgba(22, 25, 34, 0.72));
-  --surface-row-hover: var(--fluid-surface-row-hover, rgba(32, 36, 48, 0.84));
-  --surface-pane: var(--fluid-surface-pane, rgba(11, 13, 18, 0.84));
-  --switch-track-off: var(--fluid-switch-track-off, rgba(226, 234, 248, 0.16));
-  --switch-thumb-off: var(--fluid-switch-thumb-off, rgba(226, 234, 248, 0.74));
-  --border-subtle: var(--fluid-border-subtle, rgba(226, 234, 248, 0.08));
-  --sidebar-bg: var(--fluid-sidebar-bg, rgba(13, 15, 21, 0.62));
-  --floating-bg: var(--fluid-floating-bg, rgba(18, 21, 29, 0.86));
-  --floating-rim: var(--fluid-floating-rim, rgba(255, 255, 255, 0.18));
+  --text-primary: #f5f8ff;
+  --text-secondary: rgba(232, 239, 250, 0.84);
+  --text-tertiary: rgba(232, 239, 250, 0.78);
+  --surface-card: var(--fluid-surface-card, rgba(16, 18, 24, 0.66));
+  --surface-row: var(--fluid-surface-row, rgba(24, 28, 36, 0.52));
+  --surface-row-hover: var(--fluid-surface-row-hover, rgba(36, 42, 54, 0.66));
+  --surface-pane: var(--fluid-surface-pane, rgba(11, 13, 18, 0.76));
+  --switch-track-off: var(--fluid-switch-track-off, rgba(255, 255, 255, 0.12));
+  --switch-thumb-off: var(--fluid-switch-thumb-off, rgba(236, 242, 255, 0.78));
+  --border-subtle: var(--fluid-border-subtle, rgba(255, 255, 255, 0.08));
+  --sidebar-bg: var(--fluid-sidebar-bg, rgba(14, 17, 23, 0.62));
+  --floating-bg: var(--fluid-floating-bg, rgba(18, 22, 30, 0.86));
+  --floating-rim: var(--fluid-floating-rim, rgba(255, 255, 255, 0.28));
   --card-shadow:
-    0 10px 30px -10px rgba(0, 0, 0, 0.52),
-    0 1px 2px rgba(0, 0, 0, 0.34),
-    inset 0 1px 0 0 var(--fluid-card-rim, rgba(255, 255, 255, 0.11));
+    0 16px 40px -14px rgba(0, 0, 0, 0.58),
+    0 2px 6px rgba(0, 0, 0, 0.3),
+    inset 1px 1px 0 0 var(--fluid-bevel-tl, rgba(255, 255, 255, 0.2)),
+    inset -1px -1px 0 0 var(--fluid-bevel-br, rgba(255, 255, 255, 0.04)),
+    inset 0 14px 24px -16px var(--fluid-bevel-glow, rgba(255, 255, 255, 0.07));
   --row-shadow:
-    inset 0 1px 0 0 var(--fluid-row-rim, rgba(255, 255, 255, 0.055));
-  --scrim-bg: rgba(3, 6, 12, 0.6);
-  --scroll-thumb: var(--fluid-scroll-thumb, rgba(226, 234, 248, 0.24));
-  --scroll-thumb-hover: var(--fluid-scroll-thumb-hover, rgba(226, 234, 248, 0.38));
+    0 4px 14px -6px rgba(0, 0, 0, 0.42),
+    inset 1px 1px 0 0 var(--fluid-bevel-left, rgba(255, 255, 255, 0.12)),
+    inset -1px -1px 0 0 var(--fluid-bevel-br, rgba(255, 255, 255, 0.03));
+  --scrim-bg: rgba(3, 6, 12, 0.62);
+  --scroll-thumb: var(--fluid-scroll-thumb, rgba(255, 255, 255, 0.22));
+  --scroll-thumb-hover: var(--fluid-scroll-thumb-hover, rgba(255, 255, 255, 0.36));
 
-  --sem-green: #34d399;
+  --sem-green: #4ae0a6;
   --sem-green-fg: #6ee7b7;
   --sem-green-soft: rgba(52, 211, 153, 0.16);
-  --sem-green-border: rgba(52, 211, 153, 0.4);
+  --sem-green-border: rgba(52, 211, 153, 0.34);
   --sem-orange: #fbbf24;
   --sem-orange-fg: #fde68a;
   --sem-orange-soft: rgba(251, 191, 36, 0.15);
-  --sem-orange-border: rgba(251, 191, 36, 0.38);
-  --sem-red: #f87171;
+  --sem-orange-border: rgba(251, 191, 36, 0.32);
+  --sem-red: #fca5a5;
   --sem-red-on: #1f0707;
-  --sem-red-fg: #fca5a5;
+  --sem-red-fg: #fecaca;
   --sem-red-soft: rgba(248, 113, 113, 0.15);
-  --sem-red-border: rgba(248, 113, 113, 0.38);
+  --sem-red-border: rgba(248, 113, 113, 0.32);
 }
 
 html[data-theme="liquid-fluid"][data-mode="light"] {
   color-scheme: light;
-  --text-primary: #0b1324;
-  --text-secondary: #2b3952;
-  --text-tertiary: #475569;
-  --surface-card: var(--fluid-surface-card, rgba(255, 255, 255, 0.72));
-  --surface-row: var(--fluid-surface-row, rgba(255, 255, 255, 0.8));
-  --surface-row-hover: var(--fluid-surface-row-hover, rgba(255, 255, 255, 0.94));
-  --surface-pane: var(--fluid-surface-pane, rgba(255, 255, 255, 0.86));
-  --switch-track-off: var(--fluid-switch-track-off, rgba(15, 23, 42, 0.18));
-  --switch-thumb-off: var(--fluid-switch-thumb-off, #475569);
-  --border-subtle: var(--fluid-border-subtle, rgba(15, 23, 42, 0.075));
-  --sidebar-bg: var(--fluid-sidebar-bg, rgba(255, 255, 255, 0.68));
-  --floating-bg: var(--fluid-floating-bg, rgba(255, 255, 255, 0.9));
-  --floating-rim: var(--fluid-floating-rim, rgba(255, 255, 255, 0.96));
+  --text-primary: #0a1220;
+  --text-secondary: #1e2d44;
+  --text-tertiary: #35455e;
+  --surface-card: var(--fluid-surface-card, rgba(232, 238, 246, 0.64));
+  --surface-row: var(--fluid-surface-row, rgba(242, 246, 252, 0.68));
+  --surface-row-hover: var(--fluid-surface-row-hover, rgba(248, 251, 255, 0.86));
+  --surface-pane: var(--fluid-surface-pane, rgba(238, 243, 250, 0.82));
+  --switch-track-off: var(--fluid-switch-track-off, rgba(15, 23, 42, 0.2));
+  --switch-thumb-off: var(--fluid-switch-thumb-off, #35455e);
+  --border-subtle: var(--fluid-border-subtle, rgba(15, 23, 42, 0.11));
+  --sidebar-bg: var(--fluid-sidebar-bg, rgba(230, 236, 244, 0.6));
+  --floating-bg: var(--fluid-floating-bg, rgba(240, 245, 252, 0.9));
+  --floating-rim: var(--fluid-floating-rim, rgba(255, 255, 255, 0.84));
   --card-shadow:
-    0 6px 22px -6px rgba(15, 23, 42, 0.09),
-    0 1px 3px rgba(15, 23, 42, 0.05),
-    inset 0 1px 0 0 var(--fluid-card-rim, rgba(255, 255, 255, 0.92));
+    0 10px 28px -10px rgba(15, 23, 42, 0.12),
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    inset 1px 1px 0 0 var(--fluid-bevel-tl, rgba(255, 255, 255, 0.84)),
+    inset -1px -1px 0 0 var(--fluid-bevel-br, rgba(15, 23, 42, 0.06)),
+    inset 0 14px 24px -16px var(--fluid-bevel-glow, rgba(255, 255, 255, 0.45));
   --row-shadow:
-    0 1px 3px rgba(15, 23, 42, 0.045),
-    inset 0 1px 0 0 var(--fluid-row-rim, rgba(255, 255, 255, 0.84));
-  --scrim-bg: rgba(15, 23, 42, 0.28);
+    0 3px 10px -4px rgba(15, 23, 42, 0.09),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    inset 1px 1px 0 0 var(--fluid-bevel-tl, rgba(255, 255, 255, 0.84)),
+    inset -1px -1px 0 0 var(--fluid-bevel-br, rgba(15, 23, 42, 0.05));
+  --scrim-bg: rgba(15, 23, 42, 0.32);
   --scroll-thumb: var(--fluid-scroll-thumb, rgba(15, 23, 42, 0.28));
-  --scroll-thumb-hover: var(--fluid-scroll-thumb-hover, rgba(15, 23, 42, 0.44));
+  --scroll-thumb-hover: var(--fluid-scroll-thumb-hover, rgba(15, 23, 42, 0.46));
 
-  --sem-green: #126b34;
-  --sem-green-fg: #14532d;
-  --sem-green-soft: rgba(22, 163, 74, 0.14);
-  --sem-green-border: rgba(18, 107, 52, 0.4);
-  --sem-orange: #9a4406;
-  --sem-orange-fg: #78350f;
-  --sem-orange-soft: rgba(217, 119, 6, 0.14);
-  --sem-orange-border: rgba(154, 68, 6, 0.4);
-  --sem-red: #b41818;
+  --sem-green: #0f6330;
+  --sem-green-fg: #0c4a25;
+  --sem-green-soft: rgba(22, 163, 74, 0.17);
+  --sem-green-border: rgba(15, 99, 48, 0.34);
+  --sem-orange: #8f3e04;
+  --sem-orange-fg: #6b2d03;
+  --sem-orange-soft: rgba(217, 119, 6, 0.17);
+  --sem-orange-border: rgba(143, 62, 4, 0.34);
+  --sem-red: #ab1414;
   --sem-red-on: #ffffff;
-  --sem-red-fg: #7f1d1d;
-  --sem-red-soft: rgba(220, 38, 38, 0.12);
-  --sem-red-border: rgba(180, 24, 24, 0.38);
+  --sem-red-fg: #751515;
+  --sem-red-soft: rgba(220, 38, 38, 0.15);
+  --sem-red-border: rgba(171, 20, 20, 0.34);
 }
 
 /* ── Base ── */
@@ -587,9 +603,9 @@ body {
   }
 
   html[data-theme="liquid-fluid"][data-focus-modality="keyboard"] .m3-group-item:focus-visible,
-  html[data-theme="liquid-fluid"][data-focus-modality="keyboard"] .m3-group-item:has(:focus-visible) {
+  html[data-theme="liquid-fluid"][data-focus-modality="keyboard"] .m3-group-item:has(> [data-server-row-btn]:focus-visible) {
     outline: none;
-    box-shadow: inset 0 0 0 2px var(--accent);
+    box-shadow: inset 0 0 0 2px var(--accent), var(--row-shadow);
   }
 
   .m3-group-item-selected {
@@ -602,6 +618,13 @@ body {
     --text-primary: var(--group-selected-fg);
     --text-secondary: color-mix(in srgb, var(--group-selected-fg) 84%, transparent);
     --text-tertiary: color-mix(in srgb, var(--group-selected-fg) 74%, transparent);
+  }
+
+  /* Selected option highlight inside PrismSelect & FloatingMenu (supports both solid M3 colors and Liquid Fluid gradients). */
+  .prism-option-selected {
+    background: var(--group-selected-bg);
+    color: var(--group-selected-fg);
+    font-weight: 600;
   }
 }
 
@@ -673,60 +696,367 @@ html[data-solid-fallback="true"] .prism-sheet,
   background: var(--canvas-solid) !important;
 }
 
-/* ── Fluid Aurora Backdrop (GPU-only transform/opacity, multi-stop Gaussian gradients without filter: blur) ── */
+/* ── Fluid Aurora Backdrop (GPU-only CSS Gaussian pools/ribbons + zero-filter SVG silk, zero WebGL) ── */
 .fluid-backdrop {
   z-index: 0;
 }
 
-.fluid-blob {
+.fluid-blob,
+.fluid-ribbon {
   position: absolute;
-  border-radius: 9999px;
   will-change: transform, opacity;
-  contain: strict;
 }
 
-html[data-window-inactive="true"] .fluid-blob {
-  animation-play-state: paused;
+.fluid-blob {
+  border-radius: 9999px;
 }
 
 .fluid-blob-1 {
-  width: 42rem;
-  height: 42rem;
-  top: -10rem;
-  left: 2%;
+  width: 58%;
+  height: 76%;
+  top: -16%;
+  left: -10%;
   background: var(--fluid-blob-1);
   animation: fluid-drift-1 22s ease-in-out infinite alternate;
 }
 
 .fluid-blob-2 {
-  width: 40rem;
-  height: 40rem;
-  bottom: -10rem;
-  right: 0%;
+  width: 60%;
+  height: 82%;
+  bottom: -18%;
+  right: -10%;
   background: var(--fluid-blob-2);
   animation: fluid-drift-2 26s ease-in-out infinite alternate;
 }
 
 .fluid-blob-3 {
-  width: 34rem;
-  height: 34rem;
-  top: 20%;
-  left: 30%;
+  width: 56%;
+  height: 68%;
+  bottom: -22%;
+  left: 16%;
   background: var(--fluid-blob-3);
-  animation: fluid-drift-3 19s ease-in-out infinite alternate;
+  animation: fluid-drift-3 20s ease-in-out infinite alternate;
+}
+
+.fluid-ribbon-1 {
+  width: 148%;
+  height: 58%;
+  top: 18%;
+  left: -24%;
+  background: var(--fluid-ribbon-1);
+  transform-origin: 50% 50%;
+  animation: fluid-ribbon-flow-1 24s ease-in-out infinite alternate;
+}
+
+.fluid-ribbon-2 {
+  width: 138%;
+  height: 48%;
+  top: 26%;
+  left: -18%;
+  background: var(--fluid-ribbon-2);
+  transform-origin: 50% 50%;
+  animation: fluid-ribbon-flow-2 28s ease-in-out infinite alternate;
+}
+
+.fluid-silk-svg {
+  opacity: 0.78;
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"] .fluid-silk-svg {
+  opacity: 0.62;
 }
 
 @keyframes fluid-drift-1 {
-  from { transform: translate3d(0, 0, 0) scale(1); opacity: 0.82; }
-  to { transform: translate3d(8rem, 6rem, 0) scale(1.12); opacity: 1; }
+  from { transform: translate3d(0, 0, 0) scale(1); opacity: 0.78; }
+  to { transform: translate3d(5%, 6%, 0) scale(1.1); opacity: 0.98; }
 }
+
 @keyframes fluid-drift-2 {
-  from { transform: translate3d(0, 0, 0) scale(1.06); opacity: 0.8; }
-  to { transform: translate3d(-8rem, -5rem, 0) scale(0.96); opacity: 0.98; }
+  from { transform: translate3d(0, 0, 0) scale(1.04); opacity: 0.8; }
+  to { transform: translate3d(-5%, -6%, 0) scale(0.95); opacity: 1; }
 }
+
 @keyframes fluid-drift-3 {
-  from { transform: translate3d(-4rem, 2.5rem, 0) scale(0.94); opacity: 0.72; }
-  to { transform: translate3d(5rem, -3.5rem, 0) scale(1.15); opacity: 0.94; }
+  from { transform: translate3d(-3%, 2%, 0) scale(0.95); opacity: 0.7; }
+  to { transform: translate3d(4%, -4%, 0) scale(1.08); opacity: 0.92; }
+}
+
+@keyframes fluid-ribbon-flow-1 {
+  from { transform: translate3d(-2%, 2%, 0) rotate(-18deg) scale(1, 0.94); opacity: 0.82; }
+  to { transform: translate3d(3%, -3%, 0) rotate(-14deg) scale(1.06, 1.08); opacity: 1; }
+}
+
+@keyframes fluid-ribbon-flow-2 {
+  from { transform: translate3d(2%, -2%, 0) rotate(14deg) scale(1.04, 0.94); opacity: 0.74; }
+  to { transform: translate3d(-3%, 3%, 0) rotate(10deg) scale(0.96, 1.08); opacity: 0.94; }
+}
+
+html[data-window-inactive="true"] .fluid-blob,
+html[data-window-inactive="true"] .fluid-ribbon,
+html[data-window-inactive="true"] .fluid-lens-edge-spin {
+  animation-play-state: paused;
+}
+
+/* ── Double-Ringed Refractive Liquid Crystal Connect Orb ── */
+.fluid-lens-aura {
+  background: radial-gradient(
+    ellipse closest-side,
+    var(--lens-aura) 0%,
+    color-mix(in srgb, var(--lens-aura) 42%, transparent) 44%,
+    color-mix(in srgb, var(--lens-aura) 10%, transparent) 72%,
+    transparent 88%
+  );
+}
+
+/* Outer 3D curved translucent crystal glass ring + recessed glass meniscus channel */
+.fluid-lens-outer-shell {
+  background-color: transparent;
+  background-image:
+    radial-gradient(62% 52% at 24% 18%, rgba(255, 255, 255, 0.24) 0%, transparent 56%),
+    radial-gradient(58% 54% at 78% 82%, color-mix(in srgb, var(--lens-rim-accent) 30%, rgba(255, 255, 255, 0.14)) 0%, transparent 62%),
+    radial-gradient(
+      circle closest-side at 50% 50%,
+      rgba(0, 0, 0, 0.34) 0%,
+      rgba(0, 0, 0, 0.32) 76%,
+      rgba(0, 0, 0, 0.26) 86%,
+      rgba(255, 255, 255, 0.16) 89%,
+      rgba(255, 255, 255, 0.32) 95%,
+      color-mix(in srgb, var(--lens-rim-accent) 40%, rgba(255, 255, 255, 0.22)) 100%
+    );
+  box-shadow:
+    inset 1.5px 2px 4px 0 rgba(255, 255, 255, 0.56),
+    inset -2px -2px 5px 0 color-mix(in srgb, var(--lens-rim-accent) 46%, rgba(255, 255, 255, 0.28)),
+    inset 0 0 14px 3px rgba(0, 0, 0, 0.38),
+    0 18px 42px -12px rgba(0, 0, 0, 0.66),
+    0 0 38px -8px var(--lens-aura);
+  transition: box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"] .fluid-lens-outer-shell {
+  background-image:
+    radial-gradient(62% 52% at 24% 18%, rgba(255, 255, 255, 0.72) 0%, transparent 56%),
+    radial-gradient(58% 54% at 78% 82%, color-mix(in srgb, var(--lens-rim-accent) 30%, rgba(255, 255, 255, 0.45)) 0%, transparent 62%),
+    radial-gradient(
+      circle closest-side at 50% 50%,
+      rgba(15, 23, 42, 0.12) 0%,
+      rgba(15, 23, 42, 0.1) 78%,
+      rgba(255, 255, 255, 0.56) 88%,
+      rgba(255, 255, 255, 0.82) 95%,
+      rgba(15, 23, 42, 0.16) 100%
+    );
+  box-shadow:
+    inset 1.5px 2px 4px 0 rgba(255, 255, 255, 0.94),
+    inset -2px -2px 5px 0 color-mix(in srgb, var(--lens-rim-accent) 36%, rgba(15, 23, 42, 0.16)),
+    inset 0 0 10px 1px rgba(15, 23, 42, 0.12),
+    0 18px 38px -10px rgba(15, 23, 42, 0.28),
+    0 0 34px -8px var(--lens-aura);
+}
+
+.fluid-lens-btn[data-hovered="true"]:not([data-lens-state="empty"]) .fluid-lens-outer-shell,
+.fluid-lens-btn[data-lens-state="connected"] .fluid-lens-outer-shell {
+  box-shadow:
+    inset 1.5px 2px 5px 0 rgba(255, 255, 255, 0.66),
+    inset -2px -2px 6px 0 color-mix(in srgb, var(--lens-rim-accent) 62%, rgba(255, 255, 255, 0.32)),
+    inset 0 0 12px 2px rgba(0, 0, 0, 0.28),
+    0 22px 48px -10px rgba(0, 0, 0, 0.7),
+    0 0 50px -4px var(--lens-aura);
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"]
+  .fluid-lens-btn[data-hovered="true"]:not([data-lens-state="empty"])
+  .fluid-lens-outer-shell,
+html[data-theme="liquid-fluid"][data-mode="light"]
+  .fluid-lens-btn[data-lens-state="connected"]
+  .fluid-lens-outer-shell {
+  box-shadow:
+    inset 1.5px 2px 5px 0 rgba(255, 255, 255, 0.98),
+    inset -2px -2px 6px 0 color-mix(in srgb, var(--lens-rim-accent) 52%, rgba(15, 23, 42, 0.18)),
+    inset 0 0 10px 1px rgba(15, 23, 42, 0.14),
+    0 22px 44px -10px rgba(15, 23, 42, 0.32),
+    0 0 46px -4px var(--lens-aura);
+}
+
+/* Inner raised plump liquid-crystal glass dome (77% of outer diameter, clear refractive jewel volume) */
+.fluid-lens-body {
+  overflow: hidden;
+  background-color: transparent;
+  background-image:
+    linear-gradient(
+      132deg,
+      transparent 16%,
+      color-mix(in srgb, var(--lens-glow) 34%, rgba(255, 255, 255, 0.12)) 48%,
+      transparent 78%
+    ),
+    radial-gradient(74% 74% at 64% 66%, var(--lens-glow) 0%, transparent 72%),
+    radial-gradient(
+      circle closest-side at 50% 50%,
+      color-mix(in srgb, var(--lens-mid) 56%, transparent) 0%,
+      color-mix(in srgb, var(--lens-edge) 66%, transparent) 66%,
+      color-mix(in srgb, var(--lens-rim-accent) 44%, rgba(255, 255, 255, 0.16)) 94%,
+      color-mix(in srgb, var(--lens-caustic) 62%, rgba(255, 255, 255, 0.35)) 100%
+    );
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.32),
+    inset 2px 3px 8px 0 rgba(255, 255, 255, 0.34),
+    inset -4px -5px 14px 0 color-mix(in srgb, var(--lens-rim-accent) 56%, rgba(255, 255, 255, 0.24)),
+    inset 0 0 18px 2px color-mix(in srgb, var(--lens-glow) 56%, transparent),
+    0 5px 16px -2px rgba(0, 0, 0, 0.56),
+    0 0 22px -2px color-mix(in srgb, var(--lens-rim-accent) 48%, transparent);
+  transition: box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1), filter 260ms ease;
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"] .fluid-lens-body {
+  background-image:
+    linear-gradient(
+      132deg,
+      transparent 16%,
+      color-mix(in srgb, var(--lens-glow) 34%, rgba(255, 255, 255, 0.38)) 48%,
+      transparent 78%
+    ),
+    radial-gradient(74% 74% at 64% 66%, var(--lens-glow) 0%, transparent 72%),
+    radial-gradient(
+      circle closest-side at 50% 50%,
+      color-mix(in srgb, var(--lens-mid) 62%, transparent) 0%,
+      color-mix(in srgb, var(--lens-edge) 72%, transparent) 68%,
+      color-mix(in srgb, var(--lens-rim-accent) 42%, rgba(255, 255, 255, 0.5)) 94%,
+      rgba(255, 255, 255, 0.85) 100%
+    );
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.82),
+    inset 2px 3px 8px 0 rgba(255, 255, 255, 0.84),
+    inset -4px -5px 14px 0 color-mix(in srgb, var(--lens-rim-accent) 44%, rgba(255, 255, 255, 0.54)),
+    inset 0 0 16px 2px color-mix(in srgb, var(--lens-glow) 42%, transparent),
+    0 5px 14px -2px rgba(15, 23, 42, 0.22),
+    0 0 20px -2px color-mix(in srgb, var(--lens-rim-accent) 36%, transparent);
+}
+
+.fluid-lens-btn[data-hovered="true"]:not([data-lens-state="empty"]) .fluid-lens-body,
+.fluid-lens-btn[data-lens-state="connected"] .fluid-lens-body {
+  box-shadow:
+    inset 0 0 0 1.25px rgba(255, 255, 255, 0.48),
+    inset 2px 3px 10px 0 rgba(255, 255, 255, 0.44),
+    inset -4px -5px 16px 0 color-mix(in srgb, var(--lens-rim-accent) 72%, rgba(255, 255, 255, 0.34)),
+    inset 0 0 22px 3px color-mix(in srgb, var(--lens-glow) 72%, transparent),
+    0 6px 18px -2px rgba(0, 0, 0, 0.58),
+    0 0 28px 0 color-mix(in srgb, var(--lens-rim-accent) 62%, transparent);
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"]
+  .fluid-lens-btn[data-hovered="true"]:not([data-lens-state="empty"])
+  .fluid-lens-body,
+html[data-theme="liquid-fluid"][data-mode="light"]
+  .fluid-lens-btn[data-lens-state="connected"]
+  .fluid-lens-body {
+  box-shadow:
+    inset 0 0 0 1.25px rgba(255, 255, 255, 0.92),
+    inset 2px 3px 10px 0 rgba(255, 255, 255, 0.92),
+    inset -4px -5px 16px 0 color-mix(in srgb, var(--lens-rim-accent) 56%, rgba(255, 255, 255, 0.62)),
+    inset 0 0 20px 3px color-mix(in srgb, var(--lens-glow) 56%, transparent),
+    0 6px 16px -2px rgba(15, 23, 42, 0.26),
+    0 0 26px 0 color-mix(in srgb, var(--lens-rim-accent) 48%, transparent);
+}
+
+.fluid-lens-btn[data-lens-state="empty"] .fluid-lens-outer-shell {
+  opacity: 0.62;
+}
+
+.fluid-lens-btn[data-lens-state="empty"] .fluid-lens-optics {
+  opacity: 0.56;
+}
+
+.fluid-lens-optics {
+  transition: opacity 240ms ease, filter 240ms ease;
+}
+
+.fluid-lens-btn[data-hovered="true"]:not([data-lens-state="empty"]) .fluid-lens-optics,
+.fluid-lens-btn[data-lens-state="connected"] .fluid-lens-optics {
+  filter: brightness(1.08);
+}
+
+.fluid-lens-sheen {
+  background:
+    radial-gradient(56% 48% at 32% 24%, rgba(255, 255, 255, 0.24) 0%, transparent 66%),
+    radial-gradient(64% 60% at 72% 74%, color-mix(in srgb, var(--lens-caustic) 46%, transparent) 0%, transparent 68%);
+}
+
+/* Masked conic iridescent Fresnel rim gliding smoothly around the inner dome perimeter */
+.fluid-lens-edge {
+  padding: 1.75px;
+  overflow: hidden;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  opacity: 0.86;
+  transition: opacity 240ms ease;
+}
+
+.fluid-lens-btn[data-hovered="true"] .fluid-lens-edge,
+.fluid-lens-btn[data-lens-state="connecting"] .fluid-lens-edge,
+.fluid-lens-btn[data-lens-state="connected"] .fluid-lens-edge {
+  opacity: 1;
+}
+
+.fluid-lens-btn[data-lens-state="empty"] .fluid-lens-edge {
+  opacity: 0.35;
+}
+
+.fluid-lens-edge-spin {
+  position: absolute;
+  inset: -38%;
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.65) 0deg,
+    rgba(255, 255, 255, 0.08) 76deg,
+    color-mix(in srgb, var(--lens-rim-accent) 88%, rgba(255, 255, 255, 0.34)) 168deg,
+    rgba(255, 255, 255, 0.08) 252deg,
+    rgba(255, 255, 255, 0.65) 360deg
+  );
+  animation: m3-hero-spin 14s linear infinite;
+  will-change: transform;
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"] .fluid-lens-edge-spin {
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 255, 255, 0.94) 0deg,
+    rgba(15, 23, 42, 0.14) 78deg,
+    color-mix(in srgb, var(--lens-rim-accent) 86%, rgba(255, 255, 255, 0.24)) 170deg,
+    rgba(15, 23, 42, 0.12) 254deg,
+    rgba(255, 255, 255, 0.94) 360deg
+  );
+}
+
+.fluid-lens-btn[data-lens-state="connecting"] .fluid-lens-edge-spin {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 185deg,
+    color-mix(in srgb, var(--lens-accent) 92%, transparent) 292deg,
+    rgba(255, 255, 255, 0.96) 348deg,
+    transparent 360deg
+  );
+  animation-duration: 1.45s;
+}
+
+.fluid-lens-btn[data-lens-state="connected"] .fluid-lens-edge-spin {
+  animation-duration: 8s;
+}
+
+.fluid-lens-btn[data-lens-state="empty"] .fluid-lens-edge-spin {
+  animation: none;
+}
+
+.fluid-lens-icon {
+  filter: drop-shadow(0 0 7px var(--lens-ink-glow));
+}
+
+.fluid-lens-label {
+  text-shadow: 0 0 11px var(--lens-ink-glow);
+}
+
+.fluid-lens-focus {
+  box-shadow: 0 0 0 3px var(--accent-vivid, var(--accent));
 }
 
 @keyframes m3-hero-spin {
@@ -749,11 +1079,6 @@ html[data-window-inactive="true"] .fluid-blob {
   animation: m3-hero-spin 26s linear infinite reverse;
 }
 
-.fluid-orb-spin-arc {
-  transform-origin: 50px 50px;
-  animation: m3-hero-spin 1.65s cubic-bezier(0.42, 0.14, 0.58, 0.86) infinite;
-}
-
 .fluid-spinner-spin {
   animation: m3-hero-spin 0.95s linear infinite;
 }
@@ -766,6 +1091,16 @@ html[data-theme="liquid-fluid"][data-mode="dark"] .prism-sheet.solid-fallback {
   --surface-pane: var(--fluid-pane-solid, #0d1016);
   --sidebar-bg: var(--fluid-sidebar-solid, #10131a);
   --floating-bg: var(--fluid-floating-solid, #161a23);
+  --group-selected-bg: var(--fluid-capsule-selected-solid, #18273a);
+  --group-selected-hover-bg: var(--fluid-capsule-selected-hover-solid, #21344d);
+  --seg-active-bg: var(--fluid-seg-active-solid, #1c2c40);
+  --glass-pill-bg: var(--fluid-pill-solid, #1b202b);
+  --glass-pill-hover-bg: var(--fluid-pill-hover-solid, #252b38);
+  --fab-bg: var(--fluid-fab-solid, #1f5578);
+  --fab-hover-bg: var(--fluid-fab-hover-solid, #27648a);
+  --fab-active-bg: var(--fluid-fab-active-solid, #194764);
+  --nav-active-bg: var(--fluid-nav-active-solid, #1d232f);
+  --badge-info-bg: var(--fluid-badge-info-solid, #1c2a3a);
 }
 
 html[data-theme="liquid-fluid"][data-mode="light"][data-solid-fallback="true"],
@@ -776,6 +1111,16 @@ html[data-theme="liquid-fluid"][data-mode="light"] .prism-sheet.solid-fallback {
   --surface-pane: var(--fluid-pane-solid, #ffffff);
   --sidebar-bg: var(--fluid-sidebar-solid, #eef2f8);
   --floating-bg: var(--fluid-floating-solid, #ffffff);
+  --group-selected-bg: var(--fluid-capsule-selected-solid, #b8cde5);
+  --group-selected-hover-bg: var(--fluid-capsule-selected-hover-solid, #a8c1de);
+  --seg-active-bg: var(--fluid-seg-active-solid, #eef3fa);
+  --glass-pill-bg: var(--fluid-pill-solid, #eef2f8);
+  --glass-pill-hover-bg: var(--fluid-pill-hover-solid, #e4eaf4);
+  --fab-bg: var(--fluid-fab-solid, #0e6ca0);
+  --fab-hover-bg: var(--fluid-fab-hover-solid, #0c5e8c);
+  --fab-active-bg: var(--fluid-fab-active-solid, #094f78);
+  --nav-active-bg: var(--fluid-nav-active-solid, #f2f5fa);
+  --badge-info-bg: var(--fluid-badge-info-solid, #c9dbf0);
 }
 
 html[data-solid-fallback="true"] .fluid-backdrop,
@@ -808,17 +1153,22 @@ html[data-theme="material3"] .prism-sidebar {
   border-right-color: transparent;
 }
 
-/* Floating frosted glass rail in Liquid Fluid — eliminates the TitleBar/Sidebar seam and aligns with main cards. */
+/* Floating optical frosted glass rail in Liquid Fluid with directional top-left specular bevel. */
 html[data-theme="liquid-fluid"] .prism-sidebar {
   margin: 1rem 0 1rem 1rem;
   padding-top: 0.625rem;
-  padding-bottom: 0.625rem;
-  border: 1px solid var(--border-card);
+  padding-bottom: 0.875rem;
+  border-width: 1px;
+  border-style: solid;
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
   border-radius: var(--radius-card);
   background-image: var(--fluid-card-sheen, none);
   box-shadow: var(--card-shadow);
-  backdrop-filter: blur(20px) saturate(165%);
-  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
 }
 
 .prism-main-sheet {
@@ -846,10 +1196,59 @@ html[data-theme="material3"][data-mode="light"] .m3-dialog {
 }
 
 html[data-theme="liquid-fluid"] .prism-surface-floating {
-  border-color: var(--border-strong);
-  box-shadow: inset 0 1px 0 0 var(--floating-rim), var(--floating-shadow);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  background-image: var(--fluid-card-sheen, none);
+  box-shadow:
+    inset 1px 1px 0 0 var(--fluid-bevel-tl),
+    inset -1px -1px 0 0 var(--fluid-bevel-br),
+    var(--floating-shadow);
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+}
+
+/* Keep in-flow floating bars inside <main> (e.g. Routing Dirty Save Bar) from clipping tall portal shadows. */
+html[data-theme="liquid-fluid"] main .prism-surface-floating {
+  box-shadow: var(--card-shadow);
+}
+
+/* Disable redundant nested backdrop-filter when floating pills sit inside blurred cards/dialogs/rows. */
+html[data-theme="liquid-fluid"] :where(.content-card, .m3-dialog, .m3-group-item) .prism-surface-floating {
+  background: var(--fluid-floating-solid, var(--floating-bg));
+  background-image: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Active Sidebar nav indicator in Liquid Fluid (adapts automatically to Solid Fallback). */
+html[data-theme="liquid-fluid"] .fluid-nav-active {
+  background: var(--nav-active-bg);
+  border: 1px solid var(--fluid-nav-active-border, var(--border-card));
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  box-shadow: var(--fluid-nav-active-shadow, none);
+}
+
+/* Optical squircle badge for Liquid Fluid empty states & About icon (adapts to Light/Dark & Solid Fallback). */
+html[data-theme="liquid-fluid"] .fluid-shape-badge {
+  background: linear-gradient(145deg, var(--accent-soft), var(--accent-2-soft));
+  border-width: 1px;
+  border-style: solid;
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--accent-border);
+  border-bottom-color: var(--accent-border);
+  box-shadow:
+    inset 1px 1px 0 0 var(--fluid-bevel-tl),
+    0 6px 18px -6px color-mix(in srgb, var(--accent-vivid, var(--accent)) 28%, transparent);
+}
+
+/* Subtle glass rim on Statistics / SpeedGraph icon medallions in Liquid Fluid. */
+html[data-theme="liquid-fluid"] .fluid-stat-icon {
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 1px 1px 0 0 var(--fluid-bevel-left);
 }
 
 /* ── M3 Dialog Surface (Extra Large 28px, tonal, borderless in M3) ── */
@@ -861,10 +1260,21 @@ html[data-theme="liquid-fluid"] .prism-surface-floating {
 }
 
 html[data-theme="liquid-fluid"] .m3-dialog {
-  border-color: var(--border-strong);
-  box-shadow: inset 0 1px 0 0 var(--floating-rim), var(--floating-shadow);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  background-image: var(--fluid-card-sheen, none);
+  box-shadow:
+    inset 1px 1px 0 0 var(--fluid-bevel-tl),
+    inset -1px -1px 0 0 var(--fluid-bevel-br),
+    var(--floating-shadow);
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+}
+
+html[data-theme="liquid-fluid"] .m3-dialog::-webkit-scrollbar-track {
+  margin: 0.875rem 0;
 }
 
 /* ── M3 Snackbar Surface (Inverse Surface / Inverse On-Surface) ── */
@@ -888,11 +1298,19 @@ html[data-theme="liquid-fluid"] .m3-dialog {
 
 html[data-theme="liquid-fluid"] .m3-snackbar {
   background: var(--floating-bg);
+  background-image: var(--fluid-card-sheen, none);
   color: var(--text-primary);
-  border-color: var(--border-strong);
-  box-shadow: inset 0 1px 0 0 var(--floating-rim), var(--floating-shadow);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-radius: var(--radius-row);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  box-shadow:
+    inset 1px 1px 0 0 var(--fluid-bevel-tl),
+    inset -1px -1px 0 0 var(--fluid-bevel-br),
+    var(--floating-shadow);
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
 }
 
 html[data-solid-fallback="true"] .prism-sidebar,
@@ -904,6 +1322,13 @@ html[data-solid-fallback="true"] .m3-icon-btn-tonal,
 html[data-solid-fallback="true"] .m3-group-item,
 html[data-solid-fallback="true"] .m3-connected-group,
 html[data-solid-fallback="true"] .m3-connected-btn,
+html[data-solid-fallback="true"] .m3-tonal-trigger,
+html[data-solid-fallback="true"] .fluid-glass-pill,
+html[data-solid-fallback="true"] .fluid-nav-active,
+html[data-solid-fallback="true"] .fluid-shape-badge,
+html[data-solid-fallback="true"] .badge-info,
+html[data-solid-fallback="true"] .callout-info,
+html[data-solid-fallback="true"] .btn-secondary,
 .solid-fallback .prism-sidebar,
 .solid-fallback .prism-surface-floating,
 .solid-fallback .m3-dialog,
@@ -912,10 +1337,47 @@ html[data-solid-fallback="true"] .m3-connected-btn,
 .solid-fallback .m3-icon-btn-tonal,
 .solid-fallback .m3-group-item,
 .solid-fallback .m3-connected-group,
-.solid-fallback .m3-connected-btn {
+.solid-fallback .m3-connected-btn,
+.solid-fallback .m3-tonal-trigger,
+.solid-fallback .fluid-glass-pill,
+.solid-fallback .fluid-nav-active,
+.solid-fallback .fluid-shape-badge,
+.solid-fallback .badge-info,
+.solid-fallback .callout-info,
+.solid-fallback .btn-secondary {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
   background-image: none !important;
+}
+
+html[data-solid-fallback="true"] .fluid-shape-badge,
+.solid-fallback .fluid-shape-badge {
+  background-color: var(--badge-info-bg);
+  box-shadow: none;
+}
+
+html[data-solid-fallback="true"] .fluid-lens-outer-shell,
+.solid-fallback .fluid-lens-outer-shell {
+  background-color: var(--surface-row);
+  background-image: none !important;
+  box-shadow:
+    inset 0 0 0 1px var(--border-strong),
+    0 8px 22px -10px rgba(0, 0, 0, 0.35);
+}
+
+html[data-solid-fallback="true"] .fluid-lens-body,
+.solid-fallback .fluid-lens-body {
+  background-color: color-mix(in srgb, var(--lens-mid) 68%, var(--surface-card));
+  box-shadow:
+    inset 0 0 0 1.5px var(--lens-rim-accent),
+    0 4px 12px -4px rgba(0, 0, 0, 0.35);
+}
+
+html[data-solid-fallback="true"] .fluid-lens-aura,
+.solid-fallback .fluid-lens-aura,
+html[data-solid-fallback="true"] .fluid-lens-edge,
+.solid-fallback .fluid-lens-edge {
+  display: none;
 }
 
 /* ── Content Layer (Opaque / High-Contrast, tonal & borderless in M3) ── */
@@ -932,9 +1394,22 @@ html[data-theme="material3"] .content-card {
 }
 
 html[data-theme="liquid-fluid"] .content-card {
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
   background-image: var(--fluid-card-sheen, none);
-  backdrop-filter: blur(18px) saturate(155%);
-  -webkit-backdrop-filter: blur(18px) saturate(155%);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+
+/* Preserve active selection ring on selectable cards (e.g. Appearance theme card) over card shadow. */
+html[data-theme="liquid-fluid"] .content-card[aria-pressed="true"] {
+  border-color: var(--accent-vivid, var(--accent));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent-vivid, var(--accent)) 72%, transparent),
+    0 0 22px -6px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent),
+    var(--card-shadow);
 }
 
 html[data-solid-fallback="true"] .content-card,
@@ -944,15 +1419,98 @@ html[data-solid-fallback="true"] .content-card,
   background-image: none !important;
 }
 
-/* Unified frosted glass for standalone grouped rows directly over FluidBackdrop (no nested blur inside cards). */
+/* Unified frosted optical glass rows with directional top-left specular bevel (no nested blur inside cards). */
 html[data-theme="liquid-fluid"] .m3-group-item {
-  backdrop-filter: blur(14px) saturate(145%);
-  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  background-image: var(--fluid-capsule-sheen, none);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
 }
 
-html[data-theme="liquid-fluid"] .content-card .m3-group-item {
+/* Only interactive grouped rows highlight on hover in Liquid Fluid (static setting containers stay calm). */
+html[data-theme="liquid-fluid"] button.m3-group-item:hover,
+html[data-theme="liquid-fluid"] .m3-group-item.fluid-server-capsule:hover,
+html[data-theme="liquid-fluid"] .m3-group-item:has(> button[aria-pressed]):hover {
+  background-color: var(--surface-row-hover);
+  background-image: var(--fluid-capsule-sheen, none);
+}
+
+html[data-theme="liquid-fluid"] div.m3-group-item:not(.fluid-server-capsule):not(:has(> button[aria-pressed])):hover {
+  background-color: var(--surface-row);
+  background-image: var(--fluid-capsule-sheen, none);
+}
+
+html[data-theme="liquid-fluid"] .m3-group-item.m3-group-item-selected {
+  background: var(--group-selected-bg);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-capsule-selected-rim, var(--fluid-rim-right));
+  border-bottom-color: var(--fluid-capsule-selected-rim, var(--fluid-rim-bottom));
+  box-shadow:
+    inset 1px 1px 0 0 var(--fluid-bevel-tl),
+    0 6px 20px -8px var(--fluid-capsule-selected-glow, transparent);
+}
+
+html[data-theme="liquid-fluid"][data-mode="light"] .m3-group-item.m3-group-item-selected {
+  --text-secondary: #1b2a40;
+  --text-tertiary: #2c3c55;
+}
+
+html[data-theme="liquid-fluid"] .m3-group-item.m3-group-item-selected:hover {
+  background: var(--group-selected-hover-bg);
+}
+
+@media (min-width: 768px) {
+  html[data-theme="liquid-fluid"] .m3-group-item.md\:m3-group-item-selected {
+    background: var(--group-selected-bg);
+    border-top-color: var(--fluid-rim-top);
+    border-left-color: var(--fluid-rim-left);
+    border-right-color: var(--fluid-capsule-selected-rim, var(--fluid-rim-right));
+    border-bottom-color: var(--fluid-capsule-selected-rim, var(--fluid-rim-bottom));
+    box-shadow:
+      inset 1px 1px 0 0 var(--fluid-bevel-tl),
+      0 6px 20px -8px var(--fluid-capsule-selected-glow, transparent);
+  }
+
+  html[data-theme="liquid-fluid"] .m3-group-item.md\:m3-group-item-selected:hover {
+    background: var(--group-selected-hover-bg);
+  }
+}
+
+html[data-theme="liquid-fluid"] .prism-option-selected {
+  background: var(--group-selected-bg);
+  color: var(--group-selected-fg);
+  box-shadow:
+    inset 1px 1px 0 0 var(--fluid-bevel-left),
+    inset 0 0 0 1px var(--fluid-capsule-selected-rim, var(--border-card));
+}
+
+html[data-theme="liquid-fluid"] .prism-option-selected:hover {
+  background: var(--group-selected-hover-bg);
+}
+
+/* Disable redundant nested blur inside cards & dialogs, and keep stacked rows calm inside cards. */
+html[data-theme="liquid-fluid"] :where(.content-card, .m3-dialog) .m3-group-item {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  border-top-color: var(--fluid-rim-left);
+  box-shadow: inset 1px 1px 0 0 var(--fluid-bevel-left);
+}
+
+/* Sleek rounded glass server capsules in Liquid Fluid (ServersView). */
+html[data-theme="liquid-fluid"] .fluid-server-capsule,
+html[data-theme="liquid-fluid"] .fluid-server-capsule:first-child,
+html[data-theme="liquid-fluid"] .fluid-server-capsule:last-child,
+html[data-theme="liquid-fluid"] .fluid-server-capsule:hover,
+html[data-theme="liquid-fluid"] .fluid-server-capsule:first-child:hover,
+html[data-theme="liquid-fluid"] .fluid-server-capsule:last-child:hover,
+html[data-theme="liquid-fluid"] .fluid-server-capsule:only-child,
+html[data-theme="liquid-fluid"] .fluid-server-capsule:only-child:hover,
+html[data-theme="liquid-fluid"] .fluid-server-capsule.m3-group-item-selected {
+  border-radius: 9999px;
 }
 
 .content-row {
@@ -1009,9 +1567,18 @@ html[data-theme="material3"][data-mode="light"] .content-input {
   outline: none;
 }
 
-html[data-theme="liquid-fluid"] .content-input:focus {
+html[data-theme="liquid-fluid"] .content-input.rounded-full {
+  border-radius: 9999px;
+}
+
+html[data-theme="liquid-fluid"] .content-input:focus,
+html[data-theme="liquid-fluid"] .content-input:focus-within {
   border-color: var(--accent-vivid, var(--accent));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-vivid, var(--accent)) 20%, transparent);
+  outline: none;
+}
+
+html[data-theme="liquid-fluid"] .content-input input:focus-visible {
   outline: none;
 }
 
@@ -1049,6 +1616,18 @@ html[data-theme="material3"] .content-input:focus-visible {
   color: var(--text-primary);
 }
 
+html[data-theme="liquid-fluid"] .content-pane {
+  border-top-color: var(--fluid-rim-left);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  box-shadow: inset 1px 1px 0 0 var(--fluid-bevel-left);
+}
+
+html[data-theme="liquid-fluid"] .content-pane.text-ink-3 {
+  color: var(--text-tertiary);
+}
+
 html[data-theme="material3"] .content-pane {
   border-color: transparent;
 }
@@ -1069,16 +1648,29 @@ html[data-theme="material3"][data-mode="light"] .content-card .m3-group-item {
 
 html[data-theme="liquid-fluid"] .m3-search-bar {
   background: var(--surface-card);
+  background-image: var(--fluid-capsule-sheen, none);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
   box-shadow: var(--row-shadow);
-  backdrop-filter: blur(14px) saturate(145%);
-  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
 }
 
 html[data-theme="liquid-fluid"] :where(.content-card) .m3-search-bar {
   background: var(--surface-pane);
+  background-image: none;
+  border-color: var(--fluid-border-input, var(--border-card));
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+}
+
+html[data-theme="liquid-fluid"] :where(.content-card) .m3-search-bar:focus,
+html[data-theme="liquid-fluid"] :where(.content-card) .m3-search-bar:focus-visible {
+  border-color: var(--accent-vivid, var(--accent));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-vivid, var(--accent)) 20%, transparent);
 }
 
 html[data-theme="material3"] .m3-search-bar {
@@ -1121,22 +1713,42 @@ html[data-theme="material3"] .m3-search-bar:focus-visible {
 }
 
 html[data-theme="liquid-fluid"] .m3-icon-btn-tonal {
-  background: var(--surface-card);
+  background-color: var(--surface-card);
+  background-image: var(--fluid-capsule-sheen, none);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
   box-shadow: var(--row-shadow);
-  backdrop-filter: blur(14px) saturate(145%);
-  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
 }
 
 html[data-theme="liquid-fluid"] :where(.content-card) .m3-icon-btn-tonal {
-  background: var(--surface-row);
+  background-color: var(--surface-row);
+  background-image: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-.m3-icon-btn-tonal:hover:not(:disabled),
-html[data-theme="liquid-fluid"] .m3-icon-btn-tonal:hover:not(:disabled) {
-  background: var(--surface-row-hover);
+.m3-icon-btn-tonal:hover:not(:disabled) {
+  background-color: var(--surface-row-hover);
   color: var(--text-primary);
+}
+
+html[data-theme="liquid-fluid"] .m3-icon-btn-tonal:hover:not(:disabled) {
+  background-color: var(--surface-row-hover);
+  color: var(--text-primary);
+}
+
+html[data-theme="liquid-fluid"] .m3-icon-btn-tonal:disabled {
+  background-color: var(--surface-subtle);
+  background-image: none;
+  color: var(--text-tertiary);
+  border-color: var(--border-subtle);
+  box-shadow: none;
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 html[data-theme="material3"] .m3-icon-btn-tonal {
@@ -1160,11 +1772,25 @@ html[data-theme="material3"] .m3-icon-btn-tonal:disabled {
   background: var(--surface-row);
   border: 1px solid var(--border-card);
   box-shadow: none;
-  transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1), border-color 150ms ease;
+  transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1), border-color 150ms ease, box-shadow 150ms ease;
+}
+
+html[data-theme="liquid-fluid"] .m3-tonal-trigger {
+  background-color: var(--glass-pill-bg);
+  background-image: var(--fluid-capsule-sheen, none);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  box-shadow: var(--row-shadow);
 }
 
 .m3-tonal-trigger:hover {
-  background: var(--surface-row-hover);
+  background-color: var(--surface-row-hover);
+}
+
+html[data-theme="liquid-fluid"] .m3-tonal-trigger:hover {
+  background-color: var(--glass-pill-hover-bg);
 }
 
 html[data-theme="material3"] .m3-tonal-trigger {
@@ -1182,6 +1808,15 @@ html[data-theme="material3"] .m3-tonal-trigger:hover {
   border: 1px solid var(--border-card);
   --text-primary: var(--on-surface);
   --text-secondary: var(--on-surface-variant);
+}
+
+html[data-theme="liquid-fluid"] .m3-hover-actions {
+  background: var(--floating-bg);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  box-shadow: inset 1px 1px 0 0 var(--fluid-bevel-left), var(--row-shadow);
 }
 
 html[data-theme="material3"] .m3-hover-actions {
@@ -1202,13 +1837,20 @@ html[data-theme="liquid-fluid"] .m3-connected-group {
   padding: 3px;
   border-radius: 1.375rem;
   background: var(--surface-card);
-  border: 1px solid var(--border-card);
+  border-width: 1px;
+  border-style: solid;
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
   box-shadow: var(--row-shadow);
-  backdrop-filter: blur(14px) saturate(145%);
-  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(155%);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
 }
 
 html[data-theme="liquid-fluid"] :where(.content-card, .m3-dialog) .m3-connected-group {
+  gap: 3px;
+  border-radius: 1.125rem;
   background: var(--surface-subtle);
   border-color: var(--border-subtle);
   box-shadow: none;
@@ -1234,6 +1876,7 @@ html[data-theme="liquid-fluid"] .m3-connected-btn {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+  white-space: nowrap;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -1329,7 +1972,7 @@ html[data-theme="material3"] .m3-connected-btn:hover {
 
 html[data-theme="liquid-fluid"] .m3-connected-btn-thumb {
   border-radius: 9999px;
-  background: var(--fluid-seg-active-bg, var(--accent-soft));
+  background: var(--seg-active-bg);
   border: 1px solid var(--fluid-seg-active-border, var(--accent-border));
   box-shadow: var(--fluid-seg-active-shadow, none);
 }
@@ -1351,7 +1994,7 @@ html[data-theme="liquid-fluid"] .m3-connected-btn-active:first-child,
 html[data-theme="liquid-fluid"] .m3-connected-btn-active:last-child,
 html[data-theme="liquid-fluid"] .m3-connected-btn-active:hover {
   border-radius: 9999px;
-  background: var(--fluid-seg-active-bg, var(--accent-soft));
+  background: var(--seg-active-bg);
   color: var(--text-primary);
   border-color: var(--fluid-seg-active-border, var(--accent-border));
   box-shadow: var(--fluid-seg-active-shadow, none);
@@ -1383,19 +2026,19 @@ html[data-theme="liquid-fluid"] .m3-connected-btn-active:hover {
 }
 
 html[data-theme="liquid-fluid"] .btn-filled-primary {
-  background: var(--fluid-fab-bg, var(--accent));
-  color: var(--fluid-on-fab, var(--on-accent));
-  border-color: color-mix(in srgb, #ffffff 22%, transparent);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.28), var(--fluid-fab-shadow, none);
+  background: var(--fluid-primary-btn-bg, var(--accent));
+  color: var(--fluid-on-primary-btn, var(--on-accent));
+  border-color: color-mix(in srgb, #ffffff 24%, transparent);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.3), var(--fluid-fab-shadow, none);
 }
 
 html[data-theme="liquid-fluid"] .btn-filled-primary:hover:not(:disabled) {
-  background: var(--fluid-fab-hover-bg, var(--accent));
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.34), var(--fluid-fab-shadow, none);
+  background: var(--fluid-primary-btn-hover-bg, var(--accent));
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.36), var(--fluid-fab-shadow, none);
 }
 
 html[data-theme="liquid-fluid"] .btn-filled-primary:active:not(:disabled) {
-  background: var(--fluid-fab-active-bg, var(--accent));
+  background: var(--fluid-primary-btn-active-bg, var(--accent));
   box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
 }
 
@@ -1425,20 +2068,29 @@ html[data-theme="liquid-fluid"] .btn-filled-primary:disabled {
 }
 
 html[data-theme="liquid-fluid"] .btn-fab-primary {
-  background: var(--fluid-fab-bg, var(--accent));
-  color: var(--fluid-on-fab, var(--on-accent));
-  border-color: color-mix(in srgb, #ffffff 22%, transparent);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.28), var(--fluid-fab-shadow, none);
+  background: var(--fab-bg);
+  color: var(--fluid-on-fab, #ffffff);
+  border-top-color: color-mix(in srgb, #ffffff 34%, transparent);
+  border-left-color: color-mix(in srgb, #ffffff 24%, transparent);
+  border-right-color: var(--fluid-fab-border, var(--fluid-rim-right));
+  border-bottom-color: var(--fluid-fab-border, var(--fluid-rim-bottom));
+  box-shadow:
+    inset 1px 1px 0 0 rgba(255, 255, 255, 0.28),
+    inset -1px -1px 0 0 var(--fluid-bevel-br),
+    var(--fluid-fab-shadow, none);
 }
 
 html[data-theme="liquid-fluid"] .btn-fab-primary:hover:not(:disabled) {
-  background: var(--fluid-fab-hover-bg, var(--accent));
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.34), var(--fluid-fab-shadow, none);
+  background: var(--fab-hover-bg);
+  box-shadow:
+    inset 1px 1px 0 0 rgba(255, 255, 255, 0.34),
+    inset -1px -1px 0 0 var(--fluid-bevel-br),
+    var(--fluid-fab-shadow, none);
 }
 
 html[data-theme="liquid-fluid"] .btn-fab-primary:active:not(:disabled) {
-  background: var(--fluid-fab-active-bg, var(--accent));
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+  background: var(--fab-active-bg);
+  box-shadow: inset 1px 1px 0 0 rgba(255, 255, 255, 0.18);
 }
 
 html[data-theme="liquid-fluid"] .btn-fab-primary:disabled {
@@ -1502,11 +2154,21 @@ html[data-theme="liquid-fluid"] .btn-tonal-primary:disabled {
 }
 
 html[data-theme="liquid-fluid"] .btn-secondary {
+  background-color: var(--glass-pill-bg);
+  background-image: var(--fluid-capsule-sheen, none);
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
   box-shadow: var(--row-shadow);
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: var(--surface-hover);
+  background-color: var(--glass-pill-hover-bg, var(--surface-hover));
+}
+
+html[data-theme="liquid-fluid"] .btn-secondary:hover:not(:disabled) {
+  background-color: var(--glass-pill-hover-bg);
 }
 
 .btn-secondary:disabled {
@@ -1514,10 +2176,12 @@ html[data-theme="liquid-fluid"] .btn-secondary {
 }
 
 html[data-theme="liquid-fluid"] .btn-secondary:disabled {
+  background-image: none;
   color: var(--text-tertiary);
   border-color: var(--border-subtle);
   box-shadow: none;
   opacity: 0.55;
+  cursor: not-allowed;
 }
 
 html[data-theme="material3"] .btn-secondary {
@@ -1631,13 +2295,43 @@ html[data-theme="material3"] .badge-info {
   border-color: transparent;
 }
 
+/* Distinct accent-tinted glass style for active/informational badges in Liquid Fluid. */
 html[data-theme="liquid-fluid"] .badge-info {
-  background: var(--accent-2-soft);
-  border-color: var(--accent-2-border);
-  color: var(--accent-2-on-soft);
+  background-color: var(--badge-info-bg);
+  background-image: var(--fluid-capsule-sheen, none);
+  border-width: 1px;
+  border-style: solid;
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--accent-border);
+  border-bottom-color: var(--accent-border);
+  box-shadow: inset 1px 1px 0 0 var(--fluid-bevel-left);
+  color: var(--accent-on-soft);
 }
 
-/* Calm announcement / informational callout for multi-line body copy (no loud neon paragraph text). */
+/* Neutral frosted glass pill for non-accented status/metric pills in Liquid Fluid. */
+html[data-theme="liquid-fluid"] .fluid-glass-pill {
+  background-color: var(--glass-pill-bg);
+  background-image: var(--fluid-capsule-sheen, none);
+  border-width: 1px;
+  border-style: solid;
+  border-top-color: var(--fluid-rim-top);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  box-shadow: var(--row-shadow);
+}
+
+/* Zero-specificity default ink so explicit utilities like text-ink-2 / hover:text-ink still apply. */
+:where(html[data-theme="liquid-fluid"] .fluid-glass-pill) {
+  color: var(--fluid-glass-pill-ink, var(--text-primary));
+}
+
+html[data-theme="liquid-fluid"] .fluid-glass-pill-hover:hover {
+  background-color: var(--glass-pill-hover-bg);
+}
+
+/* Calm neutral frosted glass callout for multi-line subscription notices. */
 .callout-info {
   background: var(--secondary-container);
   border: 1px solid transparent;
@@ -1645,14 +2339,28 @@ html[data-theme="liquid-fluid"] .badge-info {
 }
 
 html[data-theme="liquid-fluid"] .callout-info {
-  background: var(--surface-subtle);
-  border: 1px solid var(--border-subtle);
-  box-shadow: inset 3px 0 0 0 var(--accent-2);
+  background: var(--glass-pill-bg);
+  border-width: 1px;
+  border-style: solid;
+  border-top-color: var(--fluid-rim-left);
+  border-left-color: var(--fluid-rim-left);
+  border-right-color: var(--fluid-rim-right);
+  border-bottom-color: var(--fluid-rim-bottom);
+  box-shadow: inset 1px 1px 0 0 var(--fluid-bevel-left);
   color: var(--text-secondary);
 }
 
 .modal-scrim {
   background: var(--scrim-bg);
+}
+
+html[data-theme="liquid-fluid"] .modal-scrim {
+  border-radius: var(--radius-sheet);
+  overflow: hidden;
+}
+
+html[data-maximized="true"][data-theme="liquid-fluid"] .modal-scrim {
+  border-radius: 0;
 }
 
 .hit-target {
@@ -1685,6 +2393,16 @@ html[data-theme="liquid-fluid"] .callout-info {
     --surface-pane: var(--fluid-pane-solid, #0d1016);
     --sidebar-bg: var(--fluid-sidebar-solid, #10131a);
     --floating-bg: var(--fluid-floating-solid, #161a23);
+    --group-selected-bg: var(--fluid-capsule-selected-solid, #18273a);
+    --group-selected-hover-bg: var(--fluid-capsule-selected-hover-solid, #21344d);
+    --seg-active-bg: var(--fluid-seg-active-solid, #1c2c40);
+    --glass-pill-bg: var(--fluid-pill-solid, #1b202b);
+    --glass-pill-hover-bg: var(--fluid-pill-hover-solid, #252b38);
+    --fab-bg: var(--fluid-fab-solid, #1f5578);
+    --fab-hover-bg: var(--fluid-fab-hover-solid, #27648a);
+    --fab-active-bg: var(--fluid-fab-active-solid, #194764);
+    --nav-active-bg: var(--fluid-nav-active-solid, #1d232f);
+    --badge-info-bg: var(--fluid-badge-info-solid, #1c2a3a);
   }
   html[data-theme="liquid-fluid"][data-mode="light"] {
     --surface-card: var(--fluid-card-solid, #f7f9fc);
@@ -1693,6 +2411,16 @@ html[data-theme="liquid-fluid"] .callout-info {
     --surface-pane: var(--fluid-pane-solid, #ffffff);
     --sidebar-bg: var(--fluid-sidebar-solid, #eef2f8);
     --floating-bg: var(--fluid-floating-solid, #ffffff);
+    --group-selected-bg: var(--fluid-capsule-selected-solid, #b8cde5);
+    --group-selected-hover-bg: var(--fluid-capsule-selected-hover-solid, #a8c1de);
+    --seg-active-bg: var(--fluid-seg-active-solid, #eef3fa);
+    --glass-pill-bg: var(--fluid-pill-solid, #eef2f8);
+    --glass-pill-hover-bg: var(--fluid-pill-hover-solid, #e4eaf4);
+    --fab-bg: var(--fluid-fab-solid, #0e6ca0);
+    --fab-hover-bg: var(--fluid-fab-hover-solid, #0c5e8c);
+    --fab-active-bg: var(--fluid-fab-active-solid, #094f78);
+    --nav-active-bg: var(--fluid-nav-active-solid, #f2f5fa);
+    --badge-info-bg: var(--fluid-badge-info-solid, #c9dbf0);
   }
   .prism-sidebar,
   .prism-surface-floating,
@@ -1703,17 +2431,44 @@ html[data-theme="liquid-fluid"] .callout-info {
   .m3-group-item,
   .m3-connected-group,
   .m3-connected-btn,
+  .m3-tonal-trigger,
+  .fluid-glass-pill,
+  .fluid-nav-active,
+  .fluid-shape-badge,
+  .badge-info,
+  .callout-info,
+  .btn-secondary,
   .content-card {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-image: none !important;
   }
+  .fluid-shape-badge {
+    background-color: var(--badge-info-bg);
+    box-shadow: none;
+  }
+  .fluid-lens-outer-shell {
+    background-color: var(--surface-row);
+    background-image: none !important;
+    box-shadow:
+      inset 0 0 0 1px var(--border-strong),
+      0 8px 22px -10px rgba(0, 0, 0, 0.35);
+  }
+  .fluid-lens-body {
+    background-color: color-mix(in srgb, var(--lens-mid) 68%, var(--surface-card));
+    box-shadow:
+      inset 0 0 0 1.5px var(--lens-rim-accent),
+      0 4px 12px -4px rgba(0, 0, 0, 0.35);
+  }
+  .fluid-lens-aura,
+  .fluid-lens-edge,
   .fluid-backdrop { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .fluid-blob,
-  .fluid-orb-spin-arc,
+  .fluid-ribbon,
+  .fluid-lens-edge-spin,
   .fluid-spinner-spin,
   .m3-hero-spin-connecting,
   .m3-hero-spin-connected,

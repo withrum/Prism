@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { motion } from "framer-motion";
 import { ClipboardPaste, X } from "lucide-react";
 import { useI18n } from "../i18n";
-import { useMotionTokens } from "../lib/motion";
+import { useAppTheme, useMotionTokens } from "../lib/motion";
 import { isValidHttpUrl } from "../lib/validation";
 import { usePrismStore } from "../store/usePrismStore";
 import { ExpressiveLoader } from "./ui/ExpressiveShape";
@@ -23,6 +23,7 @@ export function AddConfigModal() {
   const importFromText = usePrismStore((s) => s.importFromText);
   const importFromClipboard = usePrismStore((s) => s.importFromClipboard);
   const { t } = useI18n();
+  const isFluid = useAppTheme() === "liquid-fluid";
   const tokens = useMotionTokens();
   const titleId = useId();
   const descId = useId();
@@ -169,7 +170,9 @@ export function AddConfigModal() {
                   setConfigType(opt.value);
                   setCreatedSubId(null);
                 }}
-                className={`m3-connected-btn m3-connected-btn-pill h-10 flex-1 px-3 text-[0.75rem] font-medium ${
+                className={`m3-connected-btn m3-connected-btn-pill h-10 text-[0.75rem] font-medium ${
+                  isFluid ? "flex-auto px-3.5 whitespace-nowrap" : "flex-1 px-3"
+                } ${
                   active ? "m3-connected-btn-pill-active" : ""
                 }`}
               >
@@ -291,7 +294,9 @@ export function AddConfigModal() {
             }
             if (ok) resetAndClose();
           }}
-          className="btn-secondary inline-flex h-11 items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium disabled:opacity-50"
+          className={`btn-secondary inline-flex items-center gap-2 rounded-full px-4 text-[0.75rem] font-medium disabled:opacity-50 ${
+            isFluid ? "h-10" : "h-11"
+          }`}
         >
           <ClipboardPaste className="h-4 w-4" />
           {t.addModal.fromClipboard}

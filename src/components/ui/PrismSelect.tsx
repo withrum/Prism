@@ -244,7 +244,7 @@ export function PrismSelect<T extends string = string>({
                       }}
                       className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-[0.625rem] px-2.5 py-1.5 text-left text-[0.75rem] transition-colors ${
                         isSelected
-                          ? "bg-[var(--group-selected-bg)] text-[var(--group-selected-fg)] font-semibold"
+                          ? "prism-option-selected"
                           : isActive
                             ? "bg-surface-hover text-ink"
                             : "text-ink hover:bg-surface-hover"

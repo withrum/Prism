@@ -164,7 +164,7 @@ export const en = {
       themeHint: "Choose a visual family and Dark or Light polarity.",
       themeMaterial3: "Material 3 Expressive",
       themeMaterial3Desc: "Dynamic tonal elevation, morphing shapes & springs",
-      themeLiquidFluid: "Liquid Fluid",
+      themeLiquidFluid: "Liquid Fluid (Beta)",
       themeLiquidFluidDesc: "Ambient GPU aurora currents & silk pills",
       dark: "Dark",
       light: "Light",
@@ -616,7 +616,7 @@ export const en = {
     copied: "Config copied to clipboard",
   },
   about: {
-    subtitle: "Cross-platform desktop VPN client · Material 3 Expressive · Liquid Fluid",
+    subtitle: "Cross-platform desktop VPN client",
     refresh: "Refresh",
     os: "Operating System",
     hwid: "Hardware ID (HWID)",

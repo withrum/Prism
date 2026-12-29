@@ -238,7 +238,9 @@ export function SettingsView() {
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 md:grid-cols-[min(14.5rem,26vw)_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)]">
         {/* Left navigation rail (hidden on narrow mobile when a section is open) */}
         <aside
-          className={`flex min-h-0 flex-col gap-3 overflow-hidden ${
+          className={`flex min-h-0 flex-col gap-3 ${
+            isM3 ? "overflow-hidden" : "overflow-visible"
+          } ${
             section ? "hidden md:flex" : "flex"
           }`}
         >
@@ -255,7 +257,9 @@ export function SettingsView() {
 
           <nav
             aria-label={t.settings.title}
-            className="m3-group-list min-h-0 flex-1 overflow-y-auto pr-1 pb-2"
+            className={`m3-group-list min-h-0 flex-1 overflow-y-auto ${
+              isM3 ? "pr-1 pb-2" : "-mx-2.5 px-2.5 pb-4"
+            }`}
           >
             {filteredItems.length === 0 ? (
               <p className="px-3 py-6 text-center text-[0.75rem] text-ink-3">
@@ -319,7 +323,9 @@ export function SettingsView() {
 
         {/* Right content pane — constrained to comfortable M3 reading column (max-w-46rem) */}
         <div
-          className={`flex min-h-0 min-w-0 flex-col overflow-y-auto pr-1 pb-4 ${
+          className={`flex min-h-0 min-w-0 flex-col overflow-y-auto ${
+            isM3 ? "pr-1 pb-4" : "-mx-3 -mt-1.5 px-3 pt-1.5 pb-5"
+          } ${
             section ? "flex" : "hidden md:flex"
           }`}
         >
@@ -927,10 +933,12 @@ function ThemeMiniPreview({
   kind,
   accent,
   isDark,
+  solidFallback = false,
 }: {
   kind: "material3" | "liquid-fluid";
   accent: string;
   isDark: boolean;
+  solidFallback?: boolean;
 }) {
   if (kind === "material3") {
     const tones = getM3SwatchTones(accent, isDark);
@@ -1022,7 +1030,7 @@ function ThemeMiniPreview({
     );
   }
 
-  // Liquid Fluid ambient glass mockup (OKLCH-calibrated with floating glass sidebar & optical orb)
+  // Liquid Fluid ambient glass mockup (OKLCH-calibrated with aurora silk ribbon, floating sidebar & 3D glass lens)
   const bg = getFluidPreviewGradient(accent, isDark);
   const f = getFluidSwatchTokens(accent, isDark);
   return (
@@ -1031,60 +1039,98 @@ function ThemeMiniPreview({
       className="relative flex h-[6.5rem] w-full overflow-hidden rounded-2xl p-2"
       style={{ background: bg }}
     >
-      <span
-        className="pointer-events-none absolute -right-4 -top-4 h-16 w-16 rounded-full opacity-55 blur-xl"
-        style={{ backgroundColor: f.vivid }}
-      />
+      {/* Soft blurred ambient mesh aurora clouds (zero sharp SVG lines; hidden in Solid Fallback) */}
+      {!solidFallback && (
+        <>
+          <span
+            className="pointer-events-none absolute -left-5 top-2 h-20 w-24 rounded-full opacity-55 blur-2xl"
+            style={{ backgroundColor: f.vivid }}
+          />
+          <span
+            className="pointer-events-none absolute -right-4 bottom-0 h-20 w-24 rounded-full opacity-50 blur-2xl"
+            style={{ backgroundColor: f.accent2 }}
+          />
+        </>
+      )}
       {/* Mini Floating Frosted Sidebar */}
       <div
         className="relative z-10 mr-1.5 flex w-8 shrink-0 flex-col items-center gap-1.5 rounded-xl p-1.5"
         style={{
           backgroundColor: f.glassCard,
           border: `1px solid ${f.glassBorder}`,
+          boxShadow: "inset 1px 1px 0 rgba(255,255,255,0.28)",
         }}
       >
-        <span className="h-2.5 w-4 rounded-md" style={{ backgroundColor: f.vivid }} />
         <span
-          className="h-2 w-4 rounded-md"
-          style={{ backgroundColor: f.glassRow, borderLeft: `2px solid ${f.vivid}` }}
+          className="h-2.5 w-4 rounded-full"
+          style={{
+            background: `linear-gradient(135deg, ${f.vivid}55, ${f.glassRow})`,
+            border: `1px solid ${f.glassBorder}`,
+          }}
         />
-        <span className="h-1.5 w-3 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.22 }} />
+        <span className="h-2 w-4 rounded-full" style={{ backgroundColor: f.glassRow }} />
+        <span className="h-1.5 w-3 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.24 }} />
       </div>
 
       {/* Mini Frosted Main Area */}
       <div className="relative z-10 grid min-w-0 flex-1 grid-cols-[1.15fr_0.85fr] gap-1.5">
         <div
-          className="flex flex-col gap-1 rounded-xl p-1.5"
-          style={{ backgroundColor: f.glassCard, border: `1px solid ${f.glassBorder}` }}
+          className="flex flex-col gap-1.5 rounded-xl p-1.5"
+          style={{
+            backgroundColor: f.glassCard,
+            border: `1px solid ${f.glassBorder}`,
+            boxShadow: "inset 1px 1px 0 rgba(255,255,255,0.26)",
+          }}
         >
           <div
-            className="flex items-center gap-1 rounded-lg px-1.5 py-1"
-            style={{ backgroundColor: f.glassRow }}
+            className="flex items-center gap-1 rounded-full px-1.5 py-1"
+            style={{
+              background: `linear-gradient(110deg, ${f.vivid}40, ${f.glassRow})`,
+              border: `1px solid ${f.glassBorder}`,
+            }}
           >
             <span className="h-2 w-2 rounded-full" style={{ backgroundColor: f.vivid }} />
-            <span className="h-1.5 w-8 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.52 }} />
+            <span className="h-1.5 w-8 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.56 }} />
           </div>
           <div
-            className="flex items-center gap-1 rounded-lg px-1.5 py-1"
-            style={{ backgroundColor: f.glassRow }}
+            className="flex items-center gap-1 rounded-full px-1.5 py-1"
+            style={{
+              backgroundColor: f.glassRow,
+              border: `1px solid ${f.glassBorder}`,
+            }}
           >
             <span className="h-2 w-2 rounded-full" style={{ backgroundColor: f.accent2, opacity: 0.7 }} />
-            <span className="h-1.5 w-6 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.34 }} />
+            <span className="h-1.5 w-6 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.36 }} />
           </div>
         </div>
         <div
           className="flex flex-col items-center justify-center gap-1.5 rounded-xl p-1.5"
-          style={{ backgroundColor: f.glassCard, border: `1px solid ${f.glassBorder}` }}
+          style={{
+            backgroundColor: f.glassCard,
+            border: `1px solid ${f.glassBorder}`,
+            boxShadow: "inset 1px 1px 0 rgba(255,255,255,0.26)",
+          }}
         >
           <span
-            className="h-9 w-9 rounded-full"
+            className="relative flex h-9 w-9 items-center justify-center rounded-full"
             style={{
-              backgroundColor: f.orbFill,
-              border: `2px solid ${f.vivid}`,
-              boxShadow: `0 0 12px color-mix(in srgb, ${f.vivid} 45%, transparent), inset 0 2px 3px rgba(255,255,255,0.45)`,
+              background: `radial-gradient(circle closest-side, transparent 72%, ${f.glassRow} 76%, rgba(255,255,255,${isDark ? 0.24 : 0.65}) 100%)`,
+              border: `1px solid rgba(255,255,255,${isDark ? 0.36 : 0.86})`,
+              boxShadow: solidFallback
+                ? undefined
+                : `0 0 12px color-mix(in srgb, ${f.vivid} 46%, transparent)`,
             }}
-          />
-          <span className="h-1.5 w-7 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.4 }} />
+          >
+            <span
+              className="h-[1.625rem] w-[1.625rem] rounded-full"
+              style={{
+                background: `radial-gradient(circle closest-side at 54% 54%, ${f.vivid}66, ${f.orbFill})`,
+                border: `1.5px solid rgba(255,255,255,${isDark ? 0.62 : 0.94})`,
+                boxShadow: "inset 0 2px 4px rgba(255,255,255,0.58)",
+              }}
+            />
+          </span>
+          <span className="h-1.5 w-7 rounded-full" style={{ backgroundColor: f.ink, opacity: 0.42 }} />
         </div>
       </div>
     </div>
@@ -1259,7 +1305,12 @@ function InterfaceSection() {
                     : "hover:bg-surface-row-hover"
                 }`}
               >
-                <ThemeMiniPreview kind={th.id} accent={th.accent} isDark={isDark} />
+                <ThemeMiniPreview
+                  kind={th.id}
+                  accent={th.accent}
+                  isDark={isDark}
+                  solidFallback={settings.solid_glass_fallback}
+                />
                 <div className="flex items-start justify-between gap-2 px-1 pb-0.5">
                   <div className="min-w-0 flex-1">
                     <p className="text-[0.875rem] font-semibold text-ink">{th.title}</p>
@@ -1352,7 +1403,9 @@ function InterfaceSection() {
 
             <div className="content-input inline-flex h-10 items-center gap-2 rounded-full pl-1.5 pr-3">
               <label
-                className="relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full ring-1 ring-black/15 transition-transform hover:scale-105"
+                className={`relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full ring-1 transition-transform hover:scale-105 ${
+                  isFluid ? "ring-[var(--border-strong)]" : "ring-black/15"
+                }`}
                 style={{ backgroundColor: validSwatchHex }}
                 title={t.settings.iface.customColor}
               >

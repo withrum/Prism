@@ -15,33 +15,32 @@ export function PrismSwitchThumb({
     return (
       <span
         aria-hidden="true"
-        className="relative flex h-6 w-11 shrink-0 items-center rounded-full border transition-all duration-200"
+        className="relative flex h-6 w-11 shrink-0 items-center rounded-full px-[0.1875rem] transition-all duration-200"
         style={
           checked
             ? {
-                background: "var(--fluid-fab-bg, var(--accent))",
-                borderColor: "transparent",
+                background: "var(--fluid-primary-btn-bg, var(--accent))",
                 boxShadow:
-                  "inset 0 1px 0 0 rgba(255, 255, 255, 0.24), 0 0 12px -2px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent)",
+                  "inset 0 1px 0 0 rgba(255, 255, 255, 0.28), 0 0 14px -2px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent)",
               }
             : {
                 backgroundColor: "var(--switch-track-off)",
-                borderColor: "var(--border-card)",
-                boxShadow: "inset 0 1px 2px rgba(0, 0, 0, 0.12)",
+                boxShadow:
+                  "inset 0 0 0 1px var(--border-card), inset 0 1px 2px rgba(0, 0, 0, 0.14)",
               }
         }
       >
         <motion.span
           initial={false}
           animate={{
-            x: checked ? 22 : 2,
+            x: checked ? "111.111%" : "0%",
             scale: checked ? 1 : 0.92,
           }}
           transition={tokens.spatialFast}
           className="block h-[1.125rem] w-[1.125rem] rounded-full"
           style={{
             backgroundColor: checked
-              ? "var(--fluid-on-fab, var(--on-accent))"
+              ? "var(--fluid-on-primary-btn, var(--on-accent))"
               : "var(--switch-thumb-off)",
             boxShadow: checked
               ? "0 1px 3px rgba(0, 0, 0, 0.28)"

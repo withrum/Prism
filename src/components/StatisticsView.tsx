@@ -170,7 +170,7 @@ function StatCard({
     <div className="content-card flex flex-col gap-2.5 p-4">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[0.75rem] font-medium text-ink-2">{label}</span>
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: bg }}>
+        <span className="fluid-stat-icon flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: bg }}>
           {icon}
         </span>
       </div>

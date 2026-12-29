@@ -45,7 +45,7 @@ export function SpeedGraph() {
     <section className="content-card flex shrink-0 flex-wrap items-center gap-5 px-5 py-4">
       <div className="flex min-w-[9.5rem] shrink-0 flex-col gap-2">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--primary-container)] text-[var(--on-primary-container)]">
+          <span className="fluid-stat-icon flex h-8 w-8 items-center justify-center rounded-full bg-[var(--primary-container)] text-[var(--on-primary-container)]">
             <ArrowDown className="h-4 w-4" strokeWidth={2} />
           </span>
           <div className="flex flex-col">
@@ -58,7 +58,7 @@ export function SpeedGraph() {
           </div>
         </div>
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--tertiary-container)] text-[var(--on-tertiary-container)]">
+          <span className="fluid-stat-icon flex h-8 w-8 items-center justify-center rounded-full bg-[var(--tertiary-container)] text-[var(--on-tertiary-container)]">
             <ArrowUp className="h-4 w-4" strokeWidth={2} />
           </span>
           <div className="flex flex-col">
@@ -76,8 +76,8 @@ export function SpeedGraph() {
         <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" className="h-full w-full" aria-hidden="true">
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+              <stop offset="0%" style={{ stopColor: "var(--accent)" }} stopOpacity="0.24" />
+              <stop offset="100%" style={{ stopColor: "var(--accent)" }} stopOpacity="0" />
             </linearGradient>
           </defs>
           <line

@@ -98,7 +98,7 @@ const LiveTrafficPill = function LiveTrafficPill() {
   return (
     <div
       className={`flex items-center justify-between rounded-full px-3.5 py-2 font-mono text-[0.75rem] tabular-nums ${
-        isFluid ? "border border-line-subtle bg-surface-subtle" : "content-pane"
+        isFluid ? "fluid-glass-pill" : "content-pane"
       }`}
     >
       <span className={`flex items-center gap-1 ${muted ? "text-ink-3" : "text-accent"}`}>
@@ -348,7 +348,11 @@ export function ServersView() {
 
           <motion.button
             type="button"
-            whileTap={{ scale: 0.94, transition: tokens.spatialFast }}
+            whileTap={
+              isPingingAll || visibleServers.length === 0
+                ? undefined
+                : { scale: 0.94, transition: tokens.spatialFast }
+            }
             disabled={isPingingAll || visibleServers.length === 0}
             onClick={() => pingAll(null)}
             title={t.servers.pingAll}
@@ -396,7 +400,7 @@ export function ServersView() {
                   onClick={() => handleSort(f)}
                   className={`relative flex h-9 items-center justify-between overflow-hidden rounded-[0.625rem] px-2.5 text-[0.75rem] transition-colors ${
                     active
-                      ? "bg-[var(--group-selected-bg)] text-[var(--group-selected-fg)] font-semibold"
+                      ? "prism-option-selected"
                       : "text-ink hover:bg-surface-hover"
                   }`}
                 >
@@ -450,7 +454,11 @@ export function ServersView() {
           </FloatingMenu>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 pb-2">
+        <div
+          className={`flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto ${
+            theme === "liquid-fluid" ? "-mx-2.5 px-2.5 pb-4" : "pr-1 pb-2"
+          }`}
+        >
           {visibleServers.length === 0 && subscriptions.length === 0 ? (
             <div className="content-card flex flex-1 shrink-0 flex-col items-center justify-center gap-3.5 p-8 text-center">
               <ExpressiveShapeBadge shape="cookie9" size={64}>
@@ -626,7 +634,11 @@ export function ServersView() {
                       )}
                       {!isCollapsed && sub.announce && (
                         <div className="callout-info flex items-start gap-2 break-words rounded-field px-3 py-2 text-[0.75rem] leading-relaxed [overflow-wrap:anywhere]">
-                          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-2" />
+                          <Info
+                            className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                              theme === "liquid-fluid" ? "text-ink-2" : "text-accent-2"
+                            }`}
+                          />
                           <span className="min-w-0 flex-1">
                             {privacy ? "••••••" : sanitizeDisplayText(sub.announce)}
                           </span>
@@ -657,7 +669,7 @@ export function ServersView() {
                         <div
                           role="list"
                           aria-label={sub ? maskSensitive(sub.name, privacy, t.servers.hiddenSubscription) : t.servers.manualGroup}
-                          className="m3-group-list p-2.5"
+                          className={`m3-group-list ${theme === "liquid-fluid" ? "p-3" : "p-2.5"}`}
                         >
                           {items.length === 0 ? (
                             <p className="py-3 text-center text-[0.6875rem] text-ink-3">
@@ -703,9 +715,11 @@ export function ServersView() {
                                 <div
                                   key={srv.id}
                                   role="listitem"
-                                  className={`m3-group-item group flex items-center justify-between gap-2 px-3 py-2 ${
-                                    isSelected ? "m3-group-item-selected" : ""
-                                  }`}
+                                  className={`m3-group-item group flex items-center justify-between gap-2 ${
+                                    theme === "liquid-fluid"
+                                      ? "fluid-server-capsule px-3.5 py-2.5"
+                                      : "px-3 py-2"
+                                  } ${isSelected ? "m3-group-item-selected" : ""}`}
                                 >
                                   <button
                                     type="button"
@@ -767,8 +781,18 @@ export function ServersView() {
                                       )}
                                       {isConnectedHere && (
                                         <span
-                                          className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface-row)]"
-                                          style={{ backgroundColor: "var(--sem-green)" }}
+                                          className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 ${
+                                            theme === "liquid-fluid"
+                                              ? "border-[var(--canvas-solid)]"
+                                              : "border-[var(--surface-row)]"
+                                          }`}
+                                          style={{
+                                            backgroundColor: "var(--sem-green)",
+                                            boxShadow:
+                                              theme === "liquid-fluid"
+                                                ? "0 0 6px color-mix(in srgb, var(--sem-green) 70%, transparent)"
+                                                : undefined,
+                                          }}
                                           aria-label={t.servers.connectedBadge}
                                         />
                                       )}
@@ -956,7 +980,7 @@ export function ServersView() {
                   onClick={() => handleSubSort(activeMenuSub, f)}
                   className={`flex h-9 items-center justify-between rounded-[0.625rem] px-2.5 text-[0.75rem] transition-colors ${
                     active
-                      ? "bg-[var(--group-selected-bg)] text-[var(--group-selected-fg)] font-semibold"
+                      ? "prism-option-selected"
                       : "text-ink hover:bg-surface-hover"
                   }`}
                 >
@@ -1078,7 +1102,11 @@ export function ServersView() {
       </FloatingMenu>
 
       {/* ── RIGHT COLUMN: Mode Dropdown + Single-Geometry Connect Hero + Effective Core + Ping Test ── */}
-      <aside className="content-card flex h-full min-h-0 min-w-0 flex-col items-center justify-between gap-3 overflow-y-auto rounded-panel p-4 md:p-5">
+      <aside
+        className={`content-card flex h-full min-h-0 min-w-0 flex-col items-center justify-between gap-3 overflow-y-auto rounded-panel p-4 md:p-5 ${
+          theme === "liquid-fluid" ? "overflow-x-hidden" : ""
+        }`}
+      >
         <div className="relative w-full shrink-0">
           <button
             ref={modeBtnRef}
@@ -1086,8 +1114,8 @@ export function ServersView() {
             onClick={() => setModeMenuOpen((v) => !v)}
             aria-haspopup="menu"
             aria-expanded={modeMenuOpen}
-            className={`m3-tonal-trigger flex h-12 w-full items-center justify-between px-4 text-left ${
-              theme === "material3" ? "rounded-2xl" : "rounded-row"
+            className={`m3-tonal-trigger flex h-12 w-full items-center justify-between text-left ${
+              theme === "material3" ? "rounded-2xl px-4" : "rounded-full px-5"
             }`}
           >
             <div className="min-w-0 flex-1 pr-2">
@@ -1199,7 +1227,7 @@ export function ServersView() {
                   className={`flex max-w-full items-center gap-1.5 rounded-full px-3 py-1 ${
                     theme === "material3"
                       ? "bg-[var(--surface-container-high)]"
-                      : "border border-line bg-surface-subtle"
+                      : "fluid-glass-pill"
                   }`}
                 >
                   {settings.smart_select ? (
@@ -1260,7 +1288,7 @@ export function ServersView() {
                           cls:
                             theme === "material3"
                               ? "bg-[var(--surface-container-high)] text-ink-3 hover:text-ink"
-                              : "border border-line-subtle bg-surface-subtle text-ink-3 hover:text-ink",
+                              : "fluid-glass-pill fluid-glass-pill-hover text-ink-2 hover:text-ink",
                           icon: Shield,
                           text: t.killSwitch.pillOff,
                         };
@@ -1320,19 +1348,44 @@ export function ServersView() {
                   {isTargetPinging ? (
                     <ExpressiveLoader size={15} color="var(--accent)" />
                   ) : (
-                    <Activity className="h-4 w-4 shrink-0 text-accent" strokeWidth={2} />
+                    <Activity className="h-4 w-4 shrink-0 text-ink-2" strokeWidth={1.9} />
                   )}
                   <span className="truncate text-[0.8125rem] font-semibold text-ink">
                     {t.servers.pingTest}
                   </span>
                 </span>
-                <span className="shrink-0 truncate font-mono text-[0.6875rem] font-medium tabular-nums text-ink-3">
-                  {targetPingServer?.ping_ms !== null && targetPingServer?.ping_ms !== undefined
-                    ? `${targetPingServer.ping_ms}ms`
-                    : targetPingServer?.ping_error
-                      ? t.servers.pingUnavailable
-                      : pingTypeLabel}
-                </span>
+                {(() => {
+                  const hasPing =
+                    targetPingServer?.ping_ms !== null && targetPingServer?.ping_ms !== undefined;
+                  const hasErr = Boolean(targetPingServer?.ping_error);
+                  const tone =
+                    hasPing || hasErr
+                      ? pingTone(
+                          targetPingServer?.ping_ms ?? null,
+                          targetPingServer?.ping_error ?? null,
+                        )
+                      : null;
+                  const readoutColor =
+                    tone === "green"
+                      ? "var(--sem-green)"
+                      : tone === "orange"
+                        ? "var(--sem-orange)"
+                        : tone === "red"
+                          ? "var(--sem-red)"
+                          : undefined;
+                  return (
+                    <span
+                      className="shrink-0 truncate font-mono text-[0.6875rem] font-medium tabular-nums text-ink-3"
+                      style={readoutColor ? { color: readoutColor } : undefined}
+                    >
+                      {hasPing
+                        ? `${targetPingServer.ping_ms}ms`
+                        : hasErr
+                          ? t.servers.pingUnavailable
+                          : pingTypeLabel}
+                    </span>
+                  );
+                })()}
               </>
             ) : (
               <>

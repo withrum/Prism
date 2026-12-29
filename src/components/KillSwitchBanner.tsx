@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { Shield, ShieldAlert, ShieldOff, Zap } from "lucide-react";
 import { useI18n } from "../i18n";
-import { useMotionTokens } from "../lib/motion";
+import { useAppTheme, useMotionTokens } from "../lib/motion";
 import { usePrismStore } from "../store/usePrismStore";
 import { ExpressiveLoader } from "./ui/ExpressiveShape";
 
@@ -21,6 +21,7 @@ export function KillSwitchBanner() {
   const isConnecting = usePrismStore((s) => s.isConnecting);
   const isSettingUpPrivileges = usePrismStore((s) => s.isSettingUpPrivileges);
   const { t } = useI18n();
+  const theme = useAppTheme();
   const tokens = useMotionTokens();
 
   const ks = snapshot?.kill_switch;
@@ -52,7 +53,9 @@ export function KillSwitchBanner() {
           animate={{ opacity: 1, height: "auto" }}
           exit={{ opacity: 0, height: 0 }}
           transition={tokens.effectsFast}
-          className="shrink-0 overflow-hidden px-4 pt-3"
+          className={`shrink-0 overflow-hidden px-4 ${
+            theme === "liquid-fluid" ? "pt-4" : "pt-3"
+          }`}
         >
           <div className="badge-error flex flex-wrap items-center justify-between gap-3 rounded-card px-4 py-3">
             <div className="flex min-w-0 flex-1 items-start gap-3">

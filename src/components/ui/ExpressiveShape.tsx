@@ -218,17 +218,13 @@ export function ExpressiveShapeBadge({
     const isDefaultFill = fill === "var(--accent-soft)";
     return (
       <span
-        className={`relative inline-flex shrink-0 items-center justify-center rounded-[28%] ${className}`}
+        className={`fluid-shape-badge relative inline-flex shrink-0 items-center justify-center rounded-[28%] ${className}`}
         style={{
           width: `${size / 16}rem`,
           height: `${size / 16}rem`,
           color,
-          background: isDefaultFill
-            ? "linear-gradient(145deg, var(--accent-soft), var(--accent-2-soft))"
-            : fill,
-          border: `1px solid ${stroke ?? "var(--accent-border)"}`,
-          boxShadow:
-            "inset 0 1px 0 0 rgba(255, 255, 255, 0.24), 0 6px 18px -6px color-mix(in srgb, var(--accent-vivid, var(--accent)) 32%, transparent)",
+          ...(isDefaultFill ? {} : { background: fill }),
+          ...(stroke ? { borderColor: stroke } : {}),
         }}
       >
         <span className="pointer-events-none relative z-10 flex items-center justify-center">
@@ -430,9 +426,10 @@ export function WavyProgress({
     const fillBg = isDefaultAccent
       ? "linear-gradient(90deg, var(--accent-vivid, var(--accent)), var(--accent-2))"
       : color;
-    const fillGlow = isDefaultAccent
-      ? "0 0 8px color-mix(in srgb, var(--accent-vivid, var(--accent)) 45%, transparent)"
-      : undefined;
+    const trackGlow =
+      indeterminate || clamped > 0
+        ? `0 0 10px -1px color-mix(in srgb, ${isDefaultAccent ? "var(--accent-vivid, var(--accent))" : color} 42%, transparent)`
+        : undefined;
 
     return (
       <div
@@ -442,15 +439,22 @@ export function WavyProgress({
         aria-valuemax={100}
         aria-valuenow={indeterminate ? undefined : Math.round(clamped)}
         className={`relative h-1.5 w-full overflow-hidden rounded-full ${className}`}
-        style={{ backgroundColor: fluidTrack }}
+        style={{ backgroundColor: fluidTrack, boxShadow: trackGlow }}
       >
         {indeterminate ? (
           <motion.div
             aria-hidden="true"
-            className="h-full w-2/5 rounded-full"
-            style={{ background: fillBg, boxShadow: fillGlow }}
-            animate={reduced ? undefined : { x: ["-100%", "260%"] }}
-            transition={reduced ? undefined : { duration: 1.4, repeat: Infinity, ease: "easeInOut" }}
+            className="h-full w-[42%] rounded-full"
+            style={{
+              background: fillBg,
+              boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.35)",
+            }}
+            animate={reduced ? undefined : { x: ["0%", "138%"] }}
+            transition={
+              reduced
+                ? undefined
+                : { duration: 1.15, repeat: Infinity, repeatType: "mirror", ease: "easeInOut" }
+            }
           />
         ) : (
           <div
@@ -460,7 +464,7 @@ export function WavyProgress({
               width: `${clamped}%`,
               minWidth: clamped > 0 ? "0.375rem" : undefined,
               background: fillBg,
-              boxShadow: clamped > 0 ? fillGlow : undefined,
+              boxShadow: clamped > 0 ? "inset 0 1px 0 rgba(255, 255, 255, 0.35)" : undefined,
             }}
           />
         )}
