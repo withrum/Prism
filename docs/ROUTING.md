@@ -14,7 +14,7 @@
   "Geoipurl": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
   "Geositeurl": "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
   "DnsHosts": {"example.com": "1.2.3.4"},
-  "DirectSites": ["geosite:category-gov", "domain:example.com"],
+  "DirectSites": ["geosite:category-gov-ru", "domain:example.com"],
   "DirectIp": ["geoip:private", "192.168.0.0/16"],
   "ProxySites": [], "ProxyIp": [],
   "BlockSites": ["geosite:category-ads-all"], "BlockIp": []
@@ -48,15 +48,18 @@ It is re-extracted (replaced) on every refresh.
 | `full:x` | `domain: [x]` |
 | `keyword:x` | `domain_keyword` |
 | `regexp:x` | `domain_regex` |
-| `geosite:x` / `geoip:x` | `rule_set` remote `.srs` (`SagerNet/sing-geosite`, `sing-geoip`), `geoip:private` ⇒ `ip_is_private: true`; tag suffix restricted to `[a-zA-Z0-9_@-]` without `..` or `/` (invalid tags skipped with warning) |
+| `geosite:x` / `geoip:x` | `rule_set` remote `.srs` (`SagerNet/sing-geosite`, `sing-geoip`), `geoip:private` ⇒ `ip_is_private: true`, `geosite:ru` ⇒ mapped to `geosite-category-ru` (since `geosite-ru.srs` does not exist in `SagerNet/sing-geosite`); tag suffix restricted to `[a-zA-Z0-9_@-]` without `..` or `/` (invalid tags skipped with warning) |
 | CIDR/IP | `ip_cidr` |
 | `RemoteDNS*` / `DomesticDNS*` | `dns.servers[]` tags `remote` (detour `proxy`) and `local` (direct), supporting `DoH`/`DoT`/`DoU`/`DoQ`/`Local`; `DirectSites` routed to `local` |
 | `EnableFakeDNS` | `dns.servers[]` `type: "fakeip"` (`198.18.0.0/15`, `fc00::/18`) + `query_type: ["A", "AAAA"]` rule + `independent_cache: true` |
 
 ### xray
-Same mapping to `routing.rules[]` (`type: field`, `domain: [...]`, `ip: [...]`, `outboundTag`). `geosite:`/`geoip:` pass through unchanged (requires `geosite.dat`/`geoip.dat` next to the core or downloaded into `data_dir/cores/`). `RemoteDNS*`, `DomesticDNS*` (scoped to `DirectSites`), `DnsHosts`, and `EnableFakeDNS` compile directly into Xray's `dns`, `fakedns`, and `sniffing.destOverride`.
+Same mapping to `routing.rules[]` (`type: field`, `domain: [...]`, `ip: [...]`, `outboundTag`). `geosite:`/`geoip:`/`ext:` tags are validated against the protobuf `country_code` index of `geosite.dat`/`geoip.dat` in `XRAY_LOCATION_ASSET` (`config_gen::geodata`):
+* When `geosite:ru` is requested but `RU` is absent in `geosite.dat` (standard v2fly/Loyalsoldier archives), it is automatically remapped to `geosite:category-ru` (or `geosite:tld-ru`) with a warning; custom `.dat` archives that define `RU` keep `geosite:ru` verbatim.
+* Any `geosite:*`, `geoip:*`, or `ext:*` tag missing from the active `.dat` archive (or when a `.dat` file is missing/corrupted) is omitted cleanly with a warning (with `geoip:private` expanded to literal RFC1918/ULA CIDRs) across `routing.rules`, `dns.servers[].domains`, `dns.servers[].expectIPs`/`unexpectedIPs`, and `dns.hosts` so Xray never exits with code `23` (`failed to check code ... > EOF`).
+* `RemoteDNS*`, `DomesticDNS*` (scoped to `DirectSites`), `DnsHosts`, and `EnableFakeDNS` compile directly into Xray's `dns`, `fakedns`, and `sniffing.destOverride`.
 
-* `download_geo_asset` requires `https://`, applies the same anti-downgrade / anti-SSRF redirect policy as subscriptions, caps downloads at **64 MB**, and writes into `0o700` `<data_dir>/cores/` while preserving sibling `.dat` files.
+* `download_geo_asset` requires `https://`, applies the same anti-downgrade / anti-SSRF redirect policy as subscriptions, caps downloads at **64 MB**, verifies `.sha256sum` on GitHub hosts, validates protobuf `GeoIPList`/`GeoSiteList` framing before writing, and writes into `0o700` `<data_dir>/cores/` while preserving valid sibling `.dat` files.
 * `excluded_routes` entries passed to `sing-box` `route_exclude_address` and `tun2proxy --bypass` are strictly validated as IP addresses or CIDRs (`is_valid_ip_or_cidr`); invalid strings or flag-like tokens (e.g. `--proxy`) are skipped with a warning.
 
 ## 5. Auto-Reconnect

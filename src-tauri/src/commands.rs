@@ -1900,16 +1900,28 @@ pub async fn download_geo_asset(
         ));
     }
 
+    config_gen::parse_geodata_codes_bytes(&bytes).map_err(|e| {
+        format!(
+            "Downloaded {} is not a valid Xray geodata archive: {}",
+            file_name, e
+        )
+    })?;
+
     let cores_dir = data_dir.join("cores");
     storage::ensure_private_dir(&cores_dir).map_err(|e| e.to_string())?;
 
     // Preserve the sibling `.dat` file so `find_xray_asset_dir` returning `data_dir/cores` never hides it.
     let sibling_dest = cores_dir.join(sibling_name);
-    if !sibling_dest.is_file() {
+    let sibling_dest_valid = sibling_dest.is_file()
+        && config_gen::parse_geodata_codes_file(&sibling_dest).is_ok();
+    if !sibling_dest_valid {
         let xray_bin = core_manager::resolve_binary_path(CoreBackend::Xray, &data_dir, &custom_paths);
         if let Some(existing_dir) = config_gen::find_xray_asset_dir(&data_dir, xray_bin.as_deref()) {
             let sibling_src = existing_dir.join(sibling_name);
-            if sibling_src.is_file() && sibling_src != sibling_dest {
+            if sibling_src.is_file()
+                && sibling_src != sibling_dest
+                && config_gen::parse_geodata_codes_file(&sibling_src).is_ok()
+            {
                 let _ = std::fs::copy(&sibling_src, &sibling_dest);
             }
         }

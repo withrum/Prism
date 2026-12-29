@@ -136,15 +136,23 @@ pub fn generate_with_pool_and_opts(
     let mut seen_sets: HashSet<String> = HashSet::new();
 
     let mut add_rule_set = |kind: &str, tag_suffix: &str, warnings: &mut Vec<String>| -> Option<String> {
-        let suffix = tag_suffix.trim();
-        if !is_valid_rule_set_tag(suffix) {
-            warnings.push(format!(
-                "Skipped invalid rule-set tag `{}:{}`.",
-                kind, suffix
-            ));
+        let mut suffix = tag_suffix.trim().to_string();
+        if kind == "geosite" && suffix.eq_ignore_ascii_case("ru") {
+            let msg = "Mapped `geosite:ru` to `geosite:category-ru` for SagerNet/sing-geosite compatibility.".to_string();
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
+            suffix = "category-ru".to_string();
+        }
+        if !is_valid_rule_set_tag(&suffix) {
+            let msg = format!("Skipped invalid rule-set tag `{}:{}`.", kind, suffix);
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
             return None;
         }
-        let tag = format!("{}-{}", kind, suffix);
+        let suffix_lower = suffix.to_ascii_lowercase();
+        let tag = format!("{}-{}", kind, suffix_lower);
         if seen_sets.insert(tag.clone()) {
             let repo = if kind == "geosite" { "SagerNet/sing-geosite" } else { "SagerNet/sing-geoip" };
             rule_sets.push(json!({

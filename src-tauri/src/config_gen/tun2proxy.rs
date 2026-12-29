@@ -51,10 +51,9 @@ pub fn generate(
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
     api_secret: &str,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo_assets: &XrayGeoAssets,
 ) -> Result<GeneratedConfigPreview, String> {
-    generate_with_bypasses(server, settings, routing, api_secret, has_geoip, has_geosite, &[])
+    generate_with_bypasses(server, settings, routing, api_secret, geo_assets, &[])
 }
 
 pub fn generate_with_bypasses(
@@ -62,8 +61,7 @@ pub fn generate_with_bypasses(
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
     api_secret: &str,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo_assets: &XrayGeoAssets,
     extra_bypass_ips: &[String],
 ) -> Result<GeneratedConfigPreview, String> {
     generate_with_bypasses_and_opts(
@@ -71,8 +69,7 @@ pub fn generate_with_bypasses(
         settings,
         routing,
         api_secret,
-        has_geoip,
-        has_geosite,
+        geo_assets,
         extra_bypass_ips,
         &CoreGenOptions::default(),
     )
@@ -83,8 +80,7 @@ pub fn generate_with_bypasses_and_opts(
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
     api_secret: &str,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo_assets: &XrayGeoAssets,
     extra_bypass_ips: &[String],
     opts: &CoreGenOptions,
 ) -> Result<GeneratedConfigPreview, String> {
@@ -95,7 +91,7 @@ pub fn generate_with_bypasses_and_opts(
     let proxy_backend = paired_proxy_backend(server);
     let proxy_preview = match proxy_backend {
         CoreBackend::Xray => {
-            xray::generate_with_opts(server, &local_settings, routing, has_geoip, has_geosite, &paired_opts)?
+            xray::generate_with_opts(server, &local_settings, routing, geo_assets, &paired_opts)?
         }
         _ => singbox::generate_with_opts(server, &local_settings, routing, api_secret, &paired_opts)?,
     };

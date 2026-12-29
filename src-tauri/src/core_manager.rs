@@ -1253,12 +1253,13 @@ pub async fn hot_swap_paired_proxy_inner(
 
     let xray_bin = resolve_binary_path(CoreBackend::Xray, data_dir, &settings.custom_core_paths);
     let asset_dir = config_gen::find_xray_asset_dir(data_dir, xray_bin.as_deref());
-    let (has_geoip, has_geosite) = match asset_dir.as_deref() {
-        Some(dir) => (dir.join("geoip.dat").is_file(), dir.join("geosite.dat").is_file()),
-        None => (false, false),
-    };
     let active_routing = if settings.routing_enabled { routing } else { None };
     let proxy_backend = config_gen::tun2proxy::paired_proxy_backend(server);
+    let geo_assets = if proxy_backend == CoreBackend::Xray {
+        config_gen::XrayGeoAssets::from_asset_dir(asset_dir.as_deref())
+    } else {
+        config_gen::XrayGeoAssets::none()
+    };
     let proxy_bin = resolve_binary_path(proxy_backend, data_dir, &settings.custom_core_paths)
         .ok_or_else(|| missing_binary_message(proxy_backend))?;
 
@@ -1297,11 +1298,13 @@ pub async fn hot_swap_paired_proxy_inner(
         &eff_settings,
         active_routing,
         &runtime.api_secret,
-        has_geoip,
-        has_geosite,
+        &geo_assets,
         &[],
         &gen_opts,
     )?;
+    for w in &preview.warnings {
+        push_log_opt(app, &runtime.logs, "warn", "prism", w.clone());
+    }
 
     let runtime_dir = data_dir.join("runtime");
     storage::ensure_private_dir(&runtime_dir).map_err(|e| format!("create runtime dir: {}", e))?;
@@ -1597,16 +1600,17 @@ pub async fn prepare_and_spawn_connection(
 
     let xray_bin = resolve_binary_path(CoreBackend::Xray, data_dir, &settings.custom_core_paths);
     let asset_dir = config_gen::find_xray_asset_dir(data_dir, xray_bin.as_deref());
-    let (has_geoip, has_geosite) = match asset_dir.as_deref() {
-        Some(dir) => (dir.join("geoip.dat").is_file(), dir.join("geosite.dat").is_file()),
-        None => (false, false),
-    };
     let active_routing = if settings.routing_enabled { routing } else { None };
     let needs_tun = settings.transport_mode.has_tun() && settings.advanced.tun_enabled;
 
     let socket_core_backend = match effective {
         CoreBackend::Tun2Proxy => config_gen::tun2proxy::paired_proxy_backend(server),
         other => other,
+    };
+    let geo_assets = if socket_core_backend == CoreBackend::Xray {
+        config_gen::XrayGeoAssets::from_asset_dir(asset_dir.as_deref())
+    } else {
+        config_gen::XrayGeoAssets::none()
     };
     let socket_core_bin =
         resolve_binary_path(socket_core_backend, data_dir, &settings.custom_core_paths);
@@ -1702,14 +1706,14 @@ pub async fn prepare_and_spawn_connection(
             let sec_c = api_secret.clone();
             let bp_c = tun2proxy_bypass_ips.clone();
             let opts_c = gen_opts.clone();
+            let ga_c = geo_assets.clone();
             let mut p = tokio::task::spawn_blocking(move || {
                 config_gen::tun2proxy::generate_with_bypasses_and_opts(
                     &s_c,
                     &st_c,
                     rt_c.as_ref(),
                     &sec_c,
-                    has_geoip,
-                    has_geosite,
+                    &ga_c,
                     &bp_c,
                     &opts_c,
                 )
@@ -2009,8 +2013,7 @@ pub async fn prepare_and_spawn_connection(
                         t2p_settings,
                         active_routing,
                         &api_secret,
-                        has_geoip,
-                        has_geosite,
+                        &geo_assets,
                         &effective_bypasses,
                         &gen_opts,
                     ) {
@@ -2546,7 +2549,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("prism-t2p-hot-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("runtime")).unwrap();
 
-        let p1 = config_gen::tun2proxy::generate_with_bypasses(&s1, &settings, None, "sec", false, false, &[]).unwrap();
+        let p1 = config_gen::tun2proxy::generate_with_bypasses(&s1, &settings, None, "sec", &config_gen::XrayGeoAssets::none(), &[]).unwrap();
         let cfg1 = dir.join("runtime").join("xray.json");
         std::fs::write(&cfg1, p1.secondary_config.as_deref().unwrap()).unwrap();
 

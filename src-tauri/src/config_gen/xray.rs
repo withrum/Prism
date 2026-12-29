@@ -4,7 +4,7 @@
 use super::*;
 use crate::models::*;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const PRIVATE_CIDRS: &[&str] = &[
     "10.0.0.0/8",
@@ -1002,22 +1002,327 @@ fn format_xray_dns_address(
     None
 }
 
-fn default_xray_dns(routing: Option<&RoutingProfile>, has_geosite: bool) -> Value {
+fn push_unique_domain(out: &mut Vec<String>, item: String) {
+    let is_geo = strip_prefix_ci(&item, "geosite:").is_some()
+        || strip_prefix_ci(&item, "ext:").is_some();
+    let dup = if is_geo {
+        out.iter().any(|x| x.eq_ignore_ascii_case(&item))
+    } else {
+        out.iter().any(|x| x == &item)
+    };
+    if !dup {
+        out.push(item);
+    }
+}
+
+fn push_unique_ci(out: &mut Vec<String>, item: String) {
+    if !out.iter().any(|x| x.eq_ignore_ascii_case(&item)) {
+        out.push(item);
+    }
+}
+
+struct GeoSanitizer<'a> {
+    assets: &'a XrayGeoAssets,
+    ext_cache: HashMap<String, Result<HashSet<String>, String>>,
+    missing_geoip_file: bool,
+    corrupt_geoip_file: bool,
+    missing_geosite_file: bool,
+    corrupt_geosite_file: bool,
+    missing_geoip_codes: BTreeSet<String>,
+    missing_geosite_codes: BTreeSet<String>,
+    remapped_entries: BTreeSet<(String, String)>,
+    skipped_ext_entries: BTreeSet<String>,
+    skipped_invalid_entries: BTreeSet<String>,
+}
+
+impl<'a> GeoSanitizer<'a> {
+    fn new(assets: &'a XrayGeoAssets) -> Self {
+        Self {
+            assets,
+            ext_cache: HashMap::new(),
+            missing_geoip_file: false,
+            corrupt_geoip_file: false,
+            missing_geosite_file: false,
+            corrupt_geosite_file: false,
+            missing_geoip_codes: BTreeSet::new(),
+            missing_geosite_codes: BTreeSet::new(),
+            remapped_entries: BTreeSet::new(),
+            skipped_ext_entries: BTreeSet::new(),
+            skipped_invalid_entries: BTreeSet::new(),
+        }
+    }
+
+    fn check_ext_code(&mut self, filename: &str, code: &str) -> bool {
+        if !geodata::is_safe_dat_filename(filename) {
+            return false;
+        }
+        let code_upper = code.trim().to_ascii_uppercase();
+        if code_upper.is_empty() {
+            return false;
+        }
+        if filename == "geosite.dat" {
+            return self.assets.has_geosite_code(&code_upper);
+        }
+        if filename == "geoip.dat" {
+            return self.assets.has_geoip_code(&code_upper);
+        }
+        let Some(dir) = self.assets.asset_dir.as_deref() else {
+            return false;
+        };
+        let entry = self
+            .ext_cache
+            .entry(filename.to_string())
+            .or_insert_with(|| {
+                let path = dir.join(filename);
+                if !path.is_file() {
+                    return Err("file not found".into());
+                }
+                geodata::parse_geodata_codes_file(&path)
+            });
+        match entry {
+            Ok(codes) => codes.contains(&code_upper),
+            Err(_) => false,
+        }
+    }
+
+    fn sanitize_domain_entry(&mut self, raw: &str) -> Option<String> {
+        let t = raw.trim();
+        if t.is_empty() {
+            return None;
+        }
+        if let Some(rest) = strip_prefix_ci(t, "geosite:") {
+            let rest = rest.trim();
+            let (code_part, attr_part) = match rest.split_once('@') {
+                Some((c, a)) => (c.trim(), Some(a.trim())),
+                None => (rest, None),
+            };
+            if code_part.is_empty() {
+                self.skipped_invalid_entries.insert(t.to_string());
+                return None;
+            }
+            let code_upper = code_part.to_ascii_uppercase();
+            match &self.assets.geosite_codes {
+                None => {
+                    if self.assets.geosite_error.is_some() {
+                        self.corrupt_geosite_file = true;
+                    } else {
+                        self.missing_geosite_file = true;
+                    }
+                    return None;
+                }
+                Some(codes) => {
+                    if codes.contains(&code_upper) {
+                        return Some(format!("geosite:{}", rest));
+                    }
+                    // Happ / Russian presets commonly emit `geosite:ru`, which is absent in
+                    // standard v2fly / Loyalsoldier geosite.dat (where Russian domains live
+                    // under `category-ru` and `tld-ru`).
+                    if code_upper == "RU" && attr_part.is_none() {
+                        if codes.contains("CATEGORY-RU") {
+                            self.remapped_entries.insert((
+                                format!("geosite:{}", rest),
+                                "geosite:category-ru".to_string(),
+                            ));
+                            return Some("geosite:category-ru".to_string());
+                        }
+                        if codes.contains("TLD-RU") {
+                            self.remapped_entries.insert((
+                                format!("geosite:{}", rest),
+                                "geosite:tld-ru".to_string(),
+                            ));
+                            return Some("geosite:tld-ru".to_string());
+                        }
+                    }
+                    self.missing_geosite_codes
+                        .insert(format!("geosite:{}", rest));
+                    return None;
+                }
+            }
+        }
+        if let Some(rest) = strip_prefix_ci(t, "ext:") {
+            let Some((file, code_and_attr)) = rest.split_once(':') else {
+                self.skipped_invalid_entries.insert(t.to_string());
+                return None;
+            };
+            let file = file.trim();
+            let code_and_attr = code_and_attr.trim();
+            let code_part = code_and_attr
+                .split_once('@')
+                .map(|(c, _)| c.trim())
+                .unwrap_or(code_and_attr);
+            if file.is_empty() || code_part.is_empty() {
+                self.skipped_invalid_entries.insert(t.to_string());
+                return None;
+            }
+            if self.check_ext_code(file, code_part) {
+                return Some(format!("ext:{}:{}", file, code_and_attr));
+            }
+            self.skipped_ext_entries.insert(t.to_string());
+            return None;
+        }
+        Some(t.to_string())
+    }
+
+    fn sanitize_ip_entry(&mut self, raw: &str, out: &mut Vec<String>) {
+        let t = raw.trim();
+        if t.is_empty() {
+            return;
+        }
+        if let Some(rest) = strip_prefix_ci(t, "geoip:") {
+            let rest = rest.trim();
+            let (negated, code_raw) = match rest.strip_prefix('!') {
+                Some(c) => (true, c.trim()),
+                None => (false, rest),
+            };
+            if code_raw.is_empty() {
+                self.skipped_invalid_entries.insert(t.to_string());
+                return;
+            }
+            let code_upper = code_raw.to_ascii_uppercase();
+            match &self.assets.geoip_codes {
+                None => {
+                    if !negated && code_upper == "PRIVATE" {
+                        for cidr in PRIVATE_CIDRS {
+                            push_unique_ci(out, (*cidr).to_string());
+                        }
+                    } else if self.assets.geoip_error.is_some() {
+                        self.corrupt_geoip_file = true;
+                    } else {
+                        self.missing_geoip_file = true;
+                    }
+                    return;
+                }
+                Some(codes) => {
+                    if codes.contains(&code_upper) {
+                        // Xray rejects uppercase `GEOIP:` with `unsupported address family`;
+                        // always emit lowercase `geoip:`.
+                        let normalized = if negated {
+                            format!("geoip:!{}", code_raw)
+                        } else {
+                            format!("geoip:{}", code_raw)
+                        };
+                        push_unique_ci(out, normalized);
+                        return;
+                    }
+                    if !negated && code_upper == "PRIVATE" {
+                        for cidr in PRIVATE_CIDRS {
+                            push_unique_ci(out, (*cidr).to_string());
+                        }
+                        return;
+                    }
+                    self.missing_geoip_codes.insert(format!("geoip:{}", rest));
+                    return;
+                }
+            }
+        }
+        if let Some(rest) = strip_prefix_ci(t, "ext:") {
+            let Some((file, code_spec)) = rest.split_once(':') else {
+                self.skipped_invalid_entries.insert(t.to_string());
+                return;
+            };
+            let file = file.trim();
+            let code_spec = code_spec.trim();
+            let code_raw = code_spec.strip_prefix('!').unwrap_or(code_spec).trim();
+            if file.is_empty() || code_raw.is_empty() {
+                self.skipped_invalid_entries.insert(t.to_string());
+                return;
+            }
+            if self.check_ext_code(file, code_raw) {
+                push_unique_ci(out, format!("ext:{}:{}", file, code_spec));
+            } else {
+                self.skipped_ext_entries.insert(t.to_string());
+            }
+            return;
+        }
+        push_unique_ci(out, t.to_string());
+    }
+
+    fn flush_warnings(&self, warnings: &mut Vec<String>) {
+        let mut push = |msg: String| {
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
+        };
+        if self.missing_geoip_file {
+            push("geoip.dat not found; non-private geoip:* rules were omitted to keep Xray running.".into());
+        }
+        if self.corrupt_geoip_file {
+            let detail = self.assets.geoip_error.as_deref().unwrap_or("invalid format");
+            push(format!(
+                "geoip.dat is invalid or corrupted ({}); non-private geoip:* rules were omitted. Re-download geoip.dat in Routing.",
+                detail
+            ));
+        }
+        if self.missing_geosite_file {
+            push("geosite.dat not found; geosite:* rules were omitted to keep Xray running.".into());
+        }
+        if self.corrupt_geosite_file {
+            let detail = self.assets.geosite_error.as_deref().unwrap_or("invalid format");
+            push(format!(
+                "geosite.dat is invalid or corrupted ({}); geosite:* rules were omitted. Re-download geosite.dat in Routing.",
+                detail
+            ));
+        }
+        for (from, to) in &self.remapped_entries {
+            push(format!(
+                "Replaced `{}` (not present in geosite.dat) with `{}`.",
+                from, to
+            ));
+        }
+        if !self.missing_geosite_codes.is_empty() {
+            let list: Vec<&str> = self.missing_geosite_codes.iter().map(String::as_str).collect();
+            push(format!(
+                "Skipped geosite rules missing from geosite.dat: {} (to keep Xray running).",
+                list.join(", ")
+            ));
+        }
+        if !self.missing_geoip_codes.is_empty() {
+            let list: Vec<&str> = self.missing_geoip_codes.iter().map(String::as_str).collect();
+            push(format!(
+                "Skipped geoip rules missing from geoip.dat: {} (download full geoip.dat in Routing to enable).",
+                list.join(", ")
+            ));
+        }
+        if !self.skipped_ext_entries.is_empty() {
+            let list: Vec<&str> = self.skipped_ext_entries.iter().map(String::as_str).collect();
+            push(format!(
+                "Skipped external geodata rules unavailable in asset directory: {}.",
+                list.join(", ")
+            ));
+        }
+        if !self.skipped_invalid_entries.is_empty() {
+            let list: Vec<&str> = self.skipped_invalid_entries.iter().map(String::as_str).collect();
+            push(format!(
+                "Skipped malformed geodata rules: {}.",
+                list.join(", ")
+            ));
+        }
+    }
+}
+
+fn default_xray_dns(routing: Option<&RoutingProfile>, geo: &mut GeoSanitizer<'_>) -> Value {
     let mut hosts = Map::new();
     let mut servers: Vec<Value> = Vec::new();
     let fake_dns_enabled = routing.map(|r| r.enable_fake_dns).unwrap_or(false);
 
     if let Some(r) = routing {
         for (k, v) in &r.dns_hosts {
-            hosts.insert(k.clone(), json!(v));
+            let kt = k.trim();
+            if strip_prefix_ci(kt, "geosite:").is_some() || strip_prefix_ci(kt, "ext:").is_some() {
+                if let Some(clean_k) = geo.sanitize_domain_entry(kt) {
+                    hosts.entry(clean_k).or_insert_with(|| json!(v));
+                }
+            } else {
+                hosts.insert(k.clone(), json!(v));
+            }
         }
 
-        let direct_domains: Vec<String> = r
-            .direct_sites
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && (has_geosite || !s.starts_with("geosite:")))
-            .collect();
+        let mut direct_domains: Vec<String> = Vec::new();
+        for s in &r.direct_sites {
+            if let Some(clean) = geo.sanitize_domain_entry(s) {
+                push_unique_domain(&mut direct_domains, clean);
+            }
+        }
 
         if !direct_domains.is_empty() {
             let dom_addr = format_xray_dns_address(
@@ -1163,18 +1468,14 @@ fn build_routing(
     proxy_target: RouteTarget<'_>,
     balancers: Option<Vec<Value>>,
     extra_prefix_rules: Vec<Value>,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo: &mut GeoSanitizer<'_>,
     opts: &CoreGenOptions,
-    warnings: &mut Vec<String>,
 ) -> Value {
     let domain_strategy = routing
         .map(|r| r.domain_strategy.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("IPIfNonMatch");
     let mut rules: Vec<Value> = extra_prefix_rules;
-    let mut skipped_geosite = false;
-    let mut skipped_geoip = false;
 
     let ks_blocks_lan = opts.kill_switch_active && !settings.tunnel.kill_switch.allow_lan;
     if ks_blocks_lan {
@@ -1209,32 +1510,20 @@ fn build_routing(
             };
             let mut domains = Vec::new();
             for raw in sites {
-                let d = raw.trim();
-                if d.is_empty() { continue; }
-                if d.starts_with("geosite:") && !has_geosite {
-                    skipped_geosite = true;
-                    continue;
+                if let Some(clean) = geo.sanitize_domain_entry(raw) {
+                    push_unique_domain(&mut domains, clean);
                 }
-                domains.push(d.to_string());
             }
             let mut ips_clean = Vec::new();
             for raw in ips {
                 let ip = raw.trim();
-                if ip.is_empty() { continue; }
+                if ip.is_empty() {
+                    continue;
+                }
                 if ip.eq_ignore_ascii_case("geoip:private") && ks_blocks_lan && bucket == "direct" {
                     continue;
                 }
-                if ip.eq_ignore_ascii_case("geoip:private") && !has_geoip {
-                    for cidr in PRIVATE_CIDRS {
-                        ips_clean.push((*cidr).to_string());
-                    }
-                    continue;
-                }
-                if ip.starts_with("geoip:") && !has_geoip {
-                    skipped_geoip = true;
-                    continue;
-                }
-                ips_clean.push(ip.to_string());
+                geo.sanitize_ip_entry(ip, &mut ips_clean);
             }
             if !domains.is_empty() {
                 let mut m = Map::new();
@@ -1251,12 +1540,6 @@ fn build_routing(
                 rules.push(Value::Object(m));
             }
         }
-    }
-    if skipped_geoip {
-        warnings.push("geoip.dat not found; non-private geoip:* rules were omitted to keep Xray running.".into());
-    }
-    if skipped_geosite {
-        warnings.push("geosite.dat not found; geosite:* rules were omitted to keep Xray running.".into());
     }
 
     let default_target = routing
@@ -1277,80 +1560,89 @@ fn build_routing(
     Value::Object(out)
 }
 
-fn sanitize_domain_array(arr: &[Value], has_geosite: bool, skipped: &mut bool) -> Vec<Value> {
-    let mut out = Vec::new();
+fn sanitize_domain_array(arr: &[Value], geo: &mut GeoSanitizer<'_>) -> Vec<Value> {
+    let mut out: Vec<String> = Vec::new();
     for item in arr {
         if let Some(s) = item.as_str() {
-            let t = s.trim();
-            if t.starts_with("geosite:") && !has_geosite {
-                *skipped = true;
-                continue;
+            if let Some(clean) = geo.sanitize_domain_entry(s) {
+                push_unique_domain(&mut out, clean);
             }
-            out.push(json!(t));
         }
     }
-    out
+    out.into_iter().map(Value::String).collect()
 }
 
-fn sanitize_ip_array(arr: &[Value], has_geoip: bool, skipped: &mut bool) -> Vec<Value> {
-    let mut out = Vec::new();
+fn sanitize_ip_array(arr: &[Value], geo: &mut GeoSanitizer<'_>) -> Vec<Value> {
+    let mut out: Vec<String> = Vec::new();
     for item in arr {
         if let Some(s) = item.as_str() {
-            let t = s.trim();
-            if t.eq_ignore_ascii_case("geoip:private") && !has_geoip {
-                for cidr in PRIVATE_CIDRS {
-                    out.push(json!(cidr));
+            geo.sanitize_ip_entry(s, &mut out);
+        }
+    }
+    out.into_iter().map(Value::String).collect()
+}
+
+fn sanitize_geo_in_dns(dns: &mut Value, geo: &mut GeoSanitizer<'_>) {
+    if let Some(hosts) = dns.get_mut("hosts").and_then(|v| v.as_object_mut()) {
+        let orig = std::mem::take(hosts);
+        for (k, v) in orig {
+            let kt = k.trim();
+            if strip_prefix_ci(kt, "geosite:").is_some() || strip_prefix_ci(kt, "ext:").is_some() {
+                if let Some(clean_k) = geo.sanitize_domain_entry(kt) {
+                    hosts.entry(clean_k).or_insert(v);
                 }
-                continue;
+            } else {
+                hosts.insert(k, v);
             }
-            if t.starts_with("geoip:") && !has_geoip {
-                *skipped = true;
-                continue;
-            }
-            out.push(json!(t));
         }
     }
-    out
-}
 
-fn sanitize_geo_in_dns(
-    dns: &mut Value,
-    has_geoip: bool,
-    has_geosite: bool,
-    warnings: &mut Vec<String>,
-) {
-    if has_geoip && has_geosite {
-        return;
-    }
-    let mut skipped_geosite = false;
-    let mut skipped_geoip = false;
     if let Some(servers) = dns.get_mut("servers").and_then(|v| v.as_array_mut()) {
-        for srv in servers.iter_mut() {
+        let mut kept: Vec<Value> = Vec::with_capacity(servers.len());
+        let orig_len = servers.len();
+        for mut srv in std::mem::take(servers) {
+            let mut drop_scoped_server = false;
             if let Some(obj) = srv.as_object_mut() {
+                for key in ["domains", "expectIPs", "unexpectedIPs"] {
+                    canonicalize_key_ci(obj, key);
+                }
                 if let Some(Value::Array(domains)) = obj.get("domains").cloned() {
-                    let clean = sanitize_domain_array(&domains, has_geosite, &mut skipped_geosite);
+                    let had_domains = !domains.is_empty();
+                    let clean = sanitize_domain_array(&domains, geo);
                     if clean.is_empty() {
                         obj.remove("domains");
+                        if had_domains {
+                            drop_scoped_server = true;
+                        }
                     } else {
                         obj.insert("domains".into(), Value::Array(clean));
                     }
                 }
                 if let Some(Value::Array(ips)) = obj.get("expectIPs").cloned() {
-                    let clean = sanitize_ip_array(&ips, has_geoip, &mut skipped_geoip);
+                    let clean = sanitize_ip_array(&ips, geo);
                     if clean.is_empty() {
                         obj.remove("expectIPs");
                     } else {
                         obj.insert("expectIPs".into(), Value::Array(clean));
                     }
                 }
+                if let Some(Value::Array(ips)) = obj.get("unexpectedIPs").cloned() {
+                    let clean = sanitize_ip_array(&ips, geo);
+                    if clean.is_empty() {
+                        obj.remove("unexpectedIPs");
+                    } else {
+                        obj.insert("unexpectedIPs".into(), Value::Array(clean));
+                    }
+                }
+            }
+            if !drop_scoped_server {
+                kept.push(srv);
             }
         }
-    }
-    if skipped_geoip {
-        warnings.push("geoip.dat not found; provider DNS geoip:* filters were omitted.".into());
-    }
-    if skipped_geosite {
-        warnings.push("geosite.dat not found; provider DNS geosite:* filters were omitted.".into());
+        if kept.is_empty() && orig_len > 0 {
+            kept.push(json!("https://1.1.1.1/dns-query"));
+        }
+        *servers = kept;
     }
 }
 
@@ -1359,8 +1651,7 @@ fn extract_valid_dns_routing_rules(
     dns_tag: Option<&str>,
     valid_outbound_tags: &HashSet<String>,
     valid_balancer_tags: &HashSet<String>,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo: &mut GeoSanitizer<'_>,
 ) -> Vec<Value> {
     let (Some(routing_obj), Some(tag)) = (orig_routing.and_then(|v| v.as_object()), dns_tag) else {
         return Vec::new();
@@ -1372,8 +1663,6 @@ fn extract_valid_dns_routing_rules(
         return Vec::new();
     };
     let mut kept = Vec::new();
-    let mut dummy_geoip = false;
-    let mut dummy_geosite = false;
     for rule in rules {
         let Some(r_obj) = rule.as_object() else { continue };
         let targets_dns = r_obj
@@ -1399,16 +1688,24 @@ fn extract_valid_dns_routing_rules(
             canonicalize_key_ci(&mut cloned, key);
         }
         if let Some(Value::Array(domains)) = cloned.get("domain").cloned() {
-            let clean = sanitize_domain_array(&domains, has_geosite, &mut dummy_geosite);
+            let had_domains = !domains.is_empty();
+            let clean = sanitize_domain_array(&domains, geo);
             if clean.is_empty() {
+                if had_domains {
+                    continue;
+                }
                 cloned.remove("domain");
             } else {
                 cloned.insert("domain".into(), Value::Array(clean));
             }
         }
         if let Some(Value::Array(ips)) = cloned.get("ip").cloned() {
-            let clean = sanitize_ip_array(&ips, has_geoip, &mut dummy_geoip);
+            let had_ips = !ips.is_empty();
+            let clean = sanitize_ip_array(&ips, geo);
             if clean.is_empty() {
+                if had_ips {
+                    continue;
+                }
                 cloned.remove("ip");
             } else {
                 cloned.insert("ip".into(), Value::Array(clean));
@@ -1547,8 +1844,7 @@ fn generate_from_raw_json(
     raw_json: &str,
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo_assets: &XrayGeoAssets,
     opts: &CoreGenOptions,
 ) -> Result<GeneratedConfigPreview, String> {
     let parsed: Value = serde_json::from_str(raw_json)
@@ -1580,7 +1876,7 @@ fn generate_from_raw_json(
     }
 
     let Some(Value::Array(raw_outbounds)) = root.remove("outbounds") else {
-        return generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings, opts);
+        return generate_from_structured(server, settings, routing, geo_assets, warnings, opts);
     };
 
     let orig_outbound_len = raw_outbounds.len();
@@ -1790,7 +2086,7 @@ fn generate_from_raw_json(
 
     let Some(idx) = primary_idx else {
         warnings.push("Stored Xray JSON had no proxy outbound; regenerated from parsed fields.".into());
-        return generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings, opts);
+        return generate_from_structured(server, settings, routing, geo_assets, warnings, opts);
     };
 
     let allow_insecure = server_allows_insecure(server);
@@ -1922,6 +2218,7 @@ fn generate_from_raw_json(
         || opts.for_tun2proxy_paired
         || opts.kill_switch_active
         || !domain_strategy.eq_ignore_ascii_case("AsIs");
+    let mut geo = GeoSanitizer::new(geo_assets);
     let mut added_default_dns = false;
     let dns_tag = if let Some(dns_val) = root.get_mut("dns") {
         if let Some(dns_obj) = dns_val.as_object_mut() {
@@ -1940,7 +2237,7 @@ fn generate_from_raw_json(
                 );
             }
         }
-        sanitize_geo_in_dns(dns_val, has_geoip, has_geosite, &mut warnings);
+        sanitize_geo_in_dns(dns_val, &mut geo);
         if fake_dns_enabled {
             if let Some(arr) = dns_val.get_mut("servers").and_then(|s| s.as_array_mut()) {
                 if !arr.iter().any(|x| x.as_str() == Some("fakedns")) {
@@ -1953,7 +2250,7 @@ fn generate_from_raw_json(
             .and_then(|t| t.as_str())
             .map(|s| s.to_string())
     } else if need_internal_dns {
-        root.insert("dns".into(), default_xray_dns(routing, has_geosite));
+        root.insert("dns".into(), default_xray_dns(routing, &mut geo));
         added_default_dns = true;
         Some("dns-query".to_string())
     } else {
@@ -2246,8 +2543,7 @@ fn generate_from_raw_json(
         dns_tag.as_deref(),
         &valid_outbound_tags,
         &valid_balancer_tags,
-        has_geoip,
-        has_geosite,
+        &mut geo,
     ));
 
     root.insert("log".into(), json!({ "loglevel": xray_log_level(&settings.log_level) }));
@@ -2276,12 +2572,11 @@ fn generate_from_raw_json(
             proxy_target,
             balancers,
             prefix_rules,
-            has_geoip,
-            has_geosite,
+            &mut geo,
             opts,
-            &mut warnings,
         ),
     );
+    geo.flush_warnings(&mut warnings);
 
     let pretty = serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())?;
     Ok(GeneratedConfigPreview {
@@ -2302,15 +2597,13 @@ pub fn generate(
     server: &ServerNode,
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo_assets: &XrayGeoAssets,
 ) -> Result<GeneratedConfigPreview, String> {
     generate_with_opts(
         server,
         settings,
         routing,
-        has_geoip,
-        has_geosite,
+        geo_assets,
         &CoreGenOptions::default(),
     )
 }
@@ -2319,8 +2612,7 @@ pub fn generate_with_opts(
     server: &ServerNode,
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo_assets: &XrayGeoAssets,
     opts: &CoreGenOptions,
 ) -> Result<GeneratedConfigPreview, String> {
     if let Some(raw_json) = server.raw_json.as_deref() {
@@ -2329,8 +2621,7 @@ pub fn generate_with_opts(
             raw_json,
             settings,
             routing,
-            has_geoip,
-            has_geosite,
+            geo_assets,
             opts,
         );
     }
@@ -2341,15 +2632,14 @@ pub fn generate_with_opts(
                 .into(),
         );
     }
-    generate_from_structured(server, settings, routing, has_geoip, has_geosite, warnings, opts)
+    generate_from_structured(server, settings, routing, geo_assets, warnings, opts)
 }
 
 fn generate_from_structured(
     server: &ServerNode,
     settings: &AppSettings,
     routing: Option<&RoutingProfile>,
-    has_geoip: bool,
-    has_geosite: bool,
+    geo_assets: &XrayGeoAssets,
     mut warnings: Vec<String>,
     opts: &CoreGenOptions,
 ) -> Result<GeneratedConfigPreview, String> {
@@ -2472,6 +2762,7 @@ fn generate_from_structured(
         || opts.for_tun2proxy_paired
         || opts.kill_switch_active
         || !domain_strategy.eq_ignore_ascii_case("AsIs");
+    let mut geo = GeoSanitizer::new(geo_assets);
     let dns_block = if need_internal_dns {
         if tun_dns_enabled(settings) {
             let dns_ob = ensure_dns_outbound(&mut outbounds);
@@ -2488,7 +2779,7 @@ fn generate_from_structured(
                 "outboundTag": "block"
             }));
         }
-        Some(default_xray_dns(routing, has_geosite))
+        Some(default_xray_dns(routing, &mut geo))
     } else {
         None
     };
@@ -2581,11 +2872,10 @@ fn generate_from_structured(
         RouteTarget::Outbound("proxy"),
         None,
         prefix_rules,
-        has_geoip,
-        has_geosite,
+        &mut geo,
         opts,
-        &mut warnings,
     );
+    geo.flush_warnings(&mut warnings);
     root_map.insert("stats".into(), json!({}));
     root_map.insert(
         "policy".into(),

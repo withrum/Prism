@@ -138,8 +138,8 @@ function countProfileRules(p: RoutingProfile): number {
 
 const DOMAIN_PRESETS: Record<BucketKey, string[]> = {
   proxy: ["geosite:geolocation-!cn", "geosite:google", "geosite:youtube", "geosite:telegram"],
-  direct: ["geosite:private", "geosite:category-ru", "geosite:ru", "domain:ru"],
-  block: ["geosite:category-ads-all", "geosite:win-spy"],
+  direct: ["geosite:private", "geosite:category-ru", "geosite:tld-ru", "domain:ru"],
+  block: ["geosite:category-ads-all", "geosite:category-telemetry"],
 };
 
 const IP_PRESETS: Record<BucketKey, string[]> = {

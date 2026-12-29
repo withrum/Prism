@@ -1,8 +1,11 @@
 //! Core config generator dispatcher (`sing-box`, `xray`, `tun2proxy`).
 
+pub mod geodata;
 pub mod singbox;
 pub mod tun2proxy;
 pub mod xray;
+
+pub use geodata::{parse_geodata_codes_bytes, parse_geodata_codes_file, XrayGeoAssets};
 
 use crate::models::*;
 use std::net::{IpAddr, ToSocketAddrs};
@@ -80,9 +83,12 @@ pub fn find_xray_asset_dir(data_dir: &Path, xray_bin: Option<&Path>) -> Option<P
     #[cfg(debug_assertions)]
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries"));
 
-    candidates
-        .into_iter()
-        .find(|d| d.join("geoip.dat").is_file() || d.join("geosite.dat").is_file())
+    candidates.into_iter().find(|d| {
+        let geoip = d.join("geoip.dat");
+        let geosite = d.join("geosite.dat");
+        (geoip.is_file() && geodata::parse_geodata_codes_file(&geoip).is_ok())
+            || (geosite.is_file() && geodata::parse_geodata_codes_file(&geosite).is_ok())
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -187,9 +193,14 @@ pub fn generate_config_with_options(
     let active_routing = if settings.routing_enabled { routing } else { None };
     let (effective, fallback_reason) = resolve_effective_backend(server, settings);
 
-    let (has_geoip, has_geosite) = match asset_dir {
-        Some(dir) => (dir.join("geoip.dat").is_file(), dir.join("geosite.dat").is_file()),
-        None => (false, false),
+    let geo_assets = match effective {
+        CoreBackend::Xray => XrayGeoAssets::from_asset_dir(asset_dir),
+        CoreBackend::Tun2Proxy
+            if tun2proxy::paired_proxy_backend(server) == CoreBackend::Xray =>
+        {
+            XrayGeoAssets::from_asset_dir(asset_dir)
+        }
+        _ => XrayGeoAssets::none(),
     };
 
     let mut preview = match effective {
@@ -197,15 +208,14 @@ pub fn generate_config_with_options(
             singbox::generate_with_opts(server, settings, active_routing, api_secret, opts)?
         }
         CoreBackend::Xray => {
-            xray::generate_with_opts(server, settings, active_routing, has_geoip, has_geosite, opts)?
+            xray::generate_with_opts(server, settings, active_routing, &geo_assets, opts)?
         }
         CoreBackend::Tun2Proxy => tun2proxy::generate_with_bypasses_and_opts(
             server,
             settings,
             active_routing,
             api_secret,
-            has_geoip,
-            has_geosite,
+            &geo_assets,
             &[],
             opts,
         )?,
@@ -408,6 +418,17 @@ pub struct CompiledSites {
     pub geosites: Vec<String>,
 }
 
+pub(crate) fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.get(..prefix.len())
+        .map(|head| head.eq_ignore_ascii_case(prefix))
+        .unwrap_or(false)
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
 pub fn classify_sites(entries: &[String]) -> CompiledSites {
     let mut out = CompiledSites::default();
     for raw in entries {
@@ -415,18 +436,18 @@ pub fn classify_sites(entries: &[String]) -> CompiledSites {
         if e.is_empty() {
             continue;
         }
-        if let Some(v) = e.strip_prefix("full:") {
+        if let Some(v) = strip_prefix_ci(e, "full:") {
             out.domains.push(v.trim().to_string());
-        } else if let Some(v) = e.strip_prefix("domain:") {
+        } else if let Some(v) = strip_prefix_ci(e, "domain:") {
             out.domain_suffixes.push(v.trim().to_string());
-        } else if let Some(v) = e.strip_prefix("keyword:") {
+        } else if let Some(v) = strip_prefix_ci(e, "keyword:") {
             out.keywords.push(v.trim().to_string());
-        } else if let Some(v) = e.strip_prefix("regexp:") {
+        } else if let Some(v) = strip_prefix_ci(e, "regexp:") {
             let pat = v.trim();
             if crate::routing::validate_domain_regex(pat).is_ok() {
                 out.regexes.push(pat.to_string());
             }
-        } else if let Some(v) = e.strip_prefix("geosite:") {
+        } else if let Some(v) = strip_prefix_ci(e, "geosite:") {
             out.geosites.push(v.trim().to_string());
         } else {
             out.domain_suffixes.push(e.to_string());
@@ -449,7 +470,7 @@ pub fn classify_ips(entries: &[String]) -> CompiledIps {
         if e.is_empty() {
             continue;
         }
-        if let Some(v) = e.strip_prefix("geoip:") {
+        if let Some(v) = strip_prefix_ci(e, "geoip:") {
             let tag = v.trim();
             if tag.eq_ignore_ascii_case("private") {
                 out.private = true;
@@ -2505,8 +2526,7 @@ mod tests {
             &settings,
             Some(&RoutingProfile::default_profile()),
             "sec",
-            true,
-            true,
+            &XrayGeoAssets::from_asset_dir(Some(&binaries_dir())),
             &["198.51.100.88".into()],
             &opts,
         )
@@ -2732,8 +2752,7 @@ mod tests {
             &settings,
             Some(&RoutingProfile::default_profile()),
             "sec",
-            true,
-            true,
+            &XrayGeoAssets::from_asset_dir(Some(&binaries_dir())),
             &["198.51.100.88".into()],
             &opts,
         )
@@ -2788,5 +2807,302 @@ mod tests {
         if singbox_bin().is_file() {
             assert_singbox_valid(&preview.primary_config);
         }
+    }
+
+    #[test]
+    fn xray_remaps_geosite_ru_and_omits_missing_codes_without_eof_crash() {
+        let uri = format!(
+            "vless://11111111-1111-1111-1111-111111111111@vpn.example.com:443?security=reality&pbk={}&sid=ab&sni=vpn.example.com&fp=chrome&type=xhttp&path=%2Fx#X",
+            VALID_KEY
+        );
+        let node = parser::parse_uri(&uri, None).unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::TunProxy;
+
+        let profile = routing::parse_happ_routing_json(
+            r#"{
+                "Name": "RU Direct",
+                "GlobalProxy": "true",
+                "RouteOrder": "block-proxy-direct",
+                "DomesticDNSType": "Local",
+                "DirectSites": ["geosite:private", "geosite:ru", "geosite:category-ru", "geosite:ru@cn", "domain:ru", "ext:missing.dat:ru", "geosite:"],
+                "DirectIp": ["geoip:private", "GEOIP:ru", "geoip:!ru", "geoip:us", "geoip:!us", "geoip:", "geoip:!"],
+                "BlockSites": ["geosite:category-ads-all", "geosite:win-spy"],
+                "DnsHosts": {"geosite:ru": "127.0.0.1", "geosite:nonexistent": "127.0.0.1", "custom.local": "127.0.0.1"}
+            }"#,
+        )
+        .unwrap();
+
+        // Standard v2fly geosite.dat lacks `RU` and `WIN-SPY`; slim geoip.dat lacks `US`.
+        let standard_assets = XrayGeoAssets::from_code_sets(
+            Some(["PRIVATE", "RU"].into_iter().map(String::from).collect()),
+            Some(
+                ["PRIVATE", "CATEGORY-RU", "TLD-RU", "CATEGORY-ADS-ALL"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            ),
+        );
+        let preview =
+            xray::generate_with_opts(&node, &settings, Some(&profile), &standard_assets, &CoreGenOptions::default())
+                .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+
+        // Routing rules: geosite:ru remapped and deduplicated with geosite:category-ru;
+        // missing codes (win-spy, ru@cn, missing.dat, geoip:us, geoip:!us) omitted;
+        // GEOIP:ru normalized to lowercase `geoip:ru`.
+        let rules = v["routing"]["rules"].as_array().unwrap();
+        let direct_dom_rule = rules
+            .iter()
+            .find(|r| {
+                r["outboundTag"] == "direct"
+                    && r["domain"]
+                        .as_array()
+                        .map(|a| a.iter().any(|x| x.as_str() == Some("domain:ru")))
+                        .unwrap_or(false)
+            })
+            .expect("direct domain rule");
+        let direct_doms: Vec<&str> = direct_dom_rule["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert!(direct_doms.contains(&"geosite:private"));
+        assert!(direct_doms.contains(&"geosite:category-ru"));
+        assert_eq!(
+            direct_doms.iter().filter(|&&d| d == "geosite:category-ru").count(),
+            1,
+            "remapped geosite:ru should deduplicate with existing geosite:category-ru"
+        );
+        assert!(!direct_doms.iter().any(|d| d.eq_ignore_ascii_case("geosite:ru")));
+        assert!(!direct_doms.iter().any(|d| d.contains("ru@cn") || d.contains("missing.dat")));
+
+        let block_dom_rule = rules
+            .iter()
+            .find(|r| r["outboundTag"] == "block" && r["domain"].is_array())
+            .expect("block domain rule");
+        let block_doms: Vec<&str> = block_dom_rule["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert_eq!(block_doms, vec!["geosite:category-ads-all"]);
+
+        let direct_ip_rule = rules
+            .iter()
+            .find(|r| {
+                r["outboundTag"] == "direct"
+                    && r["ip"].is_array()
+                    && r["ip"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|x| x.as_str() == Some("geoip:ru"))
+            })
+            .expect("direct ip rule");
+        let direct_ips: Vec<&str> = direct_ip_rule["ip"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert!(direct_ips.contains(&"geoip:private"));
+        assert!(direct_ips.contains(&"geoip:ru"));
+        assert!(direct_ips.contains(&"geoip:!ru"));
+        assert!(!direct_ips.iter().any(|ip| ip.contains("us") || ip.starts_with("GEOIP:")));
+
+        // DNS block: domestic DNS domains and dns.hosts also sanitized & remapped!
+        let dns_servers = v["dns"]["servers"].as_array().unwrap();
+        let dom_dns_domains: Vec<&str> = dns_servers[0]["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert!(dom_dns_domains.contains(&"geosite:category-ru"));
+        assert!(!dom_dns_domains.iter().any(|d| d.eq_ignore_ascii_case("geosite:ru")));
+        let dns_hosts = v["dns"]["hosts"].as_object().unwrap();
+        assert!(dns_hosts.contains_key("geosite:category-ru"));
+        assert!(!dns_hosts.contains_key("geosite:ru"));
+        assert!(!dns_hosts.contains_key("geosite:nonexistent"));
+        assert!(dns_hosts.contains_key("custom.local"));
+
+        assert!(preview.warnings.iter().any(|w| w.contains("geosite:ru") && w.contains("geosite:category-ru")));
+        assert!(preview.warnings.iter().any(|w| w.contains("geosite:win-spy")));
+        assert!(preview.warnings.iter().any(|w| w.contains("geoip:us")));
+
+        // Custom geosite.dat that DOES define `RU` must preserve `geosite:ru` verbatim!
+        let custom_ru_assets = XrayGeoAssets::from_code_sets(
+            Some(["PRIVATE", "RU"].into_iter().map(String::from).collect()),
+            Some(["PRIVATE", "RU", "CATEGORY-RU", "CATEGORY-ADS-ALL"].into_iter().map(String::from).collect()),
+        );
+        let custom_preview =
+            xray::generate_with_opts(&node, &settings, Some(&profile), &custom_ru_assets, &CoreGenOptions::default())
+                .unwrap();
+        let custom_v: serde_json::Value = serde_json::from_str(&custom_preview.primary_config).unwrap();
+        let custom_doms: Vec<&str> = custom_v["routing"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                r["outboundTag"] == "direct"
+                    && r["domain"]
+                        .as_array()
+                        .map(|a| a.iter().any(|x| x.as_str() == Some("domain:ru")))
+                        .unwrap_or(false)
+            })
+            .unwrap()["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|x| x.as_str())
+            .collect();
+        assert!(custom_doms.contains(&"geosite:ru"));
+        assert!(!custom_preview.warnings.iter().any(|w| w.contains("Replaced `geosite:ru`")));
+
+        // Verify real bundled geosite.dat + geoip.dat produce the exact same safe config
+        if binaries_dir().join("geosite.dat").is_file() {
+            let bundled = generate_config(&node, &settings, Some(&profile), "sec", Some(&binaries_dir())).unwrap();
+            assert!(!bundled.primary_config.contains("\"geosite:ru\""));
+            assert!(!bundled.primary_config.contains("\"geosite:win-spy\""));
+            assert!(!bundled.primary_config.contains("\"geoip:us\""));
+            assert!(bundled.primary_config.contains("\"geosite:category-ru\""));
+        }
+    }
+
+    #[test]
+    fn find_xray_asset_dir_skips_corrupt_cores_dir_and_falls_back() {
+        let fake_data = std::env::temp_dir().join(format!("prism-data-{}", uuid::Uuid::new_v4()));
+        let cores = fake_data.join("cores");
+        std::fs::create_dir_all(&cores).unwrap();
+        std::fs::write(cores.join("geosite.dat"), b"not protobuf").unwrap();
+        std::fs::write(cores.join("geoip.dat"), b"").unwrap();
+
+        let fallback_bin = binaries_dir().join("xray-x86_64-unknown-linux-gnu");
+        let found = find_xray_asset_dir(&fake_data, Some(&fallback_bin));
+        if binaries_dir().join("geosite.dat").is_file() {
+            assert_eq!(found.as_deref(), Some(binaries_dir().as_path()));
+        } else {
+            assert_ne!(found.as_deref(), Some(cores.as_path()));
+        }
+        let _ = std::fs::remove_dir_all(&fake_data);
+    }
+
+    #[test]
+    fn xray_corrupt_dat_and_raw_json_dns_sanitization() {
+        let tmp = std::env::temp_dir().join(format!("prism-corrupt-geo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("geosite.dat"), b"<html>502 Bad Gateway</html>").unwrap();
+        std::fs::write(tmp.join("geoip.dat"), b"").unwrap();
+
+        let assets = XrayGeoAssets::from_asset_dir(Some(&tmp));
+        assert!(!assets.has_geosite());
+        assert!(!assets.has_geoip());
+        assert!(assets.geosite_error.is_some());
+        assert!(assets.geoip_error.is_some());
+
+        let raw_cfg = serde_json::json!({
+            "dns": {
+                "tag": "dns_q",
+                "hosts": { "geosite:ru": "127.0.0.1", "ok.example": "1.2.3.4" },
+                "servers": [
+                    {
+                        "address": "77.88.8.8",
+                        "domains": ["geosite:only-missing"],
+                        "expectIPs": ["geoip:us"],
+                        "unexpectedIPs": ["geoip:cn"]
+                    },
+                    "https://1.1.1.1/dns-query"
+                ]
+            },
+            "outbounds": [
+                {
+                    "tag": "proxy",
+                    "protocol": "vless",
+                    "settings": {
+                        "address": "203.0.113.10",
+                        "port": 443,
+                        "id": "11111111-1111-1111-1111-111111111111",
+                        "encryption": "none"
+                    },
+                    "streamSettings": { "network": "tcp", "security": "tls", "tlsSettings": { "serverName": "vpn.example.com" } }
+                },
+                { "tag": "direct", "protocol": "freedom" }
+            ],
+            "routing": {
+                "rules": [
+                    { "type": "field", "inboundTag": ["dns_q"], "domain": ["geosite:only-missing"], "outboundTag": "direct" }
+                ]
+            }
+        });
+        let mut node = parser::parse_uri(
+            "vless://11111111-1111-1111-1111-111111111111@203.0.113.10:443?security=tls&sni=vpn.example.com#Raw",
+            None,
+        )
+        .unwrap();
+        node.raw_json = Some(raw_cfg.to_string());
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::Xray;
+        settings.transport_mode = TransportMode::ProxyOnly;
+        let profile = RoutingProfile::default_profile();
+
+        let preview = xray::generate_with_opts(&node, &settings, Some(&profile), &assets, &CoreGenOptions::default()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+
+        // Scoped DNS server whose domains all vanished must be dropped (not turned into an unscoped global DNS server!).
+        let servers = v["dns"]["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0], "https://1.1.1.1/dns-query");
+        assert!(!v["dns"]["hosts"].as_object().unwrap().contains_key("geosite:ru"));
+        assert!(v["dns"]["hosts"].as_object().unwrap().contains_key("ok.example"));
+
+        // DNS routing rule whose domain list became empty must be dropped (not turned into catch-all direct!).
+        let rules = v["routing"]["rules"].as_array().unwrap();
+        assert!(
+            !rules.iter().any(|r| {
+                r["inboundTag"] == serde_json::json!(["dns_q"]) && r["outboundTag"] == "direct"
+            }),
+            "domain-scoped DNS rule with no remaining domains must not become catch-all direct"
+        );
+        // geoip:private must expand to literal CIDRs when geoip.dat is corrupt.
+        assert!(rules.iter().any(|r| {
+            r["outboundTag"] == "direct"
+                && r["ip"]
+                    .as_array()
+                    .map(|a| a.iter().any(|x| x.as_str() == Some("192.168.0.0/16")))
+                    .unwrap_or(false)
+        }));
+        assert!(preview.warnings.iter().any(|w| w.contains("corrupted")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn singbox_maps_geosite_ru_to_category_ru() {
+        let node = parser::parse_uri(
+            "trojan://pw@vpn.example.com:443?security=tls&sni=vpn.example.com#T",
+            None,
+        )
+        .unwrap();
+        let mut settings = AppSettings::default();
+        settings.core_backend = CoreBackend::SingBox;
+        settings.transport_mode = TransportMode::ProxyOnly;
+        let profile = routing::parse_happ_routing_json(
+            r#"{"Name":"RU","GlobalProxy":"true","DirectSites":["geosite:ru","geosite:category-ru"]}"#,
+        )
+        .unwrap();
+        let preview = generate_config(&node, &settings, Some(&profile), "sec", None).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&preview.primary_config).unwrap();
+        let rule_sets = v["route"]["rule_set"].as_array().unwrap();
+        assert_eq!(rule_sets.len(), 1);
+        assert_eq!(rule_sets[0]["tag"], "geosite-category-ru");
+        assert!(rule_sets[0]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/geosite-category-ru.srs"));
+        assert!(preview.warnings.iter().any(|w| w.contains("geosite:ru") && w.contains("geosite:category-ru")));
     }
 }
