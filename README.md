@@ -12,6 +12,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=black)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-7C6CF7)](#build-from-source)
+[![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
 
 </div>
 
@@ -121,3 +122,9 @@ npm run tauri build
 - Open **Settings → Cores & Updates → Run One-Time Setup** inside Prism to apply `setcap` and install a minimal polkit rule for the current user (can be reverted in one click).
 
 ---
+
+## License
+
+Prism's own source code is licensed under the **GNU General Public License v3.0 only (`GPL-3.0-only`)** — see [LICENSE](LICENSE).
+
+Pre-bundled third-party sidecar executables (`sing-box`, `Xray-core`, `tun2proxy`), geo-routing databases (`geoip.dat`, `geosite.dat`), `wintun.dll` (Windows), fonts, and libraries remain under their respective licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details, including `sing-box`'s additional name/association clause and the Wintun Prebuilt Binaries License (PBL).
