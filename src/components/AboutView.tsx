@@ -11,10 +11,12 @@ import type { SystemAboutInfo } from "../types/prism";
 import { ExpressiveLoader, ExpressiveShapeBadge } from "./ui/ExpressiveShape";
 
 const LICENSES = [
-  { name: "sing-box", license: "GPL-3.0", repo: "github.com/SagerNet/sing-box" },
+  { name: "sing-box", license: "GPL-3.0+ (+ name clause)", repo: "github.com/SagerNet/sing-box" },
   { name: "Xray-core", license: "MPL-2.0", repo: "github.com/XTLS/Xray-core" },
+  { name: "geoip.dat / geosite.dat", license: "GPL-3.0 / CC-BY-SA-4.0 / MIT", repo: "github.com/XTLS/Xray-rules-dat" },
   { name: "tun2proxy", license: "MIT", repo: "github.com/tun2proxy/tun2proxy" },
-  { name: "Wintun", license: "MIT / Signed Driver", repo: "wintun.net" },
+  { name: "Wintun", license: "PBL (binary) / GPL-2.0 (source)", repo: "wintun.net" },
+  { name: "Inter & JetBrains Mono", license: "OFL-1.1", repo: "fontsource.org" },
   { name: "Tauri 2", license: "MIT / Apache-2.0", repo: "tauri.app" },
   { name: "React / Tailwind / Framer Motion / Lucide", license: "MIT / ISC", repo: "npmjs.com" },
 ];
@@ -71,9 +73,14 @@ export function AboutView() {
             <Info className="h-6 w-6" strokeWidth={1.9} />
           </ExpressiveShapeBadge>
           <div>
-            <h1 className="m3-headline-small text-ink">
-              {t.appName} {info ? `v${info.app_version}` : ""}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="m3-headline-small text-ink">
+                {t.appName} {info ? `v${info.app_version}` : ""}
+              </h1>
+              <span className="rounded-tag bg-surface-subtle px-2 py-0.5 text-[0.6875rem] font-medium text-ink-2">
+                GPL-3.0-only
+              </span>
+            </div>
             <p className="mt-0.5 text-[0.8125rem] text-ink-2">{t.about.subtitle}</p>
           </div>
         </div>
